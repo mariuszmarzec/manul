@@ -19,6 +19,7 @@ set -u
 MANUL_SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
 source "$MANUL_SCRIPT_DIR/manul-paths.sh"
 source "$MANUL_SCRIPT_DIR/process-runner.sh"
+source "$MANUL_SCRIPT_DIR/manul-task-prerequisites.sh"
 unset TODO_LOCAL_MCP_TOKEN
 
 OPT_TASK_ID=""
@@ -61,6 +62,30 @@ fi
 if [ ! -d "$OPT_WORKSPACE" ]; then
     printf '{"status":"FAILED","task_id":"%s","exit_code":66,"summary":"Workspace directory not found","session_id":"","duration_s":0}\n' "$OPT_TASK_ID"
     exit 66
+fi
+
+# Enforce exact Gradle versions only when the task explicitly requires one.
+# A mismatch is a task prerequisite failure, not an LLM attempt or a retryable
+# provider outage. Repository work is gated before OpenCode is launched.
+_TASK_KIND_FOR_PREREQUISITES="${MANUL_TASK_EXECUTION_KIND:-repository}"
+if [ "$_TASK_KIND_FOR_PREREQUISITES" = "repository" ]; then
+    _PREREQUISITE_ROOT="${MANUL_TASK_WORKDIR:-$OPT_WORKSPACE}"
+    [ -d "$_PREREQUISITE_ROOT" ] || _PREREQUISITE_ROOT="$OPT_WORKSPACE"
+    _PREREQUISITE_RESULT="$(manul_task_check_prerequisites "$OPT_PROMPT" "$_PREREQUISITE_ROOT" 2>/dev/null || true)"
+    if ! printf '%s' "$_PREREQUISITE_RESULT" | jq -e '.ok == true' >/dev/null 2>&1; then
+        _required_gradle="$(printf '%s' "$_PREREQUISITE_RESULT" | jq -r '.required_gradle_version // ""' 2>/dev/null || true)"
+        _detected_gradle="$(printf '%s' "$_PREREQUISITE_RESULT" | jq -r '.detected_gradle_version // ""' 2>/dev/null || true)"
+        _prerequisite_source="$(printf '%s' "$_PREREQUISITE_RESULT" | jq -r '.source // "unknown"' 2>/dev/null || true)"
+        _prerequisite_reason="$(printf '%s' "$_PREREQUISITE_RESULT" | jq -r '.reason // "Unable to verify task prerequisites"' 2>/dev/null || true)"
+        jq -cn \
+            --arg task_id "$OPT_TASK_ID" \
+            --arg required "$_required_gradle" \
+            --arg detected "$_detected_gradle" \
+            --arg source "$_prerequisite_source" \
+            --arg reason "$_prerequisite_reason" \
+            '{status:"FAILED",task_id:$task_id,exit_code:78,summary:("Task prerequisite failed: " + $reason),session_id:"",duration_s:0,runtime:"opencode",failure_code:"TASK_PREREQUISITE_FAILED",diagnostics:{stage:"task_prerequisite",agent_started:false,required_gradle_version:$required,detected_gradle_version:$detected,source:$source,reason:$reason}}'
+        exit 78
+    fi
 fi
 
 # Known install locations for the OpenCode CLI, in priority order. The binary
@@ -1727,9 +1752,12 @@ error_message=""
 error_type=""
 error_source=""
 last_event_type=""
+error_status=""
+provider_failure_class=""
 if [ -s "$RAW_STDOUT_FILE" ]; then
     error_message="$(jq -Rr 'try fromjson catch empty | select(.type == "error") | (.error.message // .error.data.message // .message // empty)' "$RAW_STDOUT_FILE" 2>/dev/null | awk 'length { print; exit }')"
     error_type="$(jq -Rr 'try fromjson catch empty | select(.type == "error") | (.error.name // .error.type // empty)' "$RAW_STDOUT_FILE" 2>/dev/null | awk 'length { print; exit }')"
+    error_status="$(jq -Rr 'try fromjson catch empty | select(.type == "error") | (.error.status // .error.data.status // .error.statusCode // .error.data.statusCode // empty | tostring)' "$RAW_STDOUT_FILE" 2>/dev/null | awk 'length { print; exit }')"
     last_event_type="$(jq -Rr 'try fromjson catch empty | .type // empty' "$RAW_STDOUT_FILE" 2>/dev/null | awk 'length { value=$0 } END { print value }')"
     if [ -n "$error_message" ]; then
         error_source="runtime_jsonl"
@@ -1929,11 +1957,15 @@ else
             _summary="OpenCode returned a non-empty read-only operator-query answer without TASK_DONE; accepting the clean response"
             log "operator query completed with non-empty text and clean exit but no TASK_DONE marker; accepting tool-free response"
         fi
-    elif [ "$pr_rc" -eq 0 ] && [ -n "$session_id" ]; then
+    elif [ "$pr_rc" -eq 0 ]; then
         _status="FAILED"
         _exit_code=1
-        _summary="OpenCode stopped without a completion marker; starting a fresh retry is required"
-        error_type="RUNTIME_FAILURE"
+        if [ -n "$session_id" ]; then
+            _summary="OpenCode stopped without a completion marker; session=$session_id; starting a fresh retry is required"
+        else
+            _summary="OpenCode exited successfully without a completion marker or session ID; starting a fresh retry is required"
+        fi
+        error_type="COMPLETION_MARKER_MISSING"
     else
         _status="FAILED"
         if [ "$pr_rc" -eq 127 ]; then
@@ -1960,7 +1992,21 @@ case "$_status" in
         case "$error_type" in
             RUNTIME_PERMISSION_BLOCKED) failure_code="RUNTIME_PERMISSION_BLOCKED" ;;
             PermissionError)           failure_code="RUNTIME_PERMISSION_BLOCKED" ;;
-            ProviderError)             failure_code="PROVIDER_ERROR" ;;
+            ProviderError)
+                if [[ "$error_status" =~ ^(401|403|404)$ ]] ||
+                   printf '%s' "$error_message" | grep -Eiq 'unauthori[sz]ed|forbidden|invalid.{0,32}(api[ _-]?key|token|credential)|no[ _-]?route|route.{0,32}(not found|unavailable)|model.{0,32}(not found|unknown|invalid|does not exist)|deployment.{0,32}(not found|unknown)|provider.{0,32}(not found|not configured)'; then
+                    failure_code="PROVIDER_CONFIGURATION_ERROR"
+                    provider_failure_class="permanent_configuration"
+                elif [[ "$error_status" =~ ^(408|425|429|5[0-9][0-9])$ ]] ||
+                     printf '%s' "$error_message" | grep -Eiq 'timeout|timed out|connection (reset|refused|closed)|temporarily unavailable|rate.?limit|overload(ed)?|try again|service unavailable|gateway timeout'; then
+                    failure_code="PROVIDER_TRANSIENT_ERROR"
+                    provider_failure_class="transient"
+                else
+                    failure_code="PROVIDER_ERROR"
+                    provider_failure_class="unclassified_retryable"
+                fi
+                ;;
+            COMPLETION_MARKER_MISSING) failure_code="COMPLETION_MARKER_MISSING" ;;
             *)                         failure_code="RUNTIME_FAILURE" ;;
         esac
         ;;
@@ -1981,6 +2027,11 @@ case "$_status" in
     COMPLETED)          failure_code="" ;;
 esac
 
+completion_marker_seen="false"
+if grep -qE '^TASK_(DONE|COMPLETED)([[:space:]:]|$)' "$OPT_STDOUT_FILE" 2>/dev/null; then
+    completion_marker_seen="true"
+fi
+
 jq -cn \
     --arg status "$_status" \
     --arg task_id "$OPT_TASK_ID" \
@@ -1993,6 +2044,10 @@ jq -cn \
     --arg error_message "$error_message" \
     --arg error_source "$error_source" \
     --arg last_event_type "$last_event_type" \
+    --arg error_status "$error_status" \\
+    --arg provider_failure_class "$provider_failure_class" \\
+    --arg process_exit_code "$pr_rc" \\
+    --arg completion_marker_seen "$completion_marker_seen" \\
     --arg failure_code "$failure_code" \
     --arg raw_log "$RAW_STDOUT_FILE" \
     --arg raw_stderr "$RAW_STDERR_FILE" \
@@ -2000,7 +2055,7 @@ jq -cn \
     --arg permission_operation "$permission_operation" \
     --arg permission_recovery_used "$permission_recovery_used" \
     --arg selected_agent "$OPT_AGENT" \
-    '{status:$status, task_id:$task_id, exit_code:($exit_code|tonumber), summary:$summary, session_id:$session_id, duration_s:($duration_s|tonumber), runtime:$runtime, failure_code:$failure_code, diagnostics:{error_type:$error_type,error_message:$error_message,error_source:$error_source,last_event_type:$last_event_type,permission_tool:$permission_tool,permission_operation:$permission_operation,permission_recovery_used:($permission_recovery_used|tonumber),selected_agent:$selected_agent,raw_log:$raw_log,raw_stderr:$raw_stderr}}'
+    '{status:$status, task_id:$task_id, exit_code:($exit_code|tonumber), summary:$summary, session_id:$session_id, duration_s:($duration_s|tonumber), runtime:$runtime, failure_code:$failure_code, diagnostics:{error_type:$error_type,error_message:$error_message,error_source:$error_source,last_event_type:$last_event_type,error_status:$error_status,provider_failure_class:$provider_failure_class,process_exit_code:($process_exit_code|tonumber),completion_marker_seen:($completion_marker_seen=="true"),permission_tool:$permission_tool,permission_operation:$permission_operation,permission_recovery_used:($permission_recovery_used|tonumber),selected_agent:$selected_agent,raw_log:$raw_log,raw_stderr:$raw_stderr}}'
 
 rm -f "$CURRENT_RUN_STDOUT_FILE" "$CURRENT_RUN_STDERR_FILE" "$CURRENT_RUN_PROMPT_FILE" 2>/dev/null || true
 

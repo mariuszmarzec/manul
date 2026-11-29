@@ -1119,3 +1119,32 @@ existing configuration and event semantics.
   output types, invalid intervals, malformed IDs, disabled Todo providers
   and repository references outside the global allowlist fail closed.
 
+## Runtime prerequisites and failure classification
+
+When a task explicitly requires an exact Gradle version for build/test execution,
+the OpenCode adapter checks that prerequisite before launching the agent. The
+repository's `gradle/wrapper/gradle-wrapper.properties` is authoritative when
+present; without a wrapper, the installed `gradle --version` must be verifiable.
+A mismatch, missing/unverifiable required toolchain, or conflicting exact
+requirements is a machine-readable `TASK_PREREQUISITE_FAILED` and is terminal
+for that attempt. A mere mention or suggestion to upgrade Gradle is not a
+prerequisite. The agent must use the repository wrapper for subsequent Gradle
+commands and must not silently change the required version.
+
+OpenCode provider failures are classified without selecting or changing a
+provider/model:
+- Authentication, forbidden access, missing route/model/deployment and other
+  explicitly static provider-configuration failures become
+  `PROVIDER_CONFIGURATION_ERROR` and are not automatically retried.
+- Explicit upstream timeouts, rate limits and service/network outages become
+  `PROVIDER_TRANSIENT_ERROR` and retain the ordinary bounded retry/backoff.
+- Ambiguous provider errors remain `PROVIDER_ERROR` and retain bounded retry.
+No fallback provider/model is inferred or selected.
+
+A clean OpenCode process exit without a valid completion marker is
+`COMPLETION_MARKER_MISSING`, never success. The adapter reports the process
+exit code, last structured event type and whether a completion marker was seen,
+so a clean stop can be distinguished from a crash or timeout. Absence of
+`TASK_DONE`/ `TASK_COMPLETED` is not repaired by accepting ordinary output or
+a GitHub comment; the existing delivery and lifecycle verification gates remain
+mandatory.

@@ -4,6 +4,7 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+source "$SCRIPT_DIR/manul-failure-utils.sh"
 TEST_DIR="$(mktemp -d)"
 export TEST_DIR
 trap 'rm -rf "$TEST_DIR"' EXIT
@@ -145,6 +146,26 @@ assert_eq() {
   fi
   echo "PASS: $message"
 }
+
+# The daemon's shared retry policy must stop deterministic configuration and
+# prerequisite failures, but must not turn transient/ambiguous provider errors
+# into terminal outcomes.
+for failure_code in RUNTIME_PERMISSION_BLOCKED PROVIDER_CONFIGURATION_ERROR TASK_PREREQUISITE_FAILED; do
+  if manul_failure_is_non_retryable "$failure_code"; then
+    echo "PASS: $failure_code is terminal without another agent retry"
+  else
+    echo "FAIL: $failure_code should be non-retryable" >&2
+    exit 1
+  fi
+done
+for failure_code in PROVIDER_TRANSIENT_ERROR PROVIDER_ERROR RUNTIME_FAILURE COMPLETION_MARKER_MISSING; do
+  if manul_failure_is_non_retryable "$failure_code"; then
+    echo "FAIL: $failure_code must retain the bounded retry path" >&2
+    exit 1
+  else
+    echo "PASS: $failure_code remains eligible for bounded retry"
+  fi
+done
 
 count_for_task() {
   jq -s --arg task "$1" '[.[] | select(((.body // "") | contains("\"type\":\"TASK_FAILED\"")) and ((.body // "") | contains("\"taskId\":\"" + $task + "\"")))] | length' "$GH_COMMENTS_JSONL"

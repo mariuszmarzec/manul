@@ -68,6 +68,29 @@ For an informational task:
 - post the complete answer as the GitHub result comment;
 - then emit `TASK_DONE`.
 
+## Explicit toolchain prerequisites
+
+Before making any repository change, extract the task's hard acceptance constraints,
+including exact required toolchain/runtime versions. Do not treat a suggestion to
+upgrade a tool as a requirement to use that version for the current task.
+
+For Gradle:
+- If the task explicitly requires an exact Gradle version for builds/tests, verify
+  that version against the repository's `gradle/wrapper/gradle-wrapper.properties`
+  before editing or running build commands. The wrapper distribution is authoritative.
+- Use the repository wrapper (`./gradlew`), not an unrelated globally installed
+  `gradle`, for the actual build and tests.
+- Manul performs a deterministic pre-agent check for explicit exact Gradle
+  requirements. If the wrapper version differs, is missing/unverifiable, or
+  conflicting exact requirements are present, do not work around the gate, alter
+  the wrapper, or claim completion. Stop and report the required version, detected
+  version, and the exact prerequisite failure.
+- Never claim that a required build/test was verified unless the required toolchain
+  actually ran successfully. Include the command and evidence in the result report.
+
+These checks supplement, but do not replace, the task's remaining semantic
+acceptance criteria and the repository's own tests.
+
 ## Repository-change tasks
 
 For a repository-change task:
