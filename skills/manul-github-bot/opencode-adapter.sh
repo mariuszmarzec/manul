@@ -2044,10 +2044,10 @@ jq -cn \
     --arg error_message "$error_message" \
     --arg error_source "$error_source" \
     --arg last_event_type "$last_event_type" \
-    --arg error_status "$error_status" \\
-    --arg provider_failure_class "$provider_failure_class" \\
-    --arg process_exit_code "$pr_rc" \\
-    --arg completion_marker_seen "$completion_marker_seen" \\
+    --arg error_status "$error_status" \
+    --arg provider_failure_class "$provider_failure_class" \
+    --arg process_exit_code "$pr_rc" \
+    --arg completion_marker_seen "$completion_marker_seen" \
     --arg failure_code "$failure_code" \
     --arg raw_log "$RAW_STDOUT_FILE" \
     --arg raw_stderr "$RAW_STDERR_FILE" \

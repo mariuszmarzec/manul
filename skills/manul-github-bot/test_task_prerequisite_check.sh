@@ -10,7 +10,7 @@ mkdir -p "$TEST_DIR/gradle/wrapper"
 PROMPT="$TEST_DIR/task.prompt"
 
 write_wrapper() {
-  printf 'distributionUrl=https\\://services.gradle.org/distributions/gradle-%s-bin.zip\n' "$1" \
+  printf 'distributionUrl=https://services.gradle.org/distributions/gradle-%s-bin.zip\n' "$1" \
     > "$TEST_DIR/gradle/wrapper/gradle-wrapper.properties"
 }
 
