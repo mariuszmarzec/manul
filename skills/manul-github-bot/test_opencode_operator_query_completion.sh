@@ -109,7 +109,7 @@ run_case repository-fixture repository "$REPOSITORY_WORKSPACE"
 
 jq -e '
   .status == "FAILED"
-  and .failure_code == "RUNTIME_FAILURE"
+  and .failure_code == "COMPLETION_MARKER_MISSING"
   and (.summary | contains("without a completion marker"))
 ' "$REPOSITORY_WORKSPACE/result.json" >/dev/null
 [ "$(cat "$REPOSITORY_WORKSPACE/controller-exit-code")" -ne 0 ]

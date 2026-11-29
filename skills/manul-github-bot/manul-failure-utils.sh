@@ -13,3 +13,16 @@ manul_redact_failure_details() {
     -e 's#(https?://[^:/@[:space:]]+:)[^@[:space:]]+@#\1[REDACTED]@#g')"
   printf '%s' "$value"
 }
+
+# Static failures that cannot be repaired by rerunning with the same
+# configuration. Transient and unclassified provider errors stay retryable.
+manul_failure_is_non_retryable() {
+  case "${1:-}" in
+    RUNTIME_PERMISSION_BLOCKED|PROVIDER_CONFIGURATION_ERROR|TASK_PREREQUISITE_FAILED)
+      return 0
+      ;;
+    *)
+      return 1
+      ;;
+  esac
+}

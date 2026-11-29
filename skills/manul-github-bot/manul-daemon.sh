@@ -4248,16 +4248,27 @@ $todo_report_body"
         log "ERROR: task $COMMENT_ID is not delivery_pending after publication failed (status=$pending_status)"
         lc_log "TODO_RESULT_PENDING_STATE_FAILED" "task=$COMMENT_ID source=$TASK_SOURCE_TYPE status=$pending_status"
       fi
-    elif [ "$FAILURE_CODE" = "RUNTIME_PERMISSION_BLOCKED" ]; then
-      # Permission denials are deterministic until the operator/policy changes.
-      # Do not burn the remaining attempts re-running the same blocked tool call.
+    elif manul_failure_is_non_retryable "$FAILURE_CODE"; then
+      # Static configuration/policy/prerequisite failures cannot be fixed by
+      # rerunning the same task. Transient and unclassified provider errors keep
+      # the normal bounded retry/backoff path below.
       if update_task_completion "$COMMENT_ID" "failed" "$FAIL_REASON" "$CLAIM_TOKEN"; then
-        log "dispatch: task $COMMENT_ID stopped after an OpenCode permission-policy rejection"
+        log "dispatch: task $COMMENT_ID stopped after non-retryable failure ($FAILURE_CODE)"
       else
-        log "ERROR: task $COMMENT_ID could not transition to failed after permission-policy rejection"
+        log "ERROR: task $COMMENT_ID could not transition to failed after non-retryable failure ($FAILURE_CODE)"
       fi
-      FINAL_COMMENT="⛔ Manul stopped this task because OpenCode's permission policy rejected a tool call. Automatic retries will not change that policy; fix the specific permission/path and trigger the task again.${FAIL_REASON:+ Reason: $FAIL_REASON}"
-      lc_log "TASK_FAILED" "task=$COMMENT_ID repo=$REPO issue=$ISSUE_NUM attempts=$NEW_ATTEMPTS reason=permission_policy_blocked${FAIL_REASON:+ detail=$FAIL_REASON}"
+      case "$FAILURE_CODE" in
+        RUNTIME_PERMISSION_BLOCKED)
+          FINAL_COMMENT="⛔ Manul stopped this task because OpenCode's permission policy rejected a tool call. Automatic retries will not change that policy; fix the specific permission/path and trigger the task again.${FAIL_REASON:+ Reason: $FAIL_REASON}"
+          ;;
+        PROVIDER_CONFIGURATION_ERROR)
+          FINAL_COMMENT="⛔ Manul stopped because the configured OpenCode provider rejected its credentials, route or model. Automatic retries will not repair static provider configuration; correct the OpenCode configuration and trigger the task again.${FAIL_REASON:+ Reason: $FAIL_REASON}"
+          ;;
+        TASK_PREREQUISITE_FAILED)
+          FINAL_COMMENT="⛔ Manul stopped before agent execution because an explicitly required toolchain prerequisite is not satisfied. Correct the project/toolchain setup and trigger this task again.${FAIL_REASON:+ Reason: $FAIL_REASON}"
+          ;;
+      esac
+      lc_log "TASK_FAILED" "task=$COMMENT_ID repo=$REPO issue=$ISSUE_NUM attempts=$NEW_ATTEMPTS reason=non_retryable_failure failure_code=$FAILURE_CODE"
     elif [ "${NEW_ATTEMPTS:-0}" -ge "$MAX_ATTEMPTS" ]; then
       # Persist the terminal state before posting the final lifecycle comment.
       # A max-attempt failure is terminal; leaving the row as running causes

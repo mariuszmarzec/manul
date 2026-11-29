@@ -15,7 +15,7 @@ export HOME="$TEST_HOME"
 # here uses explicit fixtures and fake CLI binaries.
 ISOLATED_ENV_VARS=(
   MANUL_DIR MANUL_CONFIG MANUL_WORKSPACE MANUL_TASK_WORKSPACE_ROOT
-  MANUL_TASK_WORKDIR MANUL_HOST_SKILLS_DIR MANUL_RUNTIME_DIR MANUL_STATE_DIR
+  MANUL_TASK_WORKDIR MANUL_TASK_EXECUTION_KIND MANUL_HOST_SKILLS_DIR MANUL_RUNTIME_DIR MANUL_STATE_DIR
   MANUL_DB MANUL_LOG_DIR MANUL_LOCKS_DIR MANUL_TASKS_DIR MANUL_TASK_LOG_DIR
   MANUL_MODE MANUL_SQLITE_BUSY_TIMEOUT_MS MANUL_OPENCODE_AGENT_TIMEOUT
   MANUL_OPENCODE_NO_PROGRESS_TIMEOUT MANUL_OPENCODE_TOOL_NO_PROGRESS_TIMEOUT
@@ -721,6 +721,47 @@ MOCK
 # ---------------------------------------------------------------------------
 # 7. OpenCode success — real CLI shape + text normalization
 # ---------------------------------------------------------------------------
+test_opencode_gradle_prerequisite_preflight() {
+  local tmp out rc required detected stage
+  tmp="$(mktemp -d)"
+  trap 'rm -rf "$tmp"' RETURN
+  mkdir -p "$tmp/bin" "$tmp/gradle/wrapper"
+  cat >"$tmp/gradle/wrapper/gradle-wrapper.properties" <<'PROPERTIES'
+distributionUrl=https\://services.gradle.org/distributions/gradle-9.7-bin.zip
+PROPERTIES
+  cat >"$tmp/bin/opencode" <<'MOCK'
+#!/usr/bin/env bash
+printf 'invoked\n' >> "$MOCK_OPENCODE_INVOKED"
+exit 99
+MOCK
+  chmod +x "$tmp/bin/opencode"
+  printf '%s\n' 'The task requires Gradle 8.10 for all builds and tests.' >"$tmp/prompt"
+
+  out="$(PATH="$tmp/bin:$PATH" OPENCODE_BIN="$tmp/bin/opencode" \
+    MOCK_OPENCODE_INVOKED="$tmp/opencode-invoked" \
+    MANUL_DIR="$tmp/runtime" MANUL_TASK_WORKDIR="$tmp" MANUL_TASK_EXECUTION_KIND=repository \
+    bash "$SCRIPT_DIR/opencode-adapter.sh" \
+      --task-id opencode-gradle-gate --prompt "$tmp/prompt" --workspace "$tmp" \
+      --attempt 1 --timeout 30 --session-id "" \
+      --stdout-file "$tmp/stdout" --stderr-file "$tmp/stderr" 2>/dev/null)"
+  rc=$?
+
+  assert_json_status "$out" "FAILED" "OpenCode refuses a task with a mismatched required Gradle version"
+  [ "$rc" -eq 78 ] && ok "Gradle prerequisite failure has a distinct adapter exit code" || fail "Gradle prerequisite exit code=$rc"
+  required="$(printf '%s' "$out" | jq -r '.diagnostics.required_gradle_version // empty')"
+  detected="$(printf '%s' "$out" | jq -r '.diagnostics.detected_gradle_version // empty')"
+  stage="$(printf '%s' "$out" | jq -r '.diagnostics.stage // empty')"
+  [ "$required" = "8.10" ] && [ "$detected" = "9.7" ] && [ "$stage" = "task_prerequisite" ] \
+    && ok "Gradle preflight reports required and detected versions" \
+    || fail "Gradle preflight diagnostics required=$required detected=$detected stage=$stage"
+  printf '%s' "$out" | jq -e '.failure_code == "TASK_PREREQUISITE_FAILED" and .diagnostics.agent_started == false' >/dev/null \
+    && ok "Gradle mismatch is a machine-readable pre-agent failure" \
+    || fail "Gradle mismatch failure code or agent-started evidence missing"
+  [ ! -e "$tmp/opencode-invoked" ] \
+    && ok "OpenCode model is not launched after a failed task prerequisite" \
+    || fail "OpenCode was launched despite a Gradle version mismatch"
+}
+
 test_opencode_success() {
   local tmp
   tmp="$(mktemp -d)"
@@ -1184,7 +1225,7 @@ MOCK
   assert_json_status "$out" "FAILED" "Text/tool payload mentioning a step limit is not a runtime step-limit event"
   [ "$rc" -eq 1 ] && ok "False-positive step-limit text remains a failure" || fail "False-positive step-limit rc=$rc"
   [ "$(cat "$tmp/count")" = "1" ] && ok "False-positive step-limit text does not trigger a same-session continuation" || fail "False-positive step-limit text triggered another invocation"
-  printf '%s' "$out" | jq -r '.failure_code // empty' | grep -qx 'RUNTIME_FAILURE' && ok "False-positive step-limit text is classified as a normal runtime failure" || fail "False-positive step-limit failure code was not RUNTIME_FAILURE"
+  printf '%s' "$out" | jq -r '.failure_code // empty' | grep -qx 'COMPLETION_MARKER_MISSING' && ok "False-positive step-limit text is classified as a missing completion marker" || fail "False-positive step-limit failure code was not COMPLETION_MARKER_MISSING"
 }
 
 
@@ -1206,7 +1247,7 @@ MOCK
   rc="$?"
   assert_json_status "$out" "FAILED" "TASK_DONE in tool payload is not treated as a completion marker"
   [ "$rc" -eq 1 ] && ok "tool-payload marker spoofing remains a failed execution" || fail "tool-payload marker spoofing rc=$rc"
-  printf '%s' "$out" | jq -r '.failure_code // empty' | grep -qx 'RUNTIME_FAILURE' && ok "tool-payload marker spoofing gets RUNTIME_FAILURE" || fail "tool-payload marker spoofing failure_code was not RUNTIME_FAILURE"
+  printf '%s' "$out" | jq -r '.failure_code // empty' | grep -qx 'COMPLETION_MARKER_MISSING' && ok "tool-payload marker spoofing gets COMPLETION_MARKER_MISSING" || fail "tool-payload marker spoofing failure_code was not COMPLETION_MARKER_MISSING"
   if grep -Eq '^TASK_DONE|^TASK_FAILED|^TASK_WAITING_FOR_TEAM' "$tmp/stdout"; then
     fail "tool payload was normalized into a completion/failure/Team-wait marker"
   else
@@ -1235,7 +1276,12 @@ MOCK
 
   assert_json_status "$out" "FAILED" "OpenCode normal stop without TASK_DONE is a real failure"
   [ "$rc" -eq 1 ] && ok "OpenCode marker-missing stop returns rc=1" || fail "OpenCode marker-missing stop rc=$rc"
-  printf '%s' "$out" | jq -r '.failure_code // empty' | grep -qx 'RUNTIME_FAILURE'     && ok "OpenCode marker-missing stop gets RUNTIME_FAILURE"     || fail "OpenCode marker-missing stop failure_code was not RUNTIME_FAILURE"
+  printf '%s' "$out" | jq -r '.failure_code // empty' | grep -qx 'COMPLETION_MARKER_MISSING' \
+    && ok "OpenCode clean stop without TASK_DONE gets a dedicated failure code" \
+    || fail "OpenCode marker-missing stop failure_code was not COMPLETION_MARKER_MISSING"
+  printf '%s' "$out" | jq -e '.diagnostics.process_exit_code == 0 and .diagnostics.last_event_type == "step_finish" and .diagnostics.completion_marker_seen == false' >/dev/null \
+    && ok "Marker-missing result records clean exit, final event and absent completion marker" \
+    || fail "Marker-missing result lacks exit/event/marker diagnostics"
 }
 
 # ---------------------------------------------------------------------------
@@ -1325,6 +1371,9 @@ MOCK
   printf '%s' "$out" | jq -r '.summary' | grep -q 'error=provider failed' \
     && ok "OpenCodeAdapter surfaces structured runtime error in summary" \
     || fail "OpenCodeAdapter did not surface runtime error message"
+  printf '%s' "$out" | jq -r '.failure_code // empty' | grep -qx 'PROVIDER_ERROR' \
+    && ok "An unclassified provider error remains on the bounded retry path" \
+    || fail "Unclassified provider failure_code was not PROVIDER_ERROR"
   printf '%s' "$out" | jq -r '.diagnostics.error_type' | grep -qx 'ProviderError' \
     && ok "OpenCodeAdapter preserves runtime error type" \
     || fail "OpenCodeAdapter did not preserve runtime error type"
@@ -1500,6 +1549,54 @@ test_opencode_missing() {
 # ---------------------------------------------------------------------------
 # 10. OpenCode permission-blocked tool call
 # ---------------------------------------------------------------------------
+test_opencode_provider_configuration_error() {
+  local tmp out rc
+  tmp="$(mktemp -d)"
+  trap 'rm -rf "$tmp"' RETURN
+  mkdir -p "$tmp/bin"
+  cat >"$tmp/bin/opencode" <<'MOCK'
+#!/usr/bin/env bash
+printf '%s\n' '{"type":"error","timestamp":1000,"sessionID":"ses_provider_auth","error":{"name":"ProviderError","status":401,"message":"Unauthorized: invalid API key"}}'
+exit 1
+MOCK
+  chmod +x "$tmp/bin/opencode"
+  printf '%s\n' 'Do the task' >"$tmp/prompt"
+  out="$(PATH="$tmp/bin:$PATH" OPENCODE_BIN="$tmp/bin/opencode" AGENT_RUNTIME=opencode MANUL_DIR="$tmp/runtime" \
+    bash "$SCRIPT_DIR/opencode-adapter.sh" --task-id provider-auth --prompt "$tmp/prompt" \
+      --workspace "$tmp" --attempt 1 --timeout 30 --session-id "" \
+      --stdout-file "$tmp/stdout" --stderr-file "$tmp/stderr" 2>/dev/null)"
+  rc=$?
+  assert_json_status "$out" "FAILED" "OpenCode permanent provider authentication failure is reported"
+  [ "$rc" -eq 1 ] && ok "Permanent provider configuration error fails without being converted to timeout" || fail "Provider auth rc=$rc"
+  printf '%s' "$out" | jq -e '.failure_code == "PROVIDER_CONFIGURATION_ERROR" and .diagnostics.provider_failure_class == "permanent_configuration" and .diagnostics.error_status == "401"' >/dev/null \
+    && ok "Provider authentication failure is classified as permanent configuration" \
+    || fail "Provider auth classification missing: $out"
+}
+
+test_opencode_provider_transient_error() {
+  local tmp out rc
+  tmp="$(mktemp -d)"
+  trap 'rm -rf "$tmp"' RETURN
+  mkdir -p "$tmp/bin"
+  cat >"$tmp/bin/opencode" <<'MOCK'
+#!/usr/bin/env bash
+printf '%s\n' '{"type":"error","timestamp":1000,"sessionID":"ses_provider_503","error":{"name":"ProviderError","status":503,"message":"Provider temporarily unavailable"}}'
+exit 1
+MOCK
+  chmod +x "$tmp/bin/opencode"
+  printf '%s\n' 'Do the task' >"$tmp/prompt"
+  out="$(PATH="$tmp/bin:$PATH" OPENCODE_BIN="$tmp/bin/opencode" AGENT_RUNTIME=opencode MANUL_DIR="$tmp/runtime" \
+    bash "$SCRIPT_DIR/opencode-adapter.sh" --task-id provider-503 --prompt "$tmp/prompt" \
+      --workspace "$tmp" --attempt 1 --timeout 30 --session-id "" \
+      --stdout-file "$tmp/stdout" --stderr-file "$tmp/stderr" 2>/dev/null)"
+  rc=$?
+  assert_json_status "$out" "FAILED" "OpenCode transient provider outage is reported"
+  [ "$rc" -eq 1 ] && ok "Transient provider error remains a retryable runtime failure" || fail "Provider transient rc=$rc"
+  printf '%s' "$out" | jq -e '.failure_code == "PROVIDER_TRANSIENT_ERROR" and .diagnostics.provider_failure_class == "transient" and .diagnostics.error_status == "503"' >/dev/null \
+    && ok "Provider service outage retains the bounded retry classification" \
+    || fail "Provider transient classification missing: $out"
+}
+
 test_opencode_permission_blocked() {
   local tmp
   tmp="$(mktemp -d)"
@@ -2178,6 +2275,7 @@ test_openclaw_no_marker
 test_openclaw_failure
 test_openclaw_missing
 test_openclaw_timeout
+test_opencode_gradle_prerequisite_preflight
 test_opencode_success
 test_opencode_manul_tool_collision
 test_opencode_no_progress_timeout
@@ -2196,6 +2294,8 @@ test_opencode_stop_without_marker
 test_opencode_waiting_for_team
 test_opencode_waiting_for_team_rejects_conflicting_markers
 test_opencode_failure
+test_opencode_provider_configuration_error
+test_opencode_provider_transient_error
 test_opencode_permission_blocked
 test_opencode_permission_recovery
 test_opencode_missing
