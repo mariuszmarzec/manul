@@ -27,6 +27,12 @@ jq -e '.ok == true and .required_gradle_version == "8.10" and .detected_gradle_v
   <<<"$result" >/dev/null
 echo "PASS: a matching Gradle wrapper satisfies the explicit requirement"
 
+# A negated version is not a second positive requirement.
+printf '%s\n' 'This task requires Gradle 8.10. Do not use Gradle 9.7.' > "$PROMPT"
+result="$(manul_task_check_prerequisites "$PROMPT" "$TEST_DIR")"
+jq -e '.ok == true and .required_gradle_version == "8.10"' <<<"$result" >/dev/null
+echo "PASS: a forbidden Gradle version is not mistaken for a second requirement"
+
 printf '%s\n' 'Upgrade the project to Gradle 8.10 when convenient; this is not a requirement to run the current task.' > "$PROMPT"
 rm -f "$TEST_DIR/gradle/wrapper/gradle-wrapper.properties"
 result="$(manul_task_check_prerequisites "$PROMPT" "$TEST_DIR")"
