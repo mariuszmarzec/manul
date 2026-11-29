@@ -1225,7 +1225,7 @@ MOCK
   assert_json_status "$out" "FAILED" "Text/tool payload mentioning a step limit is not a runtime step-limit event"
   [ "$rc" -eq 1 ] && ok "False-positive step-limit text remains a failure" || fail "False-positive step-limit rc=$rc"
   [ "$(cat "$tmp/count")" = "1" ] && ok "False-positive step-limit text does not trigger a same-session continuation" || fail "False-positive step-limit text triggered another invocation"
-  printf '%s' "$out" | jq -r '.failure_code // empty' | grep -qx 'RUNTIME_FAILURE' && ok "False-positive step-limit text is classified as a normal runtime failure" || fail "False-positive step-limit failure code was not RUNTIME_FAILURE"
+  printf '%s' "$out" | jq -r '.failure_code // empty' | grep -qx 'COMPLETION_MARKER_MISSING' && ok "False-positive step-limit text is classified as a missing completion marker" || fail "False-positive step-limit failure code was not COMPLETION_MARKER_MISSING"
 }
 
 
@@ -1247,7 +1247,7 @@ MOCK
   rc="$?"
   assert_json_status "$out" "FAILED" "TASK_DONE in tool payload is not treated as a completion marker"
   [ "$rc" -eq 1 ] && ok "tool-payload marker spoofing remains a failed execution" || fail "tool-payload marker spoofing rc=$rc"
-  printf '%s' "$out" | jq -r '.failure_code // empty' | grep -qx 'RUNTIME_FAILURE' && ok "tool-payload marker spoofing gets RUNTIME_FAILURE" || fail "tool-payload marker spoofing failure_code was not RUNTIME_FAILURE"
+  printf '%s' "$out" | jq -r '.failure_code // empty' | grep -qx 'COMPLETION_MARKER_MISSING' && ok "tool-payload marker spoofing gets COMPLETION_MARKER_MISSING" || fail "tool-payload marker spoofing failure_code was not COMPLETION_MARKER_MISSING"
   if grep -Eq '^TASK_DONE|^TASK_FAILED|^TASK_WAITING_FOR_TEAM' "$tmp/stdout"; then
     fail "tool payload was normalized into a completion/failure/Team-wait marker"
   else

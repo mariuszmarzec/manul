@@ -68,7 +68,7 @@ fi
 # A mismatch is a task prerequisite failure, not an LLM attempt or a retryable
 # provider outage. Repository work is gated before OpenCode is launched.
 _TASK_KIND_FOR_PREREQUISITES="${MANUL_TASK_EXECUTION_KIND:-repository}"
-if [ "$_TASK_KIND_FOR_PREREQUISITES" = "repository" ]; then
+if [ "$_TASK_KIND_FOR_PREREQUISITES" = "repository" ] && grep -Eiq 'gradle' "$OPT_PROMPT"; then
     _PREREQUISITE_ROOT="${MANUL_TASK_WORKDIR:-$OPT_WORKSPACE}"
     [ -d "$_PREREQUISITE_ROOT" ] || _PREREQUISITE_ROOT="$OPT_WORKSPACE"
     _PREREQUISITE_RESULT="$(manul_task_check_prerequisites "$OPT_PROMPT" "$_PREREQUISITE_ROOT" 2>/dev/null || true)"
