@@ -30,8 +30,8 @@ except (OSError, UnicodeError) as exc:
 
 version = r"([0-9]+(?:\.[0-9]+)+)"
 patterns = [
-    re.compile(r"\b(?:must|required|requires|mandatory|wymagany|wymagana|wymagane|obowiązkowy|obowiązkowa|obowiązkowe)\b(?!\s+(?:not|never)\b)[^.!?\n]{0,80}?\bgradle(?:\s+version)?\s*(?:v)?" + version, re.I),
-    re.compile(r"\bgradle(?:\s+version)?\s*(?:v)?" + version + r"\b[^.!?\n]{0,80}?\b(?:is\s+)?(?:required|mandatory|must\s+be\s+used|wymagany|wymagana|wymagane)\b", re.I),
+    re.compile(r"\b(?:must|required|requires|mandatory|wymagany|wymagana|wymagane|obowiązkowy|obowiązkowa|obowiązkowe)\b(?!\s+(?:not|never)\b)[^.!?,;\n]{0,80}?\bgradle(?:\s+version)?\s*(?:v)?" + version, re.I),
+    re.compile(r"\bgradle(?:\s+version)?\s*(?:v)?" + version + r"\b[^.!?,;\n]{0,80}?\b(?:is\s+)?(?:required|mandatory|must\s+be\s+used|wymagany|wymagana|wymagane)\b", re.I),
     re.compile(r"\b(?:must\s+use|(?<!not )(?<!never )use|run|build|test\s+with|użyj|uruchom)\s+(?:the\s+)?gradle\s*(?:v)?" + version, re.I),
 ]
 required_versions = set()
