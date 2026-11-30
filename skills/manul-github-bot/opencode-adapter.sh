@@ -923,13 +923,7 @@ if execution_kind in ("operator_query", "repository_resolver", "slack_intake"):
     if execution_kind in ("operator_query", "repository_resolver"):
         todo_url = ""
 
-operator_agent_config = {}
-if execution_kind == "operator_query":
-    operator_agent_name = "manul-operator-query"
-    if operator_agent_name in agent_names:
-        print("reserved OpenCode agent 'manul-operator-query' already exists; refusing operator query to preserve isolation", file=sys.stderr)
-        raise SystemExit(2)
-    readonly_discovery_tools = {
+readonly_discovery_tools = {
     "*": False,
     "skill": True,
     "read": True,
