@@ -947,8 +947,14 @@ if execution_kind == "operator_query":
     tools = {pattern: False for pattern in tool_rule_patterns}
     tools.update(readonly_discovery_tools)
 elif execution_kind == "repository_resolver":
-    # Repository resolution can read installed project skills, but cannot
-    # execute shell commands, edit files, delegate, or call MCP mutations.
+    # Supply the resolver agent from Manul itself. This keeps repository
+    # discovery functional on hosts that install Manul without Globalskills.
+    operator_agent_config["repository-resolver"] = {
+        "mode": "primary",
+        "description": "Read-only Manul repository resolver. Use installed skills and read-only discovery tools; return only allowlisted repository targets.",
+        "tools": dict(readonly_discovery_tools),
+    }
+    # No shell, edits, subagents, or MCP tools are available to the resolver.
     tools = {pattern: False for pattern in tool_rule_patterns}
     tools.update(readonly_discovery_tools)
 elif execution_kind == "slack_intake":
