@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Regression: a clean, non-empty tool-free OpenCode operator answer may omit
-# TASK_DONE; repository implementation work must still fail closed.
+# Regression: operator queries retain their no-marker completion contract while
+# gaining read-only skills/tool discovery; repository work still fails closed.
 
 set -euo pipefail
 
@@ -13,7 +13,8 @@ MANUL_WORKSPACE="$MANUL_DIR/workspace"
 HOME_DIR="$TMP/home"
 FAKE_BIN="$TMP/bin"
 mkdir -p "$MANUL_DIR" "$MANUL_WORKSPACE/operator-query/oq-fixture" \
-  "$MANUL_WORKSPACE/ws-fixture" "$HOME_DIR/.config" "$FAKE_BIN"
+  "$MANUL_WORKSPACE/ws-fixture" "$HOME_DIR/.config" "$HOME_DIR/.agents/skills/project-a" "$FAKE_BIN"
+printf '%s\n' '# Project A skill' >"$HOME_DIR/.agents/skills/project-a/SKILL.md"
 
 cat >"$MANUL_DIR/config.json" <<'JSON'
 {
@@ -37,11 +38,22 @@ case "${1:-}" in
     printf '%s\n' '[{"id":"manul-operator-query"}]'
     ;;
   run)
-    # Operator-query must remain tool-free even when this adapter accepts a
-    # clean response without its optional TASK_DONE marker.
+    # Operator query may discover/read skills but cannot edit, shell out,
+    # delegate, or call arbitrary MCP tools.
     if [ "${MANUL_TASK_EXECUTION_KIND:-}" = "operator_query" ]; then
       printf '%s' "${OPENCODE_CONFIG_CONTENT:-}" |
-        jq -e '.model == null and .provider == null and .tools["*"] == false and .agent["manul-operator-query"].tools["*"] == false' >/dev/null
+        jq -e --arg skills "$HOME/.agents/skills" '
+          .model == null and .provider == null
+          and .tools["*"] == false
+          and .tools.skill == true and .tools.read == true
+          and .tools.glob == true and .tools.grep == true and .tools.list == true
+          and .tools.shell != true and .tools.edit != true and .tools.task != true
+          and .agent["manul-operator-query"].tools["*"] == false
+          and .agent["manul-operator-query"].tools.skill == true
+          and .agent["manul-operator-query"].tools.read == true
+          and (.permissions | any(.action == "external_directory" and .resource == $skills and .effect == "allow"))
+          and (.permissions | any(.action == "read" and (.resource | startswith($skills)) and .effect == "allow"))
+        ' >/dev/null
     fi
     # Deliberately return a useful text event and session ID, but no TASK_DONE.
     printf '%s\n' '{"type":"text","timestamp":1,"sessionID":"ses-no-marker","part":{"type":"text","text":"Operator answer: one task is running."}}'
@@ -102,7 +114,7 @@ jq -e '
 grep -Fxq 'Operator answer: one task is running.' "$OPERATOR_WORKSPACE/stdout"
 ! grep -q '^TASK_DONE$' "$OPERATOR_WORKSPACE/stdout"
 [ "$(cat "$OPERATOR_WORKSPACE/controller-exit-code")" = "0" ]
-echo "PASS: clean non-empty tool-free operator answer completes without TASK_DONE"
+echo "PASS: clean operator answer has read-only discovery tools and completes without TASK_DONE"
 
 REPOSITORY_WORKSPACE="$MANUL_WORKSPACE/ws-fixture"
 run_case repository-fixture repository "$REPOSITORY_WORKSPACE"

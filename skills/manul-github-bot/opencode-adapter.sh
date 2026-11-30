@@ -895,11 +895,24 @@ if managed_permission_policy:
 # Keep stable, Manul-specific names. Any collision means the operator owns the
 # existing entry; never replace it with Manul's credentials or endpoint.
 servers = {}
+skills_root = str((Path(home) / ".agents" / "skills").resolve())
 permissions = operator_permissions + [
     {"action": "external_directory", "resource": workspace_base.rstrip("/") + "/*", "effect": "deny"},
     {"action": "external_directory", "resource": workspace, "effect": "allow"},
     {"action": "external_directory", "resource": workspace.rstrip("/") + "/*", "effect": "allow"},
 ]
+# Operator query and repository resolution can inspect installed skills even
+# when the host does not have a Globalskills checkout. Only the canonical
+# ~/.agents/skills directory is exposed, and only through read-only tools.
+if execution_kind in ("operator_query", "repository_resolver"):
+    permissions.extend([
+        {"action": "external_directory", "resource": skills_root, "effect": "allow"},
+        {"action": "external_directory", "resource": skills_root.rstrip("/") + "/**", "effect": "allow"},
+        {"action": "read", "resource": skills_root.rstrip("/") + "/**", "effect": "allow"},
+        {"action": "glob", "resource": skills_root.rstrip("/") + "/**", "effect": "allow"},
+        {"action": "grep", "resource": skills_root.rstrip("/") + "/**", "effect": "allow"},
+        {"action": "skill", "resource": "*", "effect": "allow"},
+    ])
 # Never permit the raw operator Fiteo create tool inside a Manul task.
 # Task creation is only available through the dedicated Manul-authenticated
 # MCP connection below; the user's global Fiteo server remains untouched.
@@ -910,6 +923,14 @@ if execution_kind in ("operator_query", "repository_resolver", "slack_intake"):
     if execution_kind in ("operator_query", "repository_resolver"):
         todo_url = ""
 
+readonly_discovery_tools = {
+    "*": False,
+    "skill": True,
+    "read": True,
+    "glob": True,
+    "grep": True,
+    "list": True,
+}
 operator_agent_config = {}
 if execution_kind == "operator_query":
     operator_agent_name = "manul-operator-query"
@@ -919,17 +940,23 @@ if execution_kind == "operator_query":
     operator_agent_config = {
         operator_agent_name: {
             "mode": "primary",
-            "description": "Tool-free Manul operator query. Answer only from the supplied snapshot.",
-            "tools": {"*": False},
+            "description": "Read-only Manul operator query. Use installed skills and read-only discovery tools; never modify files or invoke mutating tools.",
+            "tools": dict(readonly_discovery_tools),
         }
     }
     tools = {pattern: False for pattern in tool_rule_patterns}
-    tools["*"] = False
+    tools.update(readonly_discovery_tools)
 elif execution_kind == "repository_resolver":
-    # Repository resolution must use the installed, dedicated native agent,
-    # but its entire tool surface is disabled at the invocation layer too.
+    # Supply the resolver agent from Manul itself. This keeps repository
+    # discovery functional on hosts that install Manul without Globalskills.
+    operator_agent_config["repository-resolver"] = {
+        "mode": "primary",
+        "description": "Read-only Manul repository resolver. Use installed skills and read-only discovery tools; return only allowlisted repository targets.",
+        "tools": dict(readonly_discovery_tools),
+    }
+    # No shell, edits, subagents, or MCP tools are available to the resolver.
     tools = {pattern: False for pattern in tool_rule_patterns}
-    tools["*"] = False
+    tools.update(readonly_discovery_tools)
 elif execution_kind == "slack_intake":
     operator_agent_name = "manul-slack-intake"
     if operator_agent_name in agent_names:

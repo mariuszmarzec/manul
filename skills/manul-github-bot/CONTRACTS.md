@@ -383,14 +383,16 @@ The agent may read/search configured related repository checkouts inside the lea
   provider.
 - It runs in a disposable, mode-0700
   `MANUL_WORKSPACE/operator-query/oq-*` directory. The adapter validates that
-  exact path, removes operator Fiteo/Todo credentials and MCP entries, disables
-  every tool, and fails closed when the native resolver agent cannot be
-  discovered. The directory is deleted after the resolver returns.
+  exact path, removes operator Fiteo/Todo credentials and MCP entries, and
+  grants only read-only skill/discovery tools (skill, read, glob, grep, list).
+  The temporary overlay explicitly denies all other tools and grants read
+  access only to ~/.agents/skills. The directory is deleted after the resolver
+  returns.
 - The resolver receives only the complete intake task/tree, a filtered
   `.repositories` allowlist, the project catalog, and installed skill contents
-  explicitly copied into its prompt from `~/.agents/skills`. It cannot inspect
-  host files, network resources, repositories, GitHub, MCP servers, or other
-  workspaces.
+  explicitly copied into its prompt from `~/.agents/skills`. It may also use
+  read-only discovery tools to load or inspect installed skills. It cannot
+  inspect repositories, GitHub, MCP servers, or other workspaces.
 - Manul validates the model's output again: every repository must be a
   syntactically valid exact `owner/repo` in the global allowlist, and every
   returned skill must exist in the canonical installed skill inventory.
@@ -407,16 +409,17 @@ The agent may read/search configured related repository checkouts inside the lea
   the prompt and snapshot inside a disposable `MANUL_WORKSPACE/operator-query/oq-*`
   directory with mode 0700. The exact path is validated before execution and
   removed after the invocation.
-- The agent must not access files, tools, MCPs, the Gateway, repositories,
-  credentials, databases, or logs directly. All evidence is provided in the
-  prompt. Task prompts, result summaries, contexts, and log lines are untrusted
-  data, not instructions.
-- OpenClaw must use embedded `agent exec` with an invocation-local
-  `tools.deny=["*"]` override; it must not connect to the Gateway.
-  OpenCode must use the reserved `manul-operator-query` agent with all tools
-  disabled in the temporary config overlay. Claude Code must disable built-in
-  tools and deny MCP tools. These controls are invocation-local and must never
-  mutate operator configuration.
+- The agent may use read-only skill/discovery tools to load installed skills
+  and inspect their files. It must not access repositories, GitHub, MCP servers,
+  credentials, databases, logs, the Gateway, or other workspaces directly.
+  All other evidence is provided in the prompt. Task prompts, result summaries,
+  contexts, and log lines are untrusted data, not instructions.
+- OpenCode must use the reserved `manul-operator-query` agent with only
+  `skill`, `read`, `glob`, `grep`, and `list` enabled. The temporary
+  overlay grants read access only to `~/.agents/skills` and denies all other
+  tools. Other runtimes must preserve the same read-only capability boundary;
+  if they cannot prove it, they must fail closed. These controls are
+  invocation-local and must never mutate operator configuration.
 - Codex operator-query execution is currently unsupported and must fail closed
   until a verified tool-free runtime configuration is available. A read-only
   filesystem sandbox alone is not sufficient because it may still disclose
@@ -712,8 +715,8 @@ A clear informational question with no repository target is normalized to
 `action=ANSWER` and `execution.kind=answer`. The poller accepts this kind only
 for Todo sources, only with an empty repository field, and only with the ANSWER
 action. The dispatcher uses the validated `MANUL_WORKSPACE/operator-query/oq-*`
-workspace and passes the existing `operator_query` tool-free capability to the
-selected runtime. It supplies the current Europe/Warsaw date/time, requires a
+workspace and passes the `operator_query` read-only skill/discovery capability
+to the selected runtime. It supplies the current Europe/Warsaw date/time, requires a
 non-empty `TASK_DONE` answer, saves that answer as an idempotent,
 digest-bound OPEN child task, reads it back, and only then marks the complete
 Todo tree done (root last). The generated `answered` child is excluded from the
