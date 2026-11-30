@@ -166,10 +166,11 @@ timeout_seconds="${MANUL_REPOSITORY_RESOLVER_TIMEOUT_SECONDS:-180}"
 case "$timeout_seconds" in ''|*[!0-9]*) timeout_seconds=180 ;; esac
 if [ "$timeout_seconds" -lt 15 ] || [ "$timeout_seconds" -gt 600 ]; then timeout_seconds=180; fi
 
-# The intake resolver is a tool-free execution in a disposable operator-query
-# workspace. It goes through the normal AgentExecutionController and OpenCode
-# adapter, preserving ProcessRunner timeouts, agent discovery, task overlays,
-# operator model/provider configuration and failure classification.
+# The intake resolver runs in a disposable operator-query workspace with
+# read-only skill/discovery tools. It goes through the normal
+# AgentExecutionController and OpenCode adapter, preserving ProcessRunner
+# timeouts, agent discovery, task overlays, operator model/provider configuration
+# and failure classification.
 OPERATOR_QUERY_ROOT="$MANUL_WORKSPACE/operator-query"
 [ ! -L "$MANUL_WORKSPACE" ] && [ ! -L "$OPERATOR_QUERY_ROOT" ] || {
   echo "repository resolver: operator-query workspace path must not be a symlink" >&2
