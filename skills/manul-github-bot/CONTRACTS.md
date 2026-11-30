@@ -383,9 +383,11 @@ The agent may read/search configured related repository checkouts inside the lea
   provider.
 - It runs in a disposable, mode-0700
   `MANUL_WORKSPACE/operator-query/oq-*` directory. The adapter validates that
-  exact path, removes operator Fiteo/Todo credentials and MCP entries, disables
-  every tool, and fails closed when the native resolver agent cannot be
-  discovered. The directory is deleted after the resolver returns.
+  exact path, removes operator Fiteo/Todo credentials and MCP entries, and
+  grants only read-only skill/discovery tools (skill, read, glob, grep, list).
+  The temporary overlay explicitly denies all other tools and grants read
+  access only to ~/.agents/skills. The directory is deleted after the resolver
+  returns.
 - The resolver receives only the complete intake task/tree, a filtered
   `.repositories` allowlist, the project catalog, and installed skill contents
   explicitly copied into its prompt from `~/.agents/skills`. It cannot inspect
