@@ -915,9 +915,10 @@ if execution_kind in ("operator_query", "repository_resolver") and not feedback_
         {"action": "grep", "resource": skills_root.rstrip("/") + "/**", "effect": "allow"},
         {"action": "skill", "resource": "*", "effect": "allow"},
     ])
-# Normal operator queries and repository resolution inherit the configured toolset.
-# Feedback analysis is the explicit exception: its task-local overlay disables
-# every tool and MCP server so the model can only classify supplied evidence.
+# The configured OpenCode toolset, agents, MCP servers and operator policy are
+# inherited unchanged for normal operator queries, repository resolution, and
+# Slack intake. Feedback analysis is the explicit exception: its task-local
+# overlay disables every tool and MCP server so the model can only classify supplied evidence.
 tools = {}
 operator_agent_config = {}
 if execution_kind == "slack_intake":
