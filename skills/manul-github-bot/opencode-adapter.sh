@@ -901,10 +901,10 @@ permissions = operator_permissions + [
     {"action": "external_directory", "resource": workspace, "effect": "allow"},
     {"action": "external_directory", "resource": workspace.rstrip("/") + "/*", "effect": "allow"},
 ]
-# Operator query and repository resolution use the canonical installed-skill
-# directory even when the host has no Globalskills checkout. Repository
-# resolution receives skill contents in its prompt and is instructed not to
-# call tools; path permissions remain limited to the task workspace and skills.
+# Operator queries and repository resolution use the canonical installed-skill
+# directory even when the host has no Globalskills checkout. Read-only discovery
+# tools are explicitly enabled so OpenCode can load installed skills; writes and
+# task side effects remain outside these execution contracts.
 if execution_kind in ("operator_query", "repository_resolver"):
     permissions.extend([
         {"action": "external_directory", "resource": skills_root, "effect": "allow"},
@@ -964,6 +964,11 @@ elif execution_kind == "slack_intake":
     tools = {"fiteo_todo_create_task": False}
 else:
     tools = {"fiteo_todo_create_task": False}
+    if execution_kind == "repository_resolver":
+        # The default OpenCode agent must retain real tools for skill discovery.
+        # Only read-only discovery tools are explicitly granted by this routing
+        # overlay; task mutation and repository work remain prohibited by prompt.
+        tools.update({name: True for name in ("skill", "read", "glob", "grep", "list")})
 if fiteo_url and fiteo_pat:
     if "manul-fiteo" in names:
         print("operator MCP 'manul-fiteo' already exists; disabling that reserved tool namespace for this task", file=sys.stderr)
@@ -1469,7 +1474,7 @@ write_runtime_capability_context() {
     if [ "$_TASK_EXECUTION_KIND_INPUT" = "repository_resolver" ]; then
         printf '%s\n' '- This intake execution has no repository checkout and no repository has been selected yet.'
         printf '%s\n' '- Only use the task, allowlist, catalog and skill content already supplied in the prompt.'
-        printf '%s\n' '- This runs with the configured default OpenCode agent; tools are available according to normal OpenCode configuration, but this routing task must not call them.'
+        printf '%s\n' '- Read-only discovery tools are enabled: skill, read, glob, grep and list. Use the skill tool to load a relevant installed skill when needed.'
         printf '%s\n' '- Infer repository names only from supplied evidence. Do not inspect repositories, change files, create tasks, delegate, or perform actions.'
         printf '%s\n' '- Return only the required JSON routing result. Never claim to have fetched, inspected or verified a repository.'
         return 0
@@ -1483,10 +1488,10 @@ write_runtime_capability_context() {
     printf '%s\n' '- For shell commands, prefer cd "$MANUL_TASK_WORKDIR" when that variable is present. If a tool does not inherit it, use the exact primary-checkout path in the original prompt. Prefer "$HOME/..." for home-relative paths; do not assume tilde expansion inside quoted strings or tool arguments.'
     printf '%s\n' '- Only the primary checkout may be edited/delivered by default. Related checkouts explicitly declared read-only remain read-only.'
     if [ "$_TASK_EXECUTION_KIND_INPUT" = "operator_query" ]; then
-        printf '%s\n' '- Operator query mode is tool-free. Use only the read-only snapshot embedded in the prompt; do not access local files or invoke tools.'
+        printf '%s\n' '- Operator query mode has read-only discovery tools (skill, read, glob, grep, list) for installed skills and permitted context. Do not use shell, write-capable, GitHub or MCP tools.'
     elif [ "$_TASK_EXECUTION_KIND_INPUT" = "repository_resolver" ]; then
         printf '%s\n' '- Repository resolver uses the configured default OpenCode agent. Its sole task is to infer exact allowlisted repository target(s) from the supplied prompt and return the required JSON.'
-        printf '%s\n' '- Do not implement, inspect repositories, change files, create tasks, delegate, or perform actions. Do not call tools; all required task, allowlist, catalog and installed-skill evidence is already in the prompt.'
+        printf '%s\n' '- Do not implement, inspect repository checkouts, change files, create tasks, delegate, or perform actions. Use only read-only skill/read/glob/grep/list tools when supplied evidence is insufficient to resolve a project mapping.'
     fi
     printf '%s\n' '- Access is still subject to OpenCode tool-level and path-level decisions. An external-directory allow rule is not a guarantee that every bash command or tool call will be allowed.'
     printf '%s\n' '- Never inspect or modify sibling task workspaces, shared caches, Manul databases/logs/configuration, adapters, or other runtime state. Never try to bypass a denial via another tool, a different path, a symlink, a wrapper, or a reshaped command.'
