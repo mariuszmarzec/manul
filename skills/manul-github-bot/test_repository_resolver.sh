@@ -124,7 +124,7 @@ grep -q 'Do not implement or plan' "$OPENCODE_PROMPT_LOG"
 grep -q 'repository_resolver||' "$RUNNER_CONTEXT_LOG"
 ! grep -q 'OPT_AGENT="repository-resolver"' "$SCRIPT_DIR/opencode-adapter.sh"
 ! grep -q 'REPOSITORY_RESOLVER_AGENT_DISCOVERY_FAILED' "$SCRIPT_DIR/opencode-adapter.sh"
-grep -q 'agent=""' "$SCRIPT_DIR/repository-resolver.sh"
+grep -q 'agent:""' "$SCRIPT_DIR/repository-resolver.sh"
 echo "PASS: resolver uses the configured default OpenCode agent without dedicated-agent discovery"
 
 export FAKE_MODE=denied
