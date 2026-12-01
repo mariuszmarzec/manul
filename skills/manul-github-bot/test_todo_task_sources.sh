@@ -1160,14 +1160,14 @@ assert_contains "Markdown list structure remains intact" "$formatted_markdown" $
 assert_contains "fenced code block content is preserved" "$formatted_markdown" '```kotlin'
 assert_eq "single-line update text has no redundant trailing hard break" "Single-line status update." "$(printf '%s' 'Single-line status update.' | todo_task_markdown_format)"
 
-# ANSWER is a distinct no-repository task kind mapped to a restricted read-only
-# OpenCode profile that can still load installed skills.
+# ANSWER remains a distinct no-repository task kind, but OpenCode must retain
+# the operator's complete configured toolset in every execution mode.
 agent_executor_source="$(cat "$SCRIPT_DIR/agent-executor.sh")"
 adapter_source="$(cat "$SCRIPT_DIR/opencode-adapter.sh")"
 poll_source="$(cat "$SCRIPT_DIR/poll.sh")"
-assert_contains "agent executor maps ANSWER to the read-only operator_query profile" "$agent_executor_source" 'adapter_execution_kind="operator_query"'
-assert_contains "operator query explicitly enables read-only skill discovery tools" "$adapter_source" '"skill": True'
-assert_contains "operator query capability snapshot advertises read-only discovery tools" "$adapter_source" 'Operator query mode has read-only discovery tools'
+assert_contains "agent executor maps ANSWER to operator_query" "$agent_executor_source" 'adapter_execution_kind="operator_query"'
+assert_contains "adapter does not install a tool-deny profile for execution kinds" "$adapter_source" 'tools = {}'
+assert_contains "adapter preserves all configured tools in every mode" "$adapter_source" 'The configured OpenCode toolset, agents, MCP servers and operator policy are'
 assert_contains "source poller accepts the explicit ANSWER action" "$poll_source" 'IMPLEMENT|REVIEW_FIX|VERIFY|ANSWER|TEAM)'
 assert_contains "source poller accepts answer execution only for Todo and without a repository" "$poll_source" 'execution_kind" = "answer"'
 
