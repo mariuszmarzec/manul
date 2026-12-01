@@ -896,6 +896,7 @@ if managed_permission_policy:
 # Keep stable, Manul-specific names. Any collision means the operator owns the
 # existing entry; never replace it with Manul's credentials or endpoint.
 servers = {}
+manul_fiteo_configured = False
 skills_root = str((Path(home) / ".agents" / "skills").resolve())
 permissions = operator_permissions + [
     {"action": "external_directory", "resource": workspace_base.rstrip("/") + "/*", "effect": "deny"},
@@ -953,6 +954,7 @@ elif fiteo_url and fiteo_pat:
                 "disabled": False,
                 "headers": {"Authorization": "Bearer {env:FITEO_MANUL_PAT}"},
             }
+            manul_fiteo_configured = True
             permissions.append({"action": "manul_fiteo_*", "resource": "*", "effect": "allow"})
         elif scan_ok:
             servers["manul-fiteo"] = {
@@ -962,6 +964,7 @@ elif fiteo_url and fiteo_pat:
                 "disabled": False,
                 "headers": {"Authorization": "Bearer {env:FITEO_MANUL_PAT}"},
             }
+            manul_fiteo_configured = True
             permissions.append({"action": "manul_fiteo_*", "resource": "*", "effect": "allow"})
             tools["manul_fiteo_*"] = True
         else:
@@ -1090,6 +1093,8 @@ if tools:
     overlay["tools"] = tools
 combined = deep_merge(existing_inline, overlay)
 Path(output).write_text(json.dumps(combined, separators=(",", ":")) + "\n", encoding="utf-8")
+if manul_fiteo_configured:
+    Path(output + ".manul-fiteo-enabled").write_text("enabled\n", encoding="utf-8")
 PY_MANUL_OVERLAY
 then
     _overlay_error="$(head -n 2 "$_OVERLAY_ERROR_FILE" 2>/dev/null | tr '\n' ' ' | cut -c 1-220)"
@@ -1101,6 +1106,12 @@ then
     exit 65
 fi
 chmod 600 "$_OVERLAY_JSON_FILE"
+if [ ! -f "$_OVERLAY_JSON_FILE.manul-fiteo-enabled" ]; then
+    # Do not expose the dedicated PAT to OpenCode unless the task overlay
+    # actually contains the Manul-owned MCP that consumes it.
+    unset FITEO_BASE_URL FITEO_MANUL_PAT FITEO_MANUL_SHARE_USER_ID
+    log "dedicated Manul Fiteo MCP was not injected; withholding its credentials from OpenCode"
+fi
 OPENCODE_CONFIG_CONTENT="$(cat "$_OVERLAY_JSON_FILE")"
 export OPENCODE_CONFIG_CONTENT
 log "using a temporary OpenCode runtime overlay; operator JSON/JSONC files and OPENCODE_CONFIG remain unchanged"
