@@ -52,9 +52,14 @@ printf 'url=%s\n' "${CARACAL_MCP_URL:-<unset>}" >>"$MOCK_CARACAL_PROOF_FILE"
 printf 'token=%s\n' "${CARACAL_ACCESS_TOKEN:-<unset>}" >>"$MOCK_CARACAL_PROOF_FILE"
 printf 'resolve_live=%s\n' "${CARACAL_RESOLVE_LIVE:-unset}" >>"$MOCK_CARACAL_PROOF_FILE"
 if [ "${1:-}" = "mcp" ] && [ "${2:-}" = "list" ]; then
-  if [ "${MOCK_CARACAL_MODE:-connected}" = "connected" ]; then
+  mode="${MOCK_CARACAL_MODE:-connected}"
+  if [ "$mode" = "connected" ] || [ "$mode" = "fiteo-connected" ]; then
     echo "caracal-rag connected"
-    echo "manul-fiteo disconnected"
+    if [ "$mode" = "fiteo-connected" ]; then
+      echo "manul-fiteo connected"
+    else
+      echo "manul-fiteo disconnected"
+    fi
   else
     echo "caracal-rag disconnected"
   fi
@@ -64,7 +69,8 @@ fi
 if [ "${1:-}" = "run" ]; then
   printf '%s' "${OPENCODE_CONFIG_CONTENT:-}" >"${MOCK_CARACAL_PROOF_FILE}.overlay"
   printf 'fiteo_pat=%s\n' "${FITEO_MANUL_PAT:-<unset>}" >>"$MOCK_CARACAL_PROOF_FILE"
-  if [ "${MOCK_CARACAL_MODE:-connected}" = "connected" ]; then
+  mode="${MOCK_CARACAL_MODE:-connected}"
+  if [ "$mode" = "connected" ] || [ "$mode" = "fiteo-connected" ]; then
     if [ "${CARACAL_MCP_URL:-}" != "http://127.0.0.1:3500/mcp" ] ||
        [ "${CARACAL_ACCESS_TOKEN:-}" != "fixture-caracal-token" ]; then
       echo "Caracal provider values did not reach the model process" >&2
@@ -103,6 +109,8 @@ run_adapter() {
 
 out="$(run_adapter caracal-connected connected)"
 [ "$(printf '%s' "$out" | jq -r '.status')" = "COMPLETED" ] || fail "connected Caracal task did not complete: $out"
+jq -e '.tools["fiteo_todo_create_task"] == false' "${PROOF}.overlay" >/dev/null ||
+  fail "raw operator Fiteo create tool was not disabled when Manul credentials are absent"
 grep -Fq 'command=mcp list' "$PROOF" || fail "adapter did not probe the effective OpenCode MCP registry"
 grep -Fq 'command=run' "$PROOF" || fail "adapter did not start the model after Caracal passed"
 [ "$(grep -c '^url=http://127.0.0.1:3500/mcp$' "$PROOF")" -ge 2 ] || fail "Caracal URL did not reach both MCP preflight and agent process"
@@ -134,11 +142,30 @@ out="$(run_adapter manul-mcp-disconnected connected)"
 grep -Eq '^command=mcp list([[:space:]]|$)' "$PROOF" || fail "adapter did not check generated MCP connectivity"
 grep -Eq '^command=run([[:space:]]|$)' "$PROOF" || fail "agent did not start after pruning unreachable Manul MCP"
 jq -e '.mcp.servers["manul-fiteo"] == null' "$PROOF.overlay" >/dev/null || fail "unreachable Manul Fiteo MCP was not removed from task overlay"
+jq -e '.tools["fiteo_todo_create_task"] == false' "$PROOF.overlay" >/dev/null ||
+  fail "raw operator Fiteo create tool was re-enabled after Manul MCP preflight failed"
 ! printf '%s' "$out" | grep -Fq 'fixture-fiteo-pat' || fail "Fiteo PAT leaked into adapter result"
 [ "$(grep -c '^fiteo_pat=<unset>$' "$PROOF")" -eq 1 ] || fail "unreachable Manul Fiteo token remained in agent environment"
 rm -f "$TMP/runtime/.env"
 [ "$(sha256sum "$CONFIG" | awk '{print $1}')" = "$CONFIG_HASH" ] || fail "operator OpenCode config changed after pruning Manul MCP"
 pass "unreachable Manul-owned MCP is removed from the task overlay and its PAT is cleared"
+
+: >"$PROOF"
+cat >"${TMP}/runtime/.env" <<'FITEO'
+FITEO_BASE_URL=http://127.0.0.1:4600
+FITEO_MANUL_PAT=fixture-fiteo-pat
+FITEO
+out="$(run_adapter manul-mcp-connected fiteo-connected)"
+[ "$(printf '%s' "$out" | jq -r '.status')" = "COMPLETED" ] || fail "dedicated Manul Fiteo MCP blocked agent startup: $out"
+jq -e '.mcp.servers["manul-fiteo"].url == "{env:FITEO_BASE_URL}/mcp" and .mcp.servers["manul-fiteo"].headers.Authorization == "Bearer {env:FITEO_MANUL_PAT}" and .mcp.servers["manul-fiteo"].disabled == false' "${PROOF}.overlay" >/dev/null ||
+  fail "Manul Fiteo MCP did not use the dedicated endpoint and PAT"
+jq -e '.tools["fiteo_todo_create_task"] == false and .tools["manul_fiteo_*"] == true' "${PROOF}.overlay" >/dev/null ||
+  fail "task creation did not stay isolated to the dedicated Manul Fiteo MCP"
+grep -Fq 'fiteo_pat=fixture-fiteo-pat' "$PROOF" || fail "dedicated Manul Fiteo PAT did not reach the OpenCode process"
+! printf '%s' "$out" | grep -Fq 'fixture-fiteo-pat' || fail "Fiteo PAT leaked into adapter result"
+rm -f "$TMP/runtime/.env"
+[ "$(sha256sum "$CONFIG" | awk '{print $1}')" = "$CONFIG_HASH" ] || fail "operator OpenCode config changed after dedicated Manul MCP startup"
+pass "Manul Fiteo creation uses only its dedicated PAT; the raw operator create tool stays disabled"
 
 : >"$PROOF"
 mv "$PROVIDER" "$PROVIDER.disabled"
