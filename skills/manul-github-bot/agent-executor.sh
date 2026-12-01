@@ -124,15 +124,19 @@ AgentExecutor.execute() {
     # agent. It is not a user-selectable coding role and cannot be used with a
     # repository workspace or any other execution kind.
     if [ "$execution_kind" = "repository_resolver" ]; then
-        if [ "$agent" != "repository-resolver" ] || [ "$AGENT_RUNTIME" != "opencode" ]; then
+        if [ "$AGENT_RUNTIME" != "opencode" ]; then
             jq -cn --arg taskId "$task_id" \
-              '{status:"FAILED",task_id:$taskId,exit_code:65,summary:"Repository resolver requires the dedicated repository-resolver role and configured OpenCode runtime",failure_code:"REPOSITORY_RESOLVER_RUNTIME_INVALID"}'
+              '{status:"FAILED",task_id:$taskId,exit_code:65,summary:"Repository resolver requires the configured OpenCode runtime",failure_code:"REPOSITORY_RESOLVER_RUNTIME_INVALID"}'
             AgentExecutor_ExitCode=65
             return 1
         fi
+        # Use OpenCode's configured default agent. The resolver is constrained
+        # by its prompt and Manul's output validation, not a separately
+        # installed or discovered native agent.
+        agent=""
     elif [ "$agent" = "repository-resolver" ]; then
         jq -cn --arg taskId "$task_id" \
-          '{status:"FAILED",task_id:$taskId,exit_code:65,summary:"The repository-resolver role is reserved for pre-workspace routing",failure_code:"REPOSITORY_RESOLVER_ROLE_RESERVED"}'
+          '{status:"FAILED",task_id:$taskId,exit_code:65,summary:"The repository-resolver role is retired; use the configured default OpenCode agent",failure_code:"REPOSITORY_RESOLVER_ROLE_RETIRED"}'
         AgentExecutor_ExitCode=65
         return 1
     elif [ -n "$agent" ] && [ "$agent" != "main" ] && [ "$agent" != "manul-slack-intake" ]; then
