@@ -120,14 +120,15 @@ grep -q 'backend for frontend' "$OPENCODE_PROMPT_LOG"
 grep -q 'owner/service' "$OPENCODE_PROMPT_LOG"
 grep -q 'first ordered repository is owned by' "$OPENCODE_PROMPT_LOG"
 grep -q 'Your only job is repository-name resolution' "$OPENCODE_PROMPT_LOG"
-grep -q 'full configured OpenCode toolset' "$OPENCODE_PROMPT_LOG"
+grep -q 'All tools configured in the operator' "$OPENCODE_PROMPT_LOG"
+grep -q 'shell, filesystem, skills, GitHub and MCP tools' "$OPENCODE_PROMPT_LOG"
 ! grep -qi 'do not call tools' "$OPENCODE_PROMPT_LOG"
 grep -q 'Do not implement or plan' "$OPENCODE_PROMPT_LOG"
 grep -q 'repository_resolver||' "$RUNNER_CONTEXT_LOG"
 ! grep -q 'OPT_AGENT="repository-resolver"' "$SCRIPT_DIR/opencode-adapter.sh"
 ! grep -q 'REPOSITORY_RESOLVER_AGENT_DISCOVERY_FAILED' "$SCRIPT_DIR/opencode-adapter.sh"
 grep -q 'agent:""' "$SCRIPT_DIR/repository-resolver.sh"
-echo "PASS: resolver uses the configured default OpenCode agent with read-only skill discovery"
+echo "PASS: resolver uses the configured default OpenCode agent with the full configured toolset"
 
 export FAKE_MODE=denied
 if printf '%s\n' "$INPUT" | bash "$SCRIPT_DIR/repository-resolver.sh" >/dev/null 2>&1; then
