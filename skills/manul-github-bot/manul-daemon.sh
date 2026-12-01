@@ -4992,7 +4992,7 @@ This task is an ordinary informational question. It is not implementation work a
 - Answer the exact question directly, in the same language as the user.
 - The current date and time in the user's timezone (Europe/Warsaw) is supplied in the preceding task context. Use it for questions about today's date or weekday.
 - Do not ask for a repository or create a repository-routing blocker.
-- Do not use tools, shell, filesystem, browser, GitHub, or MCP. This task runs through the isolated tool-free answer runtime.
+- The isolated answer runtime provides read-only OpenCode discovery tools (skill, read, glob, grep, list) so you can consult installed skills when useful. Do not use shell, write-capable tools, GitHub, or MCP actions.
 - Do not post a GitHub comment or modify any repository.
 - Return a useful answer and finish with TASK_DONE on its own final line. Do not put prose after the marker.
 - Manul will save the answer as a Todo child task, verify it, and then complete the task tree. Do not change Todo completion state yourself.
@@ -5054,7 +5054,7 @@ TODO_SOURCE_PROMPT
       local answer_current_date
       answer_current_date="$(TZ=Europe/Warsaw LC_ALL=C date '+%A, %Y-%m-%d %H:%M %Z' 2>/dev/null || date '+%A, %Y-%m-%d %H:%M %Z')"
       printf '\n## Current date/time at answer execution (Europe/Warsaw)\n\n%s\n' "$answer_current_date" >> "$TASK_PROMPT_FILE"
-      log "dispatch: Todo answer task $COMMENT_ID uses the isolated tool-free answer runtime; no repository checkout or repo lock"
+      log "dispatch: Todo answer task $COMMENT_ID uses the isolated read-only answer runtime; no repository checkout or repo lock"
       lc_log "TODO_ANSWER_START" "task=$COMMENT_ID source=$TASK_SOURCE_TYPE workspace=$ANSWER_DIR"
     elif [ "$TASK_EXECUTION_KIND" = "report_only" ]; then
       REPORT_ONLY_DIR="$(report_only_workspace_create)" || {
