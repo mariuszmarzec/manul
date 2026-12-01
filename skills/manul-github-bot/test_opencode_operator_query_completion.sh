@@ -75,7 +75,7 @@ case "${1:-}" in
         and .tools["*"] == true
         and .tools.shell == true and .tools.edit == true and .tools.task == true
         and .mcp.servers["operator-server"].disabled == false
-      ' "$OPENCODE_CONFIG" >/dev/null
+      ' "$HOME/.config/opencode/opencode.json" >/dev/null
       printf '%s' "${OPENCODE_CONFIG_CONTENT:-}" |
         jq -e --arg skills "$HOME/.agents/skills" '
           .model == null and .provider == null
