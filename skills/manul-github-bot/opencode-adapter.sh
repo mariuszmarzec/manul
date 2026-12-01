@@ -901,9 +901,10 @@ permissions = operator_permissions + [
     {"action": "external_directory", "resource": workspace, "effect": "allow"},
     {"action": "external_directory", "resource": workspace.rstrip("/") + "/*", "effect": "allow"},
 ]
-# Operator query and repository resolution can inspect installed skills even
-# when the host does not have a Globalskills checkout. Only the canonical
-# ~/.agents/skills directory is exposed, and only through read-only tools.
+# Operator query and repository resolution use the canonical installed-skill
+# directory even when the host has no Globalskills checkout. Repository
+# resolution receives skill contents in its prompt and is instructed not to
+# call tools; path permissions remain limited to the task workspace and skills.
 if execution_kind in ("operator_query", "repository_resolver"):
     permissions.extend([
         {"action": "external_directory", "resource": skills_root, "effect": "allow"},
@@ -944,17 +945,6 @@ if execution_kind == "operator_query":
             "tools": dict(readonly_discovery_tools),
         }
     }
-    tools = {pattern: False for pattern in tool_rule_patterns}
-    tools.update(readonly_discovery_tools)
-elif execution_kind == "repository_resolver":
-    # Supply the resolver agent from Manul itself. This keeps repository
-    # discovery functional on hosts that install Manul without Globalskills.
-    operator_agent_config["repository-resolver"] = {
-        "mode": "primary",
-        "description": "Read-only Manul repository resolver. Use installed skills and read-only discovery tools; return only allowlisted repository targets.",
-        "tools": dict(readonly_discovery_tools),
-    }
-    # No shell, edits, subagents, or MCP tools are available to the resolver.
     tools = {pattern: False for pattern in tool_rule_patterns}
     tools.update(readonly_discovery_tools)
 elif execution_kind == "slack_intake":
@@ -1311,8 +1301,6 @@ fi
 # Operator queries always use a reserved, task-local agent whose tool set is empty.
 if [ "$_TASK_EXECUTION_KIND_INPUT" = "operator_query" ]; then
     OPT_AGENT="manul-operator-query"
-elif [ "$_TASK_EXECUTION_KIND_INPUT" = "repository_resolver" ]; then
-    OPT_AGENT="repository-resolver"
 elif [ "$_TASK_EXECUTION_KIND_INPUT" = "slack_intake" ]; then
     OPT_AGENT="manul-slack-intake"
 fi
@@ -1457,13 +1445,6 @@ if [ -n "$OPT_AGENT" ]; then
                 jq -cn --arg taskId "$OPT_TASK_ID" '{status:"FAILED",task_id:$taskId,exit_code:66,summary:"Could not verify native OpenCode agent sdd with the available OpenCode CLI discovery commands.",failure_code:"SDD_AGENT_DISCOVERY_FAILED",diagnostics:{stage:"sdd_agent_preflight"}}'
             fi
             exit 66
-        elif [ "$OPT_AGENT" = "repository-resolver" ]; then
-            if [ "$_agent_check_status" = "missing" ]; then
-                jq -cn --arg taskId "$OPT_TASK_ID" '{status:"FAILED",task_id:$taskId,exit_code:66,summary:"Required native OpenCode agent repository-resolver was not listed by OpenCode. Install the Globalskills agent definition before enabling semantic routing.",failure_code:"REPOSITORY_RESOLVER_AGENT_MISSING",diagnostics:{stage:"repository_resolver_preflight"}}'
-            else
-                jq -cn --arg taskId "$OPT_TASK_ID" '{status:"FAILED",task_id:$taskId,exit_code:66,summary:"Could not verify native OpenCode agent repository-resolver with the available OpenCode CLI discovery commands.",failure_code:"REPOSITORY_RESOLVER_AGENT_DISCOVERY_FAILED",diagnostics:{stage:"repository_resolver_preflight"}}'
-            fi
-            exit 66
         fi
         log "OpenCode agent '$OPT_AGENT' could not be verified ($_agent_check_status); using configured default_agent or built-in build"
         OPT_AGENT=""
@@ -1488,7 +1469,8 @@ write_runtime_capability_context() {
     if [ "$_TASK_EXECUTION_KIND_INPUT" = "repository_resolver" ]; then
         printf '%s\n' '- This intake execution has no repository checkout and no repository has been selected yet.'
         printf '%s\n' '- Only use the task, allowlist, catalog and skill content already supplied in the prompt.'
-        printf '%s\n' '- The execution is tool-free: do not use filesystem, shell, network, browser, GitHub, MCP or delegated agents.'
+        printf '%s\n' '- This runs with the configured default OpenCode agent; tools are available according to normal OpenCode configuration, but this routing task must not call them.'
+        printf '%s\n' '- Infer repository names only from supplied evidence. Do not inspect repositories, change files, create tasks, delegate, or perform actions.'
         printf '%s\n' '- Return only the required JSON routing result. Never claim to have fetched, inspected or verified a repository.'
         return 0
     fi
@@ -1503,7 +1485,8 @@ write_runtime_capability_context() {
     if [ "$_TASK_EXECUTION_KIND_INPUT" = "operator_query" ]; then
         printf '%s\n' '- Operator query mode is tool-free. Use only the read-only snapshot embedded in the prompt; do not access local files or invoke tools.'
     elif [ "$_TASK_EXECUTION_KIND_INPUT" = "repository_resolver" ]; then
-        printf '%s\n' '- Repository resolver mode is tool-free. Use only the task, allowlist, catalog and skill contents supplied in the prompt; do not access files, network, shell, MCP servers or other tools.'
+        printf '%s\n' '- Repository resolver uses the configured default OpenCode agent. Its sole task is to infer exact allowlisted repository target(s) from the supplied prompt and return the required JSON.'
+        printf '%s\n' '- Do not implement, inspect repositories, change files, create tasks, delegate, or perform actions. Do not call tools; all required task, allowlist, catalog and installed-skill evidence is already in the prompt.'
     fi
     printf '%s\n' '- Access is still subject to OpenCode tool-level and path-level decisions. An external-directory allow rule is not a guarantee that every bash command or tool call will be allowed.'
     printf '%s\n' '- Never inspect or modify sibling task workspaces, shared caches, Manul databases/logs/configuration, adapters, or other runtime state. Never try to bypass a denial via another tool, a different path, a symlink, a wrapper, or a reshaped command.'

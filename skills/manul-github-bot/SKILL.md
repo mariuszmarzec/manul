@@ -351,11 +351,11 @@ Todo MCP tasks use one of two explicit execution kinds; neither is
 - Implementation and repository investigation tasks use
   `execution.kind=repository` and require one or more allowlisted repositories.
   Manul first uses deterministic URL/name/alias matching. When the target is
-  missing or the task contains multiple plausible repository references, the
-  OpenCode `repository-resolver` agent receives the full task tree, filtered
+  missing or the task contains multiple plausible repository references, the configured default OpenCode agent receives the full task tree, filtered
   global allowlist, project catalog and installed skill contents before any
-  coding workspace is prepared. Its output is validated against the unchanged
-  global allowlist. If the agent is unavailable, uncertain, or returns a
+  coding workspace is prepared. Its only job is to infer repository names and
+  return the routing JSON; Manul validates the result against the unchanged
+  global allowlist. If the resolver is uncertain or returns a
   disallowed target, Manul does not start a coding agent; it creates an OPEN
   routing subtask explaining the exact blocker and required input.
   A single resolved target follows the normal implementation path. Multiple
@@ -369,9 +369,9 @@ cannot select that execution mode.
 Todo sources do not have a fixed project repository. Each Todo root resolves its
 execution target independently from the full task tree. Explicit GitHub URLs
 and exact configured `owner/repo`/short-name matches are the fast path.
-Ambiguous or unmatched natural-language project references are delegated to
-the read-only OpenCode `repository-resolver` agent when OpenCode is the
-configured Manul runtime. It receives installed skill content before deciding,
+Ambiguous or unmatched natural-language project references are resolved by a
+one-shot intake using the configured default OpenCode agent when OpenCode is
+the configured Manul runtime. It receives installed skill content before deciding,
 and returns one or more exact targets plus relevant skill names. Manul validates
 every target against the global allowlist and validates selected skills against
 the installed `~/.agents/skills` inventory. Multiple write targets automatically

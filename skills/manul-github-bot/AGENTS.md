@@ -29,11 +29,12 @@ The runtime isolation refactor has landed. The current implementation:
   prepended to the task prompt.
   Never silently route role names to OpenClaw's config-agent selector.
 - The internal `repository_resolver` execution kind is a pre-queue intake
-  capability, not a user-selectable coding role. It must run only through
-  AgentExecutionController -> AgentExecutor -> OpenCodeAdapter with the
-  dedicated native `repository-resolver` agent, a disposable
-  `operator-query/oq-*` workspace, no checkout, no MCP/network/filesystem
-  tools, and the operator's unchanged model/provider configuration.
+  capability, not a user-selectable coding role. It runs through
+  AgentExecutionController -> AgentExecutor -> OpenCodeAdapter using the
+  configured default OpenCode agent/model (no dedicated resolver agent or
+  agent-discovery preflight), in a disposable `operator-query/oq-*` workspace
+  with no checkout. Its prompt limits the model to inferring allowlisted
+  repository names; Manul validates the structured result before routing.
 - Has no fallback to `~/.openclaw/manul` and no `OPENCLAW_MANUL_DIR` alias.
 
 Do not reintroduce `~/.openclaw/manul` ownership, compatibility shims, or

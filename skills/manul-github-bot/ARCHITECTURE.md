@@ -107,11 +107,14 @@ Implementation and repository-investigation tasks use
 repository target set may contain one or more allowlisted repositories. The
 intake path keeps deterministic URL/full-name/slug/alias matching as a fast
 path. If a nickname is not present in the catalog, or the task contains
-multiple plausible repository references, Manul invokes a dedicated
-read-only `repository-resolver` role through the normal
-AgentExecutionController -> AgentExecutor -> OpenCodeAdapter boundary before
-starting any coding agent. The resolver receives the complete task tree (or
-Jira issue summary and description), the filtered global allowlist, project
+multiple plausible repository references, Manul invokes a one-shot
+`repository_resolver` intake through the normal AgentExecutionController ->
+AgentExecutor -> OpenCodeAdapter boundary before starting any coding agent.
+It uses the configured default OpenCode agent/model (no dedicated resolver
+role or agent-discovery preflight). The prompt limits it to inferring exact
+allowlisted repository names from supplied evidence; Manul validates the
+structured output before routing. The resolver receives the complete task tree
+(or Jira issue summary and description), the filtered global allowlist, project
 catalog, and installed skill contents from the canonical
 `~/.agents/skills` tree. It has a disposable `operator-query/oq-*` workspace,
 a tool-free OpenCode overlay, the operator's existing model/provider config,
