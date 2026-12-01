@@ -71,7 +71,7 @@ export MANUL_CANONICAL_DIR="$CANONICAL_DIR"
 
 for required in install-manul-symlinks.sh config.json.example migrate-repository-config.sh migrate-sdd-agent-config.sh sdd-policy.py opencode_agent_list.py team-policy.py team-coordinator.py workflow-state.py manul-env.sh manul-zsh-bootstrap.sh \
              manul-conversation.sh workspace-manager.sh watchdog.sh \
-             manul-shell.zsh update-manul.sh normalize-script-line-endings.py opencode-permissions.sh manul-daemon.sh task-process-control.sh manul-status.sh manul-query.sh manul-slack-intake.sh manul-operator-context.py; do
+             manul-shell.zsh update-manul.sh normalize-script-line-endings.py opencode-permissions.sh manul-daemon.sh task-process-control.sh manul-status.sh manul-feedback.py manul-query.sh manul-slack-intake.sh manul-operator-context.py; do
     if [ ! -f "$CANONICAL_DIR/$required" ]; then
         fail "Missing required canonical file: $CANONICAL_DIR/$required"
     fi
@@ -335,6 +335,66 @@ if $BOOTSTRAP_FRESH; then
     echo "  Fresh DB bootstrap complete"
 fi
 
+
+record_deployed_source() {
+    local repo_root current_sha previous_sha version branch deployed_at reason latest_sha
+    repo_root="$(git -C "$CANONICAL_DIR" rev-parse --show-toplevel 2>/dev/null)" || {
+        echo "WARNING: canonical source is not a Git checkout; update history was not recorded." >&2
+        return 0
+    }
+    current_sha="$(git -C "$repo_root" rev-parse HEAD 2>/dev/null)" || {
+        echo "WARNING: could not resolve canonical source commit; update history was not recorded." >&2
+        return 0
+    }
+    version="$(git -C "$repo_root" describe --tags --always 2>/dev/null || printf '%s' "$(printf '%s' "$current_sha" | cut -c1-12)")"
+    branch="$(git -C "$repo_root" branch --show-current 2>/dev/null || true)"
+    deployed_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    latest_sha="$(sqlite3 -cmd ".timeout 5000" "$DB_FILE" "SELECT git_sha FROM system_updates ORDER BY id DESC LIMIT 1;" 2>/dev/null || true)"
+    if [ "$latest_sha" = "$current_sha" ]; then
+        echo "  Update history unchanged: $current_sha"
+        return 0
+    fi
+
+    previous_sha="$latest_sha"
+    if [ -z "$previous_sha" ]; then
+        previous_sha="$(printenv MANUL_PREVIOUS_SOURCE_SHA 2>/dev/null || true)"
+    fi
+    if [ -z "$previous_sha" ]; then
+        previous_sha="$(git -C "$repo_root" reflog -n 2 --format='%H' HEAD 2>/dev/null | sed -n '2p' || true)"
+    fi
+    if [ -n "$previous_sha" ] && ! [[ "$previous_sha" =~ ^[0-9a-fA-F]{7,64}$ ]]; then
+        previous_sha=""
+    fi
+    if [ -n "$EXISTING_BASELINE" ]; then reason="update"; else reason="install"; fi
+
+    if ! sqlite3 -cmd ".timeout 5000" "$DB_FILE" <<SQL
+CREATE TABLE IF NOT EXISTS system_updates (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    version TEXT NOT NULL,
+    git_sha TEXT NOT NULL,
+    previous_sha TEXT,
+    deployed_at TEXT NOT NULL,
+    branch TEXT,
+    reason TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_system_updates_deployed_at ON system_updates(deployed_at);
+INSERT INTO system_updates(version, git_sha, previous_sha, deployed_at, branch, reason)
+VALUES (
+    '$(printf '%s' "$version" | sed "s/'/''/g")',
+    '$(printf '%s' "$current_sha" | sed "s/'/''/g")',
+    $(if [ -n "$previous_sha" ]; then printf "'%s'" "$(printf '%s' "$previous_sha" | sed "s/'/''/g")"; else printf "NULL"; fi),
+    '$(printf '%s' "$deployed_at" | sed "s/'/''/g")',
+    '$(printf '%s' "$branch" | sed "s/'/''/g")',
+    '$reason'
+);
+SQL
+    then
+        echo "ERROR: could not persist deployed source in system_updates" >&2
+        return 1
+    fi
+    echo "  Update history recorded: $version ($current_sha) at $deployed_at"
+}
+
 # 7. Install watchdog cron + zsh shell integration.
 #    Neither operation starts the daemon. The watchdog is dormant until .enabled
 #    is created by an intentional start.
@@ -424,6 +484,7 @@ fi
 
 echo
 if $VERIFY_OK; then
+    record_deployed_source || fail "Could not record the deployed Manul source in system_updates"
     echo "=== Install Complete ==="
     echo "Runtime:    $RUNTIME_DIR"
     echo "Canonical:  $CANONICAL_DIR"

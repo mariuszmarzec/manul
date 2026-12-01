@@ -14,6 +14,10 @@
 #   --log            Show daemon.log instead of task status
 #   --tail N         Number of log lines to show (default: 100)
 #   --tail=N         Same as --tail N
+#   --feedback       Generate a read-only post-update feedback report
+#   --out PATH       Report output path (default: timestamped file in current directory)
+#   --no-llm         Skip the read-only LLM investigation
+#   --update-id ID   Generate feedback for a specific deployment
 #
 # Returns:
 #   JSON with task details or list of tasks
@@ -61,6 +65,11 @@ LOG_MODE=false
 HISTORY_MODE=false
 WIDE_MODE=false
 LOG_TAIL=100
+FEEDBACK_MODE=false
+FEEDBACK_OUT=""
+FEEDBACK_NO_LLM=false
+FEEDBACK_UPDATE_ID=""
+FEEDBACK_OPTION_USED=false
 
 TASK_RETENTION_DEFAULT_LIST_DAYS=7
 TASK_RETENTION_DEFAULT_HISTORY_DAYS=14
@@ -76,6 +85,15 @@ while [[ $# -gt 0 ]]; do
     --json) OUTPUT_FORMAT="json"; shift ;;
     --list) LIST_MODE=true; shift ;;
     --wide) WIDE_MODE=true; shift ;;
+    --feedback) FEEDBACK_MODE=true; shift ;;
+    --out)
+      [ $# -ge 2 ] || { echo "Error: --out requires a path" >&2; exit 1; }
+      FEEDBACK_OUT="$2"; FEEDBACK_OPTION_USED=true; shift 2 ;;
+    --out=*) FEEDBACK_OUT="${1#--out=}"; FEEDBACK_OPTION_USED=true; shift ;;
+    --no-llm) FEEDBACK_NO_LLM=true; FEEDBACK_OPTION_USED=true; shift ;;
+    --update-id)
+      [ $# -ge 2 ] || { echo "Error: --update-id requires an ID" >&2; exit 1; }
+      FEEDBACK_UPDATE_ID="$2"; FEEDBACK_OPTION_USED=true; shift 2 ;;
     --history) HISTORY_MODE=true; LIST_MODE=true; shift ;;
     --status)
       [ $# -ge 2 ] || { echo "Error: --status requires a value" >&2; exit 1; }
@@ -93,6 +111,31 @@ done
 if ! [[ "$LOG_TAIL" =~ ^[0-9]+$ ]] || [ "$LOG_TAIL" -lt 1 ]; then
   echo "Error: --tail must be a positive integer" >&2
   exit 1
+fi
+
+if [ "$FEEDBACK_MODE" = true ]; then
+  if [ "$LIST_MODE" = true ] || [ "$LOG_MODE" = true ] || [ "$HISTORY_MODE" = true ] || [ "$WIDE_MODE" = true ] || [ -n "$TASK_ID" ] || [ -n "$FILTER_STATUS" ] || [ "$OUTPUT_FORMAT" != "text" ]; then
+    echo "Error: --feedback cannot be combined with task, list, log, status, history, wide, or JSON output options" >&2
+    exit 2
+  fi
+  [ -f "$SCRIPT_DIR/manul-feedback.py" ] || {
+    echo "Error: manul-feedback.py is missing from the runtime; run manul --update" >&2
+    exit 1
+  }
+  command -v python3 >/dev/null 2>&1 || {
+    echo "Error: python3 is required for feedback reports" >&2
+    exit 1
+  }
+  FEEDBACK_ARGS=(--db "$DB" --runtime-dir "$MANUL_DIR")
+  [ -n "$FEEDBACK_OUT" ] && FEEDBACK_ARGS+=(--out "$FEEDBACK_OUT")
+  [ "$FEEDBACK_NO_LLM" = true ] && FEEDBACK_ARGS+=(--no-llm)
+  [ -n "$FEEDBACK_UPDATE_ID" ] && FEEDBACK_ARGS+=(--update-id "$FEEDBACK_UPDATE_ID")
+  exec python3 "$SCRIPT_DIR/manul-feedback.py" "${FEEDBACK_ARGS[@]}"
+fi
+
+if [ "$FEEDBACK_OPTION_USED" = true ]; then
+  echo "Error: --out, --no-llm, and --update-id require --feedback" >&2
+  exit 2
 fi
 
 if [ "$LOG_MODE" = true ]; then

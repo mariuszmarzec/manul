@@ -1059,3 +1059,22 @@ specification commit. A fix that only corrects conformance or implementation
 quality may proceed under that approval. If the feedback exposes a missing,
 ambiguous, or changed product behavior requirement, return to the Specification
 PR gate before changing behavior. Review-fix is not a bypass around SDD.
+
+
+## Post-update feedback reports
+
+Run the feedback collector after Manul has worked for a while following an
+update. It uses the latest deployment timestamp by default and includes current
+task-state evidence plus matching runtime log excerpts.
+
+manul-status --feedback
+manul-status --feedback --out=./report.md
+manul-status --feedback --no-llm
+manul-status --feedback --update-id=12
+
+Without --out, Manul saves a unique timestamped Markdown report in the
+current directory. LLM investigation is enabled by default through the
+existing read-only operator-query runtime. If the model or runtime is
+unavailable, the deterministic report is still saved. Feedback collection is
+read-only: it does not restart automation, mutate tasks, release leases, or
+change configuration.

@@ -84,6 +84,7 @@ SCRIPTS=(
     "manul-result-feedback.sh"
     "manul-result.sh"
     "manul-status.sh"
+    "manul-feedback.py"
     "manul-monitor.sh"
     "manul-monitor.py"
     "manul-query.sh"
