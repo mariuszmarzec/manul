@@ -901,9 +901,10 @@ permissions = operator_permissions + [
     {"action": "external_directory", "resource": workspace, "effect": "allow"},
     {"action": "external_directory", "resource": workspace.rstrip("/") + "/*", "effect": "allow"},
 ]
-# Operator query and repository resolution can inspect installed skills even
-# when the host does not have a Globalskills checkout. Only the canonical
-# ~/.agents/skills directory is exposed, and only through read-only tools.
+# Operator query and repository resolution use the canonical installed-skill
+# directory even when the host has no Globalskills checkout. Repository
+# resolution receives skill contents in its prompt and is instructed not to
+# call tools; path permissions remain limited to the task workspace and skills.
 if execution_kind in ("operator_query", "repository_resolver"):
     permissions.extend([
         {"action": "external_directory", "resource": skills_root, "effect": "allow"},
