@@ -920,6 +920,18 @@ if execution_kind in ("operator_query", "repository_resolver"):
 # authenticated MCP entries; it never strips tools from routing or answer runs.
 tools = {}
 operator_agent_config = {}
+if execution_kind == "slack_intake":
+    operator_agent_name = "manul-slack-intake"
+    if operator_agent_name in agent_names:
+        print("reserved OpenCode agent 'manul-slack-intake' already exists; refusing Slack intake to preserve role identity", file=sys.stderr)
+        raise SystemExit(2)
+    # The role is dedicated, but it inherits the complete configured toolset.
+    operator_agent_config = {
+        operator_agent_name: {
+            "mode": "primary",
+            "description": "Sphinx Slack intake. Full operator-configured OpenCode tools and MCP servers are available; follow the task prompt's action scope.",
+        }
+    }
 if fiteo_url and fiteo_pat:
     if "manul-fiteo" in names:
         print("operator MCP 'manul-fiteo' already exists; disabling that reserved tool namespace for this task", file=sys.stderr)
