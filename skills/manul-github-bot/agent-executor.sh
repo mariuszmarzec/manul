@@ -194,7 +194,7 @@ AgentExecutor.execute() {
     # policy; fail closed so the daemon records a normal Todo failure.
     if [ "$execution_kind" = "answer" ] && [ "$execution_runtime" = "codex" ]; then
         jq -cn --arg taskId "$task_id" \
-          '{status:"FAILED",task_id:$taskId,exit_code:65,summary:"The configured Codex runtime does not support the required tool-free informational-answer mode",failure_code:"ANSWER_RUNTIME_UNSUPPORTED",diagnostics:{stage:"answer_runtime_policy"}}'
+          '{status:"FAILED",task_id:$taskId,exit_code:65,summary:"The configured Codex runtime does not support the required restricted read-only informational-answer mode",failure_code:"ANSWER_RUNTIME_UNSUPPORTED",diagnostics:{stage:"answer_runtime_policy"}}'
         AgentExecutor_ExitCode=65
         return 1
     fi
