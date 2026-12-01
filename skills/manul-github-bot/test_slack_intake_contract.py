@@ -16,7 +16,8 @@ class SlackIntakeContractTest(unittest.TestCase):
         self.assertIn('if [ "$argument" = "--todo-local" ]; then', query)
         self.assertIn("exec bash \"$SCRIPT_DIR/manul-slack-intake.sh\" \"$@\"", query)
         self.assertIn("This is a read-only, one-shot information request.", query)
-        self.assertIn("Do not attempt to read local files, inspect runtime state, or invoke tools.", query)
+        self.assertIn("read-only discovery tools (skill, read, glob, grep, list)", query)
+        self.assertIn("do not invoke shell, write-capable, GitHub, or MCP tools", query)
 
     def test_slack_intake_execution_kind_is_reserved(self):
         runner = self.read("agent-executor.sh")
