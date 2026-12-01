@@ -632,9 +632,10 @@ todo_strip_manul_trigger() {
   ' <<<"$1"
 }
 
-# Route clear natural-language questions to the dedicated tool-free answer path.
-# This is deliberately conservative: implementation commands still require a
-# uniquely allowlisted repository and create a routing blocker when missing.
+# Route clear natural-language questions to the dedicated read-only answer path.
+# Repository investigation and delivery requests must go through repository
+# resolution even when phrased as questions; they must never be downgraded to
+# an informational answer just because the description contains a question mark.
 todo_task_is_answer_request() {
   local task_json="$1" description
   # /manul team is an explicit repository-backed orchestration request, never
@@ -656,8 +657,10 @@ todo_task_is_answer_request() {
   ' <<<"$task_json")" || return 1
   [ -n "$(printf '%s' "$description" | tr -d '[:space:]')" ] || return 1
 
-  # Explicit change/delivery instructions must never be downgraded to answers.
-  if grep -Eiq '(^|[^[:alnum:]_])(implement|implementing|fix|fixes|create|add|modify|update|refactor|deploy|merge|commit|open[[:space:]]+a?[[:space:]]*(pull[[:space:]]+request|pr)|zaimplementuj|implementuj|napraw|dodaj|utw[oó]rz|zmie[nń]|popraw|zrefaktoryzuj|wdro[zż]|scal|merguj|zmergeuj|napisz[[:space:]]+kod|zmie[nń][[:space:]]+plik)([^[:alnum:]_]|$)' <<<"$description"; then
+  # Explicit implementation, investigation, verification and delivery requests
+  # must never be downgraded to informational answers, even when phrased as
+  # questions (for example: "/manul sprawdź dlaczego test nie przechodzi?").
+  if grep -Eiq '(^|[^[:alnum:]_])(implement|implementing|fix|fixes|create|add|modify|update|refactor|deploy|merge|commit|investigate|investigation|diagnose|diagnosis|inspect|review|verify|verification|audit|debug|check|trace|reproduce|analy[sz]e|open[[:space:]]+a?[[:space:]]*(pull[[:space:]]+request|pr)|zaimplementuj|implementuj|napraw|dodaj|utw[oó]rz|zmie[nń]|popraw|zrefaktoryzuj|wdro[zż]|scal|merguj|zmergeuj|zbadaj|zdiagnozuj|przeanalizuj|sprawd[zź]|zweryfikuj|przejrzyj|zdebuguj|odtw[oó]rz|napisz[[:space:]]+kod|zmie[nń][[:space:]]+plik)([^[:alnum:]_]|$)' <<<"$description"; then
     return 1
   fi
 
@@ -700,7 +703,7 @@ todo_task_prompt() {
       printf 'This is a normal informational answer, not repository implementation and not a report-only task.\n'
       printf 'No repository is assigned or needed. Answer the user directly and clearly in the same language as the request. Do not ask for a repository merely because none was supplied.\n'
       printf 'The current date and time in the user timezone (Europe/Warsaw) is: %s. Use this exact date when answering questions such as the current weekday; do not infer today from model training data.\n' "$answer_current_date"
-      printf 'This execution is tool-free and has no repository, shell, filesystem, browser, GitHub, or MCP access. Answer from the supplied task and general knowledge. When a live external fact cannot be established from the supplied context, state that limitation rather than inventing it.\n'
+      printf 'This execution has read-only OpenCode discovery tools (skill, read, glob, grep, list) so you can load relevant installed skills and inspect permitted read-only context. Use them when they materially help; do not use shell, write tools, GitHub/MCP actions, or mutate any state.\n'
       printf 'Do not create code, branches, commits, or PRs. Do not emit TASK_NEEDS_USER just because there is no repository. When the answer is complete, emit TASK_DONE on a standalone final line and put no prose after it.\n'
     else
       printf '\nTreat this as repository-backed work. Investigate the assigned repository and complete the requested change or analysis there. Create a branch and PR when repository files change; a genuinely read-only answer may finish without a PR.\n'
