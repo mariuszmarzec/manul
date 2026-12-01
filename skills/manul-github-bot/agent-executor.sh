@@ -189,9 +189,9 @@ AgentExecutor.execute() {
         execution_runtime="opencode"
     fi
 
-    # Codex does not yet have a verified tool-free operator-query profile.
-    # Never run a repository-free Todo answer with a backend that could expose
-    # host files or tools; fail closed so the daemon records a normal Todo failure.
+    # Codex does not yet have a verified restricted read-only operator-query profile.
+    # Never run a repository-free Todo answer with an unreviewed backend access
+    # policy; fail closed so the daemon records a normal Todo failure.
     if [ "$execution_kind" = "answer" ] && [ "$execution_runtime" = "codex" ]; then
         jq -cn --arg taskId "$task_id" \
           '{status:"FAILED",task_id:$taskId,exit_code:65,summary:"The configured Codex runtime does not support the required tool-free informational-answer mode",failure_code:"ANSWER_RUNTIME_UNSUPPORTED",diagnostics:{stage:"answer_runtime_policy"}}'
@@ -243,7 +243,7 @@ AgentExecutor.execute() {
     if [ "$preflight_only" = "true" ]; then
         adapter_preflight_args=(--preflight-only)
     fi
-    # Todo answer tasks reuse the already-audited tool-free operator-query
+    # Todo answer tasks reuse the read-only skill/discovery operator-query
     # runtime contract, while remaining a distinct queued/task-delivery kind.
     local adapter_execution_kind="$execution_kind"
     if [ "$execution_kind" = "answer" ]; then
