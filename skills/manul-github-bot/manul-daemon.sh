@@ -4992,7 +4992,7 @@ This task is an ordinary informational question. It is not implementation work a
 - Answer the exact question directly, in the same language as the user.
 - The current date and time in the user's timezone (Europe/Warsaw) is supplied in the preceding task context. Use it for questions about today's date or weekday.
 - Do not ask for a repository or create a repository-routing blocker.
-- When using OpenCode, the isolated answer runtime provides read-only discovery tools (skill, read, glob, grep, list) so you can consult installed skills when useful. Other runtimes expose only their audited read-only capabilities. Do not use shell, write-capable tools, GitHub, or MCP actions.
+- When using OpenCode, the full configured OpenCode toolset and MCP servers remain available, including shell, filesystem, skills, GitHub and MCP tools. Use them when needed to answer accurately and consult installed skills. Keep actions relevant to the question; do not modify repositories or task state unless the user explicitly requested it.
 - Do not post a GitHub comment or modify any repository.
 - Return a useful answer and finish with TASK_DONE on its own final line. Do not put prose after the marker.
 - Manul will save the answer as a Todo child task, verify it, and then complete the task tree. Do not change Todo completion state yourself.
