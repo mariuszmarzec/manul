@@ -16,9 +16,10 @@ if [ "${MANUL_ZSH_ENV_READY:-}" != "1" ]; then
   exec bash "$BOOTSTRAP" "$SCRIPT_DIR/manul-query.sh" "$@"
 fi
 
-# Keep operator queries read-only. OpenCode exposes skill/read/glob/grep/list
-# discovery tools so the agent can consult installed skills without gaining
-# shell, write, GitHub, or MCP mutation capabilities. Slack intake is separate.
+# Normal operator queries retain the operator-configured OpenCode tools and MCP.
+# Automated feedback uses the separate --analysis-only path, which adds a
+# task-local deny for every tool and disables MCP before the model is started.
+# Slack intake remains a separate execution kind.
 for argument in "$@"; do
   if [ "$argument" = "--todo-local" ]; then
     exec bash "$SCRIPT_DIR/manul-slack-intake.sh" "$@"
