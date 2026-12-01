@@ -563,6 +563,13 @@ if todo_task_is_answer_request "$team_root"; then fail "Todo /manul team must ne
 team_nested_root='{"id":992,"description":"Parent feature","subTasks":[{"description":"/manul team add nested notification flow","subTasks":[],"isToDo":true}],"isToDo":true}'
 if todo_task_is_answer_request "$team_nested_root"; then fail "Nested /manul team must never use the no-repository answer path"; else ok "Nested Todo /manul team is repository-backed"; fi
 
+# Investigation/diagnosis requests are repository work even when phrased as
+# questions. They must reach repository resolution, not the answer runtime.
+investigation_root='{"id":993,"description":"/manul sprawdź dlaczego AddSubTaskScreen nie pokazuje pozostałych tasków?","subTasks":[],"isToDo":true}'
+if todo_task_is_answer_request "$investigation_root"; then fail "Polish /manul investigation must not be downgraded to an answer"; else ok "Polish /manul investigation remains repository-backed"; fi
+investigation_nested_root='{"id":994,"description":"Parent task","subTasks":[{"description":"/manul investigate why the query resolver fails?","subTasks":[],"isToDo":true}],"isToDo":true}'
+if todo_task_is_answer_request "$investigation_nested_root"; then fail "Nested /manul investigation must not be downgraded to an answer"; else ok "Nested /manul investigation remains repository-backed"; fi
+
 remote_resolution="$(todo_task_resolve_repository "$REMOTE_SOURCE" '{"id":91,"description":"/manul Implement remote project"}')"
 assert_eq "remote alias resolves the remote project" "owner/remote" "$(jq -r '.repository' <<<"$remote_resolution")"
 remote_skill_prompt="$(HOME="$SKILLS_HOME" todo_task_to_source_json '{"id":91,"description":"/manul Implement remote project","subTasks":[],"isToDo":true}' todo_remote_mcp "$remote_resolution")"
@@ -1153,10 +1160,14 @@ assert_contains "Markdown list structure remains intact" "$formatted_markdown" $
 assert_contains "fenced code block content is preserved" "$formatted_markdown" '```kotlin'
 assert_eq "single-line update text has no redundant trailing hard break" "Single-line status update." "$(printf '%s' 'Single-line status update.' | todo_task_markdown_format)"
 
-# ANSWER is a distinct no-repository task kind mapped to the audited operator-query runtime.
+# ANSWER is a distinct no-repository task kind mapped to a restricted read-only
+# OpenCode profile that can still load installed skills.
 agent_executor_source="$(cat "$SCRIPT_DIR/agent-executor.sh")"
+adapter_source="$(cat "$SCRIPT_DIR/opencode-adapter.sh")"
 poll_source="$(cat "$SCRIPT_DIR/poll.sh")"
-assert_contains "agent executor maps ANSWER to tool-free operator_query" "$agent_executor_source" 'adapter_execution_kind="operator_query"'
+assert_contains "agent executor maps ANSWER to the read-only operator_query profile" "$agent_executor_source" 'adapter_execution_kind="operator_query"'
+assert_contains "operator query explicitly enables read-only skill discovery tools" "$adapter_source" '"skill": True'
+assert_contains "operator query capability snapshot advertises read-only discovery tools" "$adapter_source" 'Operator query mode has read-only discovery tools'
 assert_contains "source poller accepts the explicit ANSWER action" "$poll_source" 'IMPLEMENT|REVIEW_FIX|VERIFY|ANSWER|TEAM)'
 assert_contains "source poller accepts answer execution only for Todo and without a repository" "$poll_source" 'execution_kind" = "answer"'
 
