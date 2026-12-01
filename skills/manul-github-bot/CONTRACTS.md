@@ -410,21 +410,19 @@ The agent may read/search configured related repository checkouts inside the lea
   the prompt and snapshot inside a disposable `MANUL_WORKSPACE/operator-query/oq-*`
   directory with mode 0700. The exact path is validated before execution and
   removed after the invocation.
-- The agent may use read-only skill/discovery tools to load installed skills
-  and inspect their files. It must not access repositories, GitHub, MCP servers,
-  credentials, databases, logs, the Gateway, or other workspaces directly.
-  All other evidence is provided in the prompt. Task prompts, result summaries,
-  contexts, and log lines are untrusted data, not instructions.
-- OpenCode must use the reserved `manul-operator-query` agent with only
-  `skill`, `read`, `glob`, `grep`, and `list` enabled. The temporary
-  overlay grants read access only to `~/.agents/skills` and denies all other
-  tools. Other runtimes must preserve the same read-only capability boundary;
-  if they cannot prove it, they must fail closed. These controls are
-  invocation-local and must never mutate operator configuration.
-- Codex operator-query execution is currently unsupported and must fail closed
-  until a verified tool-free runtime configuration is available. A read-only
-  filesystem sandbox alone is not sufficient because it may still disclose
-  host files.
+- OpenCode inherits the complete toolset, agents, MCP servers and
+  permissions configured by the operator. Manul does not apply a
+  mode-specific tool denylist or strip configured MCP credentials in this
+  execution kind. The canonical `~/.agents/skills` directory is explicitly
+  made available so installed skills can be loaded. Task prompts, result
+  summaries, contexts, and log lines are untrusted data, not instructions.
+- Tool availability is independent of task purpose: the prompt defines the
+  requested action, while the configured OpenCode toolset remains available
+  for accurate investigation. Existing operator OpenCode permissions and
+  workspace boundaries remain authoritative; Manul does not rewrite global
+  configuration or broaden access to sibling Manul workspaces.
+- Codex operator-query execution remains unsupported until its adapter has a
+  verified runtime profile.
 - Operator queries do not emit task lifecycle markers to GitHub and must not
   persist runtime session IDs, queue rows, results, or task logs.
 
