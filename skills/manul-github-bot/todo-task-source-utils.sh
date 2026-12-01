@@ -703,7 +703,7 @@ todo_task_prompt() {
       printf 'This is a normal informational answer, not repository implementation and not a report-only task.\n'
       printf 'No repository is assigned or needed. Answer the user directly and clearly in the same language as the request. Do not ask for a repository merely because none was supplied.\n'
       printf 'The current date and time in the user timezone (Europe/Warsaw) is: %s. Use this exact date when answering questions such as the current weekday; do not infer today from model training data.\n' "$answer_current_date"
-      printf 'When OpenCode is selected, this execution has read-only discovery tools (skill, read, glob, grep, list) so you can load relevant installed skills and inspect permitted read-only context. Use only capabilities explicitly exposed by the configured runtime; do not use shell, write tools, GitHub/MCP actions, or mutate any state.\n'
+      printf 'When OpenCode is selected, the full configured OpenCode toolset and MCP servers are available, including shell, filesystem, skills, GitHub and MCP tools. Use the tools needed to answer accurately and load relevant skills. Do not create code, branches, commits, PRs, or mutate unrelated task state.\n'
       printf 'Do not create code, branches, commits, or PRs. Do not emit TASK_NEEDS_USER just because there is no repository. When the answer is complete, emit TASK_DONE on a standalone final line and put no prose after it.\n'
     else
       printf '\nTreat this as repository-backed work. Investigate the assigned repository and complete the requested change or analysis there. Create a branch and PR when repository files change; a genuinely read-only answer may finish without a PR.\n'
