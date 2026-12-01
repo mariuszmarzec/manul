@@ -243,3 +243,28 @@ checkpoint into the next task in the same conversation, independently of the
 LLM runtime session.
 
 See the [Globalskills SDD workflow and architecture](https://github.com/mariuszmarzec/globalskills#specification-driven-development-sdd).
+
+
+## Post-update feedback
+
+Every successful installer deployment records its version, Git commit, previous
+commit, timestamp and deployment type in the system_updates table inside
+~/.manul/state/manul.db. The task database and deployment ledger are preserved
+across updates.
+
+Generate a diagnostic report from the most recent deployment:
+
+manul-status --feedback
+manul-status --feedback --out=./report.md
+manul-status --feedback --no-llm
+manul-status --feedback --update-id=12 --out=./report.md
+
+When --out is omitted, the report is created in the current directory as a
+unique timestamped manul-feedback-YYYYMMDD-HHMMSS.md file. By default Manul
+also asks the configured OpenCode runtime for an evidence-based investigation
+through a dedicated analysis-only invocation. Its task-scoped overlay disables
+all tools and MCP servers; normal operator queries retain their full configured
+toolset. If analysis is unavailable, the deterministic report is still saved. Use --no-llm to skip model analysis.
+
+Feedback collection opens the task database read-only and does not restart
+workers, alter task status, clear leases, or modify configuration.

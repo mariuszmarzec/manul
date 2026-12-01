@@ -110,7 +110,7 @@ INSTALLER="$CANONICAL_DIR/install-manul.sh"
 [ -f "$INSTALLER" ] || fail "updated installer is missing: $INSTALLER"
 echo
 echo "=== Deploying runtime ==="
-if ! MANUL_CANONICAL_DIR="$CANONICAL_DIR" MANUL_RUNTIME_DIR="$RUNTIME_DIR" bash "$INSTALLER"; then
+if ! MANUL_PREVIOUS_SOURCE_SHA="$LOCAL_HEAD" MANUL_CANONICAL_DIR="$CANONICAL_DIR" MANUL_RUNTIME_DIR="$RUNTIME_DIR" bash "$INSTALLER"; then
     fail "source checkout was updated, but runtime deployment failed; fix the installer error and run 'manul --update' again"
 fi
 

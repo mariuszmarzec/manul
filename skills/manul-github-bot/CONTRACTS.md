@@ -1150,3 +1150,33 @@ so a clean stop can be distinguished from a crash or timeout. Absence of
 `TASK_DONE`/ `TASK_COMPLETED` is not repaired by accepting ordinary output or
 a GitHub comment; the existing delivery and lifecycle verification gates remain
 mandatory.
+
+
+## 15. Post-update feedback diagnostics
+
+- A successful installer deployment records its source version, Git SHA,
+  previous source SHA, UTC deployment timestamp, branch and deployment type
+  in the system_updates table in manul.db.
+- Re-running the installer for the same source SHA must not create a duplicate
+  deployment record. A later source SHA creates a new history row; prior rows
+  remain available for targeted feedback reports.
+- manul-status --feedback selects the latest deployment by default.
+  --update-id selects a specific recorded deployment.
+- If --out is omitted, the report is created in the caller's current working
+  directory with a unique timestamped filename. An explicit --out path is
+  honored.
+- Feedback collection reads manul.db in SQLite read-only mode. It must not
+  alter task rows, queue state, leases, worker processes, logs, configuration,
+  or monitor registry state.
+- The deterministic report identifies its time window and separates
+  observations from causal claims. It must redact credential-like values and
+  preserve evidence references for task IDs and log file/line locations.
+- LLM analysis uses manul-query.sh --analysis-only through OpenCode. Its
+  task-scoped overlay denies all tools and disables every configured MCP server;
+  it must not run MCP reachability probes or collect unrelated runtime context.
+  Normal operator queries keep their existing full configured toolset. Failure
+  or unavailability of the model must not prevent the deterministic report
+  from being written.
+- The report must not claim duplicate execution, a regression, or a root cause
+  without explicit supporting evidence. Current task rows and retained logs
+  are partial operational evidence, not a complete immutable event history.

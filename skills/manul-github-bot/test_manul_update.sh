@@ -122,7 +122,7 @@ cp "$SCRIPT_DIR/update-manul.sh" "$SEED/skills/manul-github-bot/update-manul.sh"
 cat > "$SEED/skills/manul-github-bot/install-manul.sh" <<'INSTALLER'
 #!/usr/bin/env bash
 set -euo pipefail
-printf 'canonical=%s\nruntime=%s\nargs=%s\n' "$MANUL_CANONICAL_DIR" "$MANUL_RUNTIME_DIR" "$*" >> "$MANUL_UPDATE_TEST_INSTALL_LOG"
+printf 'canonical=%s\nruntime=%s\nprevious_sha=%s\nargs=%s\n' "$MANUL_CANONICAL_DIR" "$MANUL_RUNTIME_DIR" "$(printenv MANUL_PREVIOUS_SOURCE_SHA 2>/dev/null || true)" "$*" >> "$MANUL_UPDATE_TEST_INSTALL_LOG"
 INSTALLER
 chmod +x "$SEED/skills/manul-github-bot/install-manul.sh"
 printf 'version-1\n' > "$SEED/version.txt"
@@ -150,6 +150,7 @@ assert_eq "updater fast-forwards the canonical checkout" "$(git -C "$SEED" rev-p
 assert_eq "updater fetches the latest source content" "version-2" "$(cat "$CHECKOUT/version.txt")"
 assert_contains "updater invokes the existing installer" "$(cat "$INSTALL_LOG")" "canonical=$CHECKOUT/skills/manul-github-bot"
 assert_contains "updater passes the existing runtime directory" "$(cat "$INSTALL_LOG")" "runtime=$RUNTIME"
+assert_contains "updater passes the pre-update source SHA to the installer" "$(cat "$INSTALL_LOG")" "previous_sha=$(git -C "$CHECKOUT" rev-parse HEAD^)"
 assert_eq "updater does not pass destructive initialization flags" "" "$(sed -n 's/^args=//p' "$INSTALL_LOG")"
 [ -f "$RUNTIME/.enabled" ] && ok "updater leaves automation enabled without restarting it" || bad "updater leaves automation enabled without restarting it"
 assert_contains "updater reports that it did not restart the daemon" "$(cat "$TEST_DIR/update.log")" "daemon was not stopped or restarted"

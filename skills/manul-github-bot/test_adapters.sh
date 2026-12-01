@@ -1031,7 +1031,7 @@ case "${1:-}" in
     jq -e '.model == "operator-site/custom-model" and (.provider["operator-site"] | type == "object")' \
       "$OPENCODE_CONFIG" >/dev/null
     jq -e '
-      .agent["manul-operator-query"].tools["*"] == false
+      .tools["*"] != false
       and .model == null
       and .provider == null
     ' <<<"${OPENCODE_CONFIG_CONTENT:-}" >/dev/null
@@ -1844,13 +1844,18 @@ if [ "${1:-}" = "mcp" ] && [ "${2:-}" = "list" ]; then
   printf '%s\\n' 'manul-fiteo connected'
   exit 0
 fi
+if [ "${1:-}" = "debug" ] && [ "${2:-}" = "agents" ]; then
+  printf '%s\\n' '[{"id":"coder"}]'
+  exit 0
+fi
+[ "${1:-}" = "run" ] || { echo "unexpected OpenCode invocation: $*" >&2; exit 91; }
 [ "${OPENCODE_CONFIG:-}" = "$HOME/.config/opencode/opencode.jsonc" ] || exit 65
 jq -e '
   .mcp.servers["manul-fiteo"].type == "remote"
   and .mcp.servers["manul-fiteo"].url == "{env:FITEO_BASE_URL}/mcp"
   and .mcp.servers["manul-fiteo"].headers.Authorization == "Bearer {env:FITEO_MANUL_PAT}"
   and .tools["manul_fiteo_*"] == true
-  and .tools["fiteo_todo_create_task"] == false
+  and .tools["fiteo_todo_create_task"] != false
   and (.mcp.servers["caracal-rag"] == null)
   and (.mcp.servers["fiteo"] == null)
 ' <<<"$OPENCODE_CONFIG_CONTENT" >/dev/null
@@ -1873,6 +1878,64 @@ MOCK
   [ -f "$tmp/overlay-checked" ] && ok "Manul Fiteo MCP uses its reserved unique server name" || fail "Manul Fiteo overlay was not passed to OpenCode"
   [ "$(sha256sum "$global_config" | awk '{print $1}')" = "$before_hash" ] \
     && ok "OpenCode adapter preserves operator JSONC" || fail "OpenCode adapter changed operator JSONC"
+}
+
+
+# 10d. Feedback report analysis disables tools and MCP in its task overlay.
+test_opencode_feedback_analysis_has_no_tools_or_mcp() {
+  local tmp home workspace global_config before_hash out
+  tmp="$(mktemp -d)"
+  trap 'rm -rf "$tmp"' RETURN
+  home="$tmp/home"
+  workspace="$home/.manul/workspace/operator-query/oq-feedback-analysis"
+  mkdir -p "$tmp/bin" "$home/.config/opencode" "$home/.manul" "$workspace"
+  global_config="$home/.config/opencode/opencode.json"
+  cat >"$global_config" <<'JSON'
+{
+  "model": "operator-site/custom-model",
+  "mcp": {
+    "servers": {
+      "operator-server": { "type": "remote", "url": "https://operator.example/mcp" }
+    }
+  }
+}
+JSON
+  before_hash="$(sha256sum "$global_config" | awk '{print $1}')"
+  cat >"$tmp/bin/opencode" <<'MOCK'
+#!/usr/bin/env bash
+set -euo pipefail
+if [ "${1:-}" = "debug" ] && [ "${2:-}" = "agents" ]; then
+  printf '%s\n' '[{"id":"manul-operator-query"}]'
+  exit 0
+fi
+if [ "${1:-}" = "mcp" ] && [ "${2:-}" = "list" ]; then
+  : >"$MOCK_UNEXPECTED_MCP_PROBE"
+  exit 97
+fi
+[ "${1:-}" = "run" ] || exit 91
+jq -e '
+  .tools["*"] == false
+  and any(.permissions[]; .action == "*" and .resource == "*" and .effect == "deny")
+  and .mcp.servers["operator-server"].disabled == true
+  and .model == null
+  and .provider == null
+' <<<"$OPENCODE_CONFIG_CONTENT" >/dev/null
+cat >/dev/null
+printf '%s\n' '{"type":"text","timestamp":1,"sessionID":"ses-feedback-analysis","part":{"type":"text","text":"TASK_DONE"}}'
+MOCK
+  chmod +x "$tmp/bin/opencode"
+  printf '%s\n' 'Analyze this sanitized incident report.' >"$tmp/prompt"
+  out="$(HOME="$home" PATH="$tmp/bin:$PATH" OPENCODE_BIN="$tmp/bin/opencode" \
+    OPENCODE_CONFIG="$global_config" MOCK_UNEXPECTED_MCP_PROBE="$tmp/unexpected-mcp-probe" \
+    MANUL_DIR="$home/.manul" MANUL_WORKSPACE="$home/.manul/workspace" \
+    MANUL_TASK_WORKSPACE_ROOT="$workspace" MANUL_TASK_EXECUTION_KIND=operator_query \
+    MANUL_FEEDBACK_ANALYSIS_ONLY=1 AGENT_RUNTIME=opencode \
+    bash "$SCRIPT_DIR/opencode-adapter.sh" --task-id feedback-analysis --prompt "$tmp/prompt" \
+      --workspace "$workspace" --agent coder --attempt 1 --timeout 30 --session-id "" \
+      --stdout-file "$tmp/stdout" --stderr-file "$tmp/stderr" 2>/dev/null)"
+  assert_json_status "$out" "COMPLETED" "Feedback investigator runs with all tools and MCP disabled" "$tmp/stderr"
+  [ ! -e "$tmp/unexpected-mcp-probe" ] && ok "Feedback investigator does not probe MCP endpoints" || fail "Feedback investigator probed MCP endpoints"
+  [ "$(sha256sum "$global_config" | awk '{print $1}')" = "$before_hash" ] && ok "Feedback analysis leaves operator config byte-identical" || fail "Feedback analysis modified operator config"
 }
 
 # 10c. A project-owned Manul MCP name is preserved and not shadowed
@@ -1908,10 +1971,15 @@ ENV
   cat >"$tmp/bin/opencode" <<'MOCK'
 #!/usr/bin/env bash
 set -euo pipefail
+if [ "${1:-}" = "debug" ] && [ "${2:-}" = "agents" ]; then
+  printf '%s\\n' '[{"id":"coder"}]'
+  exit 0
+fi
+[ "${1:-}" = "run" ] || { echo "unexpected OpenCode invocation: $*" >&2; exit 91; }
 jq -e '
   (.mcp.servers["manul-fiteo"] == null)
-  and (.tools["manul_fiteo_*"] == false)
-  and (.tools["fiteo_todo_create_task"] == false)
+  and (.tools["manul_fiteo_*"] != false)
+  and (.tools["fiteo_todo_create_task"] != false)
   and (.permissions | type == "array")
 ' <<<"$OPENCODE_CONFIG_CONTENT" >/dev/null
 cat >/dev/null
@@ -2301,6 +2369,7 @@ test_opencode_permission_recovery
 test_opencode_missing
 test_opencode_continuation
 test_opencode_optional_mcp_overlay
+test_opencode_feedback_analysis_has_no_tools_or_mcp
 test_opencode_preserves_project_mcp_collision
 test_opencode_preserves_project_tool_rule
 test_opencode_todo_local_mcp

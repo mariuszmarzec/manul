@@ -28,7 +28,7 @@ class SlackIntakeContractTest(unittest.TestCase):
 
     def test_slack_intake_role_inherits_full_configured_tools(self):
         adapter = self.read("opencode-adapter.sh")
-        self.assertIn('elif execution_kind == "slack_intake":', adapter)
+        self.assertIn('if execution_kind == "slack_intake":', adapter)
         self.assertIn('"manul-slack-intake"', adapter)
         self.assertIn('is_configured_todo_endpoint(candidate.get("url"))', adapter)
         self.assertIn('reusing existing Todo Local MCP endpoint from server', adapter)

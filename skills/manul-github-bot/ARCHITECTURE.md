@@ -96,12 +96,15 @@ A pull request is never a root task source. A GitHub Issue or Jira task may have
 Todo sources have two explicit execution variants. A clear informational
 question with no repository target is queued as `execution.kind=answer` and
 `action=ANSWER`. It uses the validated, disposable
-`MANUL_WORKSPACE/operator-query/oq-*` workspace; OpenCode inherits the full operator-configured toolset, agents and MCP servers in this mode.
-operator-query runtime. OpenCode can use skill, read, glob, grep, and list to
-consult installed skills; it has no repository checkout, shell, write-capable,
-browser, GitHub or MCP tools. Manul injects the current Europe/Warsaw
-date/time, persists the non-empty answer as a verified Todo child, and marks
-the whole tree done only after that read-back succeeds.
+`MANUL_WORKSPACE/operator-query/oq-*` workspace. Normal one-shot operator
+queries inherit the operator-configured OpenCode tools, agents and MCP servers.
+A separate `manul-query.sh --analysis-only` mode is reserved for automated
+feedback-report investigation: its task-local overlay disables every tool and
+MCP server, skips runtime context collection, and analyzes only the supplied
+sanitized report. This special mode is not used for ordinary operator queries.
+Manul injects the current Europe/Warsaw date/time for Todo answer tasks,
+persists the non-empty answer as a verified Todo child, and marks the whole
+tree done only after that read-back succeeds.
 
 Implementation and repository-investigation tasks use
 `execution.kind=repository` and a normal leased repository workspace. Their
