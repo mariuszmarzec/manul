@@ -1390,7 +1390,7 @@ write_runtime_capability_context() {
     if [ "$_TASK_EXECUTION_KIND_INPUT" = "repository_resolver" ]; then
         printf '%s\n' '- This intake execution has no repository checkout and no repository has been selected yet.'
         printf '%s\n' '- Only use the task, allowlist, catalog and skill content already supplied in the prompt.'
-        printf '%s\n' '- The configured default agent/model runs with a task-local read-only tool allowlist: skill, read, glob, grep and list. Use these tools to load installed skills when needed; shell, writes, browser and MCP actions are disabled.'
+        printf '%s\\n' 'The configured default agent/model inherits the full operator-configured OpenCode toolset and MCP servers. Use available tools and skills when needed to resolve repository mappings; do not perform implementation or mutate state during routing.'
         printf '%s\n' '- Infer repository names only from supplied evidence. Do not inspect repositories, change files, create tasks, delegate, or perform actions.'
         printf '%s\n' '- Return only the required JSON routing result. Never claim to have fetched, inspected or verified a repository.'
         return 0
@@ -1404,10 +1404,10 @@ write_runtime_capability_context() {
     printf '%s\n' '- For shell commands, prefer cd "$MANUL_TASK_WORKDIR" when that variable is present. If a tool does not inherit it, use the exact primary-checkout path in the original prompt. Prefer "$HOME/..." for home-relative paths; do not assume tilde expansion inside quoted strings or tool arguments.'
     printf '%s\n' '- Only the primary checkout may be edited/delivered by default. Related checkouts explicitly declared read-only remain read-only.'
     if [ "$_TASK_EXECUTION_KIND_INPUT" = "operator_query" ]; then
-        printf '%s\n' '- Operator query mode has read-only discovery tools (skill, read, glob, grep, list) for installed skills and permitted context. Do not use shell, write-capable, GitHub or MCP tools.'
+        printf '%s\\n' 'Operator query mode inherits the full operator-configured OpenCode toolset and MCP servers. Use available tools and installed skills when needed to answer accurately. Keep actions relevant to the question.'
     elif [ "$_TASK_EXECUTION_KIND_INPUT" = "repository_resolver" ]; then
         printf '%s\n' '- Repository resolver uses the configured default OpenCode agent. Its sole task is to infer exact allowlisted repository target(s) from the supplied prompt and return the required JSON.'
-        printf '%s\n' '- Do not implement, inspect repository checkouts, change files, create tasks, delegate, or perform actions. Use only read-only skill/read/glob/grep/list tools when supplied evidence is insufficient to resolve a project mapping.'
+        printf '%s\\n' 'Use the full configured OpenCode toolset when supplied evidence is insufficient to resolve a project mapping. Do not implement or mutate state during this routing step.'
     fi
     printf '%s\n' '- Access is still subject to OpenCode tool-level and path-level decisions. An external-directory allow rule is not a guarantee that every bash command or tool call will be allowed.'
     printf '%s\n' '- Never inspect or modify sibling task workspaces, shared caches, Manul databases/logs/configuration, adapters, or other runtime state. Never try to bypass a denial via another tool, a different path, a symlink, a wrapper, or a reshaped command.'
