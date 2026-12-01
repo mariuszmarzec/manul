@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Regression: operator queries retain their no-marker completion contract while
-# gaining read-only skills/tool discovery; repository work still fails closed.
+# Regression: operator queries inherit the full configured toolset/MCP and keep
+# their no-marker completion contract; repository work still fails closed.
 
 set -euo pipefail
 
@@ -13,7 +13,32 @@ MANUL_WORKSPACE="$MANUL_DIR/workspace"
 HOME_DIR="$TMP/home"
 FAKE_BIN="$TMP/bin"
 mkdir -p "$MANUL_DIR" "$MANUL_WORKSPACE/operator-query/oq-fixture" \
-  "$MANUL_WORKSPACE/ws-fixture" "$HOME_DIR/.config" "$HOME_DIR/.agents/skills/project-a" "$FAKE_BIN"
+  "$MANUL_WORKSPACE/ws-fixture" "$HOME_DIR/.config/opencode" "$HOME_DIR/.agents/skills/project-a" "$FAKE_BIN"
+cat >"$HOME_DIR/.config/opencode/opencode.json" <<'JSON'
+{
+  "model": "operator-site/custom-model",
+  "tools": {
+    "*": true,
+    "skill": true,
+    "read": true,
+    "glob": true,
+    "grep": true,
+    "list": true,
+    "shell": true,
+    "edit": true,
+    "task": true
+  },
+  "mcp": {
+    "servers": {
+      "operator-server": {
+        "type": "remote",
+        "url": "https://operator.example/mcp",
+        "disabled": false
+      }
+    }
+  }
+}
+JSON
 printf '%s\n' '# Project A skill' >"$HOME_DIR/.agents/skills/project-a/SKILL.md"
 
 cat >"$MANUL_DIR/config.json" <<'JSON'
@@ -37,20 +62,25 @@ case "${1:-}" in
     [ "${2:-}" = "agents" ] || { echo "unexpected OpenCode debug invocation" >&2; exit 91; }
     printf '%s\n' '[{"id":"manul-operator-query"}]'
     ;;
+  mcp)
+    [ "${2:-}" = "list" ] || { echo "unexpected OpenCode MCP invocation" >&2; exit 91; }
+    printf '%s\n' 'operator-server connected'
+    ;;
   run)
-    # Operator query may discover/read skills but cannot edit, shell out,
-    # delegate, or call arbitrary MCP tools.
+    # Normal operator queries inherit the operator's complete configured tools
+    # and MCP servers. The task overlay must not add a blanket tool deny.
     if [ "${MANUL_TASK_EXECUTION_KIND:-}" = "operator_query" ]; then
+      jq -e '
+        .model == "operator-site/custom-model"
+        and .tools["*"] == true
+        and .tools.shell == true and .tools.edit == true and .tools.task == true
+        and .mcp.servers["operator-server"].disabled == false
+      ' "$OPENCODE_CONFIG" >/dev/null
       printf '%s' "${OPENCODE_CONFIG_CONTENT:-}" |
         jq -e --arg skills "$HOME/.agents/skills" '
           .model == null and .provider == null
-          and .tools["*"] == false
-          and .tools.skill == true and .tools.read == true
-          and .tools.glob == true and .tools.grep == true and .tools.list == true
-          and .tools.shell != true and .tools.edit != true and .tools.task != true
-          and .agent["manul-operator-query"].tools["*"] == false
-          and .agent["manul-operator-query"].tools.skill == true
-          and .agent["manul-operator-query"].tools.read == true
+          and .tools["*"] != false
+          and ([.permissions[]? | select(.action == "*" and .effect == "deny")] | length == 0)
           and (.permissions | any(.action == "external_directory" and .resource == $skills and .effect == "allow"))
           and (.permissions | any(.action == "read" and (.resource | startswith($skills)) and .effect == "allow"))
         ' >/dev/null
@@ -114,7 +144,7 @@ jq -e '
 grep -Fxq 'Operator answer: one task is running.' "$OPERATOR_WORKSPACE/stdout"
 ! grep -q '^TASK_DONE$' "$OPERATOR_WORKSPACE/stdout"
 [ "$(cat "$OPERATOR_WORKSPACE/controller-exit-code")" = "0" ]
-echo "PASS: clean operator answer has read-only discovery tools and completes without TASK_DONE"
+echo "PASS: clean operator answer inherits full configured tools/MCP and completes without TASK_DONE"
 
 REPOSITORY_WORKSPACE="$MANUL_WORKSPACE/ws-fixture"
 run_case repository-fixture repository "$REPOSITORY_WORKSPACE"
