@@ -26,17 +26,15 @@ class SlackIntakeContractTest(unittest.TestCase):
         self.assertIn('if [ "$agent" != "manul-slack-intake" ]; then', runner)
         self.assertIn('elif [ "$agent" = "manul-slack-intake" ]; then', runner)
 
-    def test_slack_intake_is_scoped_to_todo_local_tools(self):
+    def test_slack_intake_role_inherits_full_configured_tools(self):
         adapter = self.read("opencode-adapter.sh")
         self.assertIn('elif execution_kind == "slack_intake":', adapter)
         self.assertIn('"manul-slack-intake"', adapter)
-        self.assertIn('tool_prefix = re.sub(r"[^A-Za-z0-9_]", "_", todo_server_name) + "_"', adapter)
-        self.assertIn('operator_agent_config["manul-slack-intake"]["tools"][tool_name] = True', adapter)
-        self.assertIn('if execution_kind == "slack_intake" and not todo_server_name:', adapter)
         self.assertIn('is_configured_todo_endpoint(candidate.get("url"))', adapter)
         self.assertIn('reusing existing Todo Local MCP endpoint from server', adapter)
-        self.assertIn('operator_agent_config["manul-slack-intake"]["tools"] = {"*": False}', adapter)
-        self.assertIn('if [ "$_TASK_EXECUTION_KIND_INPUT" = "operator_query" ] || [ "$_TASK_EXECUTION_KIND_INPUT" = "repository_resolver" ] || [ "$_TASK_EXECUTION_KIND_INPUT" = "slack_intake" ]; then', adapter)
+        self.assertIn('The role is dedicated, but it inherits the complete configured toolset.', adapter)
+        self.assertIn('The configured OpenCode toolset, agents, MCP servers and operator policy are', adapter)
+        self.assertNotIn('"tools": {"*": False}', adapter)
 
     def test_installer_deploys_the_slack_intake_helper(self):
         symlinks = self.read("install-manul-symlinks.sh")
@@ -58,7 +56,8 @@ class SlackIntakeContractTest(unittest.TestCase):
         intake = self.read("manul-slack-intake.sh")
         self.assertIn("Do not create a Manul queue task, modify existing Todo tasks", intake)
         self.assertIn("or send any Slack message", intake)
-        self.assertIn("Use only the Manul-owned Todo Local MCP tools", intake)
+        self.assertIn("All tools configured in the operator's OpenCode installation", intake)
+        self.assertNotIn("Use only the Manul-owned Todo Local MCP tools", intake)
 
 
 if __name__ == "__main__":
