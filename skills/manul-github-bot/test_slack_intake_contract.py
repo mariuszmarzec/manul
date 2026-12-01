@@ -17,7 +17,7 @@ class SlackIntakeContractTest(unittest.TestCase):
         self.assertIn("exec bash \"$SCRIPT_DIR/manul-slack-intake.sh\" \"$@\"", query)
         self.assertIn("This is a read-only, one-shot information request.", query)
         self.assertIn("read-only discovery tools (skill, read, glob, grep, list)", query)
-        self.assertIn("do not invoke shell, write-capable, GitHub, or MCP tools", query)
+        self.assertIn("Do not invoke shell, write-capable, GitHub, or MCP tools", query)
 
     def test_slack_intake_execution_kind_is_reserved(self):
         runner = self.read("agent-executor.sh")
