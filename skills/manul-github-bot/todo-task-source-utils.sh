@@ -283,8 +283,9 @@ todo_task_resolve_repository_static() {
 }
 
 # Deterministic matching is the fast path. If it cannot safely decide,
-# ask the dedicated read-only OpenCode intake agent to interpret the complete
-# task tree together with the allowlist, project catalog and installed skills.
+# run a one-shot intake through the configured default OpenCode agent. The
+# prompt asks only for repository-name inference from the task, allowlist,
+# project catalog and installed skills.
 todo_task_resolve_repository() {
   local source_json="$1" task_json="$2" static_output static_rc agent_output agent_rc request_json
   static_output="$(todo_task_resolve_repository_static "$source_json" "$task_json" 2>&1)"
