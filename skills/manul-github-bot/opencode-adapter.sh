@@ -1876,7 +1876,7 @@ else
     elif { [ "$_TASK_EXECUTION_KIND_INPUT" = "operator_query" ] || [ "$_TASK_EXECUTION_KIND_INPUT" = "repository_resolver" ]; } &&
          [ "$pr_rc" -eq 0 ] &&
          [ -n "$(tr -d '[:space:]' < "$OPT_STDOUT_FILE" 2>/dev/null)" ]; then
-        # Operator queries and repository routing are read-only, restricted-tool
+# Operator queries and repository routing inherit the full configured toolset.
         # one-shot executions. A clean, non-empty runtime response is their
         # completion evidence; neither may create repository state or tools.
         _status="COMPLETED"
