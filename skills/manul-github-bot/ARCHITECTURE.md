@@ -96,9 +96,10 @@ A pull request is never a root task source. A GitHub Issue or Jira task may have
 Todo sources have two explicit execution variants. A clear informational
 question with no repository target is queued as `execution.kind=answer` and
 `action=ANSWER`. It uses the validated, disposable
-`MANUL_WORKSPACE/operator-query/oq-*` workspace and the existing tool-free
-operator-query runtime; no repository checkout, shell, filesystem, browser,
-GitHub or MCP tools are available. Manul injects the current Europe/Warsaw
+`MANUL_WORKSPACE/operator-query/oq-*` workspace and the restricted read-only
+operator-query runtime. OpenCode can use skill, read, glob, grep, and list to
+consult installed skills; it has no repository checkout, shell, write-capable,
+browser, GitHub or MCP tools. Manul injects the current Europe/Warsaw
 date/time, persists the non-empty answer as a verified Todo child, and marks
 the whole tree done only after that read-back succeeds.
 
@@ -117,7 +118,7 @@ structured output before routing. The resolver receives the complete task tree
 (or Jira issue summary and description), the filtered global allowlist, project
 catalog, and installed skill contents from the canonical
 `~/.agents/skills` tree. It has a disposable `operator-query/oq-*` workspace,
-a tool-free OpenCode overlay, the operator's existing model/provider config,
+an OpenCode overlay limited to read-only skill/discovery tools, the operator's existing model/provider config,
 and the normal process/timeout controls. Manul validates every returned
 `owner/repo` against the unchanged global allowlist and every returned skill
 against the installed skill inventory.
