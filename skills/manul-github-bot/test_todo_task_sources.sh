@@ -563,6 +563,13 @@ if todo_task_is_answer_request "$team_root"; then fail "Todo /manul team must ne
 team_nested_root='{"id":992,"description":"Parent feature","subTasks":[{"description":"/manul team add nested notification flow","subTasks":[],"isToDo":true}],"isToDo":true}'
 if todo_task_is_answer_request "$team_nested_root"; then fail "Nested /manul team must never use the no-repository answer path"; else ok "Nested Todo /manul team is repository-backed"; fi
 
+# Investigation/diagnosis requests are repository work even when phrased as
+# questions. They must reach repository resolution, not the answer runtime.
+investigation_root='{"id":993,"description":"/manul sprawdź dlaczego AddSubTaskScreen nie pokazuje pozostałych tasków?","subTasks":[],"isToDo":true}'
+if todo_task_is_answer_request "$investigation_root"; then fail "Polish /manul investigation must not be downgraded to an answer"; else ok "Polish /manul investigation remains repository-backed"; fi
+investigation_nested_root='{"id":994,"description":"Parent task","subTasks":[{"description":"/manul investigate why the query resolver fails?","subTasks":[],"isToDo":true}],"isToDo":true}'
+if todo_task_is_answer_request "$investigation_nested_root"; then fail "Nested /manul investigation must not be downgraded to an answer"; else ok "Nested /manul investigation remains repository-backed"; fi
+
 remote_resolution="$(todo_task_resolve_repository "$REMOTE_SOURCE" '{"id":91,"description":"/manul Implement remote project"}')"
 assert_eq "remote alias resolves the remote project" "owner/remote" "$(jq -r '.repository' <<<"$remote_resolution")"
 remote_skill_prompt="$(HOME="$SKILLS_HOME" todo_task_to_source_json '{"id":91,"description":"/manul Implement remote project","subTasks":[],"isToDo":true}' todo_remote_mcp "$remote_resolution")"
@@ -717,7 +724,7 @@ export TODO_MCP_FIXTURE="$TEST_DIR/local-question.json"
 local_question_tasks="$(task_source_todo_local_poll "$LOCAL_QUESTION_SOURCE")"
 assert_eq "local informational question is queued without a repository" "1" "$(printf '%s\n' "$local_question_tasks" | sed '/^$/d' | wc -l | tr -d ' ')"
 assert_eq "local informational question uses the dedicated ANSWER action" "ANSWER" "$(jq -r '.action' <<<"$local_question_tasks")"
-assert_eq "local informational question uses the tool-free answer execution kind" "answer" "$(jq -r '.execution.kind' <<<"$local_question_tasks")"
+assert_eq "local informational question uses the read-only answer execution kind" "answer" "$(jq -r '.execution.kind' <<<"$local_question_tasks")"
 assert_eq "local informational question has no repository metadata" "true" "$(jq -e '.metadata.repository == null' <<<"$local_question_tasks" >/dev/null && echo true || echo false)"
 assert_contains "local informational answer prompt explains that no repository is needed" "$(jq -r '.prompt' <<<"$local_question_tasks")" "No repository is assigned or needed"
 assert_contains "local informational answer prompt includes the current Poland date" "$(jq -r '.prompt' <<<"$local_question_tasks")" "Europe/Warsaw"
@@ -1153,10 +1160,14 @@ assert_contains "Markdown list structure remains intact" "$formatted_markdown" $
 assert_contains "fenced code block content is preserved" "$formatted_markdown" '```kotlin'
 assert_eq "single-line update text has no redundant trailing hard break" "Single-line status update." "$(printf '%s' 'Single-line status update.' | todo_task_markdown_format)"
 
-# ANSWER is a distinct no-repository task kind mapped to the audited operator-query runtime.
+# ANSWER remains a distinct no-repository task kind, but OpenCode must retain
+# the operator's complete configured toolset in every execution mode.
 agent_executor_source="$(cat "$SCRIPT_DIR/agent-executor.sh")"
+adapter_source="$(cat "$SCRIPT_DIR/opencode-adapter.sh")"
 poll_source="$(cat "$SCRIPT_DIR/poll.sh")"
-assert_contains "agent executor maps ANSWER to tool-free operator_query" "$agent_executor_source" 'adapter_execution_kind="operator_query"'
+assert_contains "agent executor maps ANSWER to operator_query" "$agent_executor_source" 'adapter_execution_kind="operator_query"'
+assert_contains "adapter does not install a tool-deny profile for execution kinds" "$adapter_source" 'tools = {}'
+assert_contains "adapter preserves all configured tools in every mode" "$adapter_source" 'The configured OpenCode toolset, agents, MCP servers and operator policy are'
 assert_contains "source poller accepts the explicit ANSWER action" "$poll_source" 'IMPLEMENT|REVIEW_FIX|VERIFY|ANSWER|TEAM)'
 assert_contains "source poller accepts answer execution only for Todo and without a repository" "$poll_source" 'execution_kind" = "answer"'
 

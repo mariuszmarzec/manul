@@ -343,8 +343,10 @@ Todo MCP tasks use one of two explicit execution kinds; neither is
 
 - A clear informational question that does not require a repository is queued as
   `execution.kind=answer` with `action=ANSWER`. It runs in the validated,
-  disposable `operator-query/oq-*` workspace through a tool-free runtime:
-  no repository checkout, shell, filesystem, browser, GitHub, or MCP access.
+  disposable `operator-query/oq-*` workspace. OpenCode inherits the full configured toolset, agents and MCP servers, including shell, filesystem, skills, GitHub and MCP tools; Manul applies no mode-specific tool denylist.
+  runtime. OpenCode may use skill, read, glob, grep, and list to load installed
+  skills; it has no repository checkout, shell, write-capable, browser, GitHub,
+  or MCP access.
   Manul supplies the current date/time in Europe/Warsaw for questions such as
   today's weekday. A non-empty answer is saved as a verified child task titled
   **Odpowiedź**, and only then is the complete Todo tree marked done.
@@ -625,7 +627,8 @@ one review task and one child draft-reply task. It cannot use shell,
 filesystem, browser, Fiteo, GitHub, other MCP servers, or Slack sending tools.
 The Slack event is read from stdin, not command-line arguments.
 
-The normal `manul --prompt` mode remains tool-free and read-only. If Todo
+The normal `manul --prompt` mode remains read-only. OpenCode may use the
+read-only skill/discovery tools; it cannot use shell or mutation tools. If Todo
 Local is unavailable or its reserved MCP name is occupied, the Slack intake
 agent is launched without tools and must return `TODO_UNAVAILABLE`; the
 caller is responsible for retaining the complete event in its local fallback

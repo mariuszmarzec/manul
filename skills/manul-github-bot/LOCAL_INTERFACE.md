@@ -178,9 +178,11 @@ printf '%s' "What is currently running?" | manul --json
 The CLI assembles a bounded, redacted SQLite/log snapshot before invoking
 `AgentExecutionController`. The agent receives the snapshot in its prompt;
 it is not given direct access to the database, logs, other workspaces, or
-operator credentials. OpenClaw, OpenCode, and Claude Code use tool-free
-operator-query policies. Codex currently fails closed because its adapter
-does not yet expose a verified zero-tool mode.
+operator credentials. OpenCode operator queries inherit the full configured toolset, agents and MCP servers, just like repository-backed runs. Manul applies no mode-specific tool denylist.
+discovery toolset (skill, read, glob, grep, list) so installed skills remain
+accessible without shell or mutation capabilities. Other runtimes keep their
+separately audited read-only policies. Codex currently fails closed because
+its adapter does not yet expose a verified restricted profile.
 
 Options: `--prompt TEXT` (or stdin), `--timeout SECONDS`,
 and `--json`. The default timeout is 300 seconds.

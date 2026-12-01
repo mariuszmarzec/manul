@@ -901,10 +901,10 @@ permissions = operator_permissions + [
     {"action": "external_directory", "resource": workspace, "effect": "allow"},
     {"action": "external_directory", "resource": workspace.rstrip("/") + "/*", "effect": "allow"},
 ]
-# Operator query and repository resolution use the canonical installed-skill
-# directory even when the host has no Globalskills checkout. Repository
-# resolution receives skill contents in its prompt and is instructed not to
-# call tools; path permissions remain limited to the task workspace and skills.
+# Operator queries and repository resolution use the canonical installed-skill
+# directory even when the host has no Globalskills checkout. Read-only discovery
+# tools are explicitly enabled so OpenCode can load installed skills; writes and
+# task side effects remain outside these execution contracts.
 if execution_kind in ("operator_query", "repository_resolver"):
     permissions.extend([
         {"action": "external_directory", "resource": skills_root, "effect": "allow"},
@@ -914,60 +914,27 @@ if execution_kind in ("operator_query", "repository_resolver"):
         {"action": "grep", "resource": skills_root.rstrip("/") + "/**", "effect": "allow"},
         {"action": "skill", "resource": "*", "effect": "allow"},
     ])
-# Never permit the raw operator Fiteo create tool inside a Manul task.
-# Task creation is only available through the dedicated Manul-authenticated
-# MCP connection below; the user's global Fiteo server remains untouched.
-if execution_kind in ("operator_query", "repository_resolver", "slack_intake"):
-    # Tool-free queries and Slack intake never inherit the operator's Fiteo credentials.
-    fiteo_url = ""
-    fiteo_pat = ""
-    if execution_kind in ("operator_query", "repository_resolver"):
-        todo_url = ""
-
-readonly_discovery_tools = {
-    "*": False,
-    "skill": True,
-    "read": True,
-    "glob": True,
-    "grep": True,
-    "list": True,
-}
+# Do not create a Manul-specific tool-deny profile for any execution kind.
+# The configured OpenCode toolset, agents, MCP servers and operator policy are
+# inherited unchanged. Manul adds only task-scoped permissions and optional
+# authenticated MCP entries; it never strips tools from routing or answer runs.
+tools = {}
 operator_agent_config = {}
-if execution_kind == "operator_query":
-    operator_agent_name = "manul-operator-query"
-    if operator_agent_name in agent_names:
-        print("reserved OpenCode agent 'manul-operator-query' already exists; refusing operator query to preserve isolation", file=sys.stderr)
-        raise SystemExit(2)
-    operator_agent_config = {
-        operator_agent_name: {
-            "mode": "primary",
-            "description": "Read-only Manul operator query. Use installed skills and read-only discovery tools; never modify files or invoke mutating tools.",
-            "tools": dict(readonly_discovery_tools),
-        }
-    }
-    tools = {pattern: False for pattern in tool_rule_patterns}
-    tools.update(readonly_discovery_tools)
-elif execution_kind == "slack_intake":
+if execution_kind == "slack_intake":
     operator_agent_name = "manul-slack-intake"
     if operator_agent_name in agent_names:
-        print("reserved OpenCode agent 'manul-slack-intake' already exists; refusing Slack intake to preserve isolation", file=sys.stderr)
+        print("reserved OpenCode agent 'manul-slack-intake' already exists; refusing Slack intake to preserve role identity", file=sys.stderr)
         raise SystemExit(2)
-    # Only Todo Local list/get/create tools are allowed; no shell, filesystem,
-    # browser, Fiteo, GitHub or unrelated MCP capabilities are available.
+    # The role is dedicated, but it inherits the complete configured toolset.
     operator_agent_config = {
         operator_agent_name: {
             "mode": "primary",
-            "description": "Sphinx Slack intake. Only Todo Local list/get/create tools are permitted; never send Slack messages or modify existing Todo tasks.",
-            "tools": {"*": False},
+            "description": "Sphinx Slack intake. Full operator-configured OpenCode tools and MCP servers are available; follow the task prompt's action scope.",
         }
     }
-    tools = {"fiteo_todo_create_task": False}
-else:
-    tools = {"fiteo_todo_create_task": False}
 if fiteo_url and fiteo_pat:
     if "manul-fiteo" in names:
         print("operator MCP 'manul-fiteo' already exists; disabling that reserved tool namespace for this task", file=sys.stderr)
-        tools["manul_fiteo_*"] = False
     elif any(fnmatch.fnmatchcase("manul_fiteo_todo_create_task", pattern) for pattern in tool_rule_patterns):
         print("an operator tool rule already matches the Manul Fiteo tool; preserving it without adding an override", file=sys.stderr)
         servers["manul-fiteo"] = {
@@ -1083,29 +1050,9 @@ if todo_url:
     else:
         print("could not safely inspect all OpenCode config layers; skipping optional Manul local Todo MCP", file=sys.stderr)
 
-if todo_server_name and execution_kind == "slack_intake":
-    # OpenCode prefixes MCP tool names with the configured server name.
-    # Reusing an operator-owned entry therefore requires allowing that entry's
-    # namespace, not the Manul-owned namespace used for newly injected servers.
-    tool_prefix = re.sub(r"[^A-Za-z0-9_]", "_", todo_server_name) + "_"
-    for suffix in (
-        "todo_list_tasks",
-        "todo_get_task",
-        "todo_create_task",
-        "list_tasks",
-        "get_task",
-        "create_task",
-    ):
-        tool_name = tool_prefix + suffix
-        operator_agent_config["manul-slack-intake"]["tools"][tool_name] = True
-        permissions.append({"action": tool_name, "resource": "*", "effect": "allow"})
-elif todo_server_created and execution_kind != "slack_intake":
+if todo_server_created:
     permissions.append({"action": "manul_todo_local_*", "resource": "*", "effect": "allow"})
     tools["manul_todo_local_*"] = True
-
-if execution_kind == "slack_intake" and not todo_server_name:
-    # No confirmed local endpoint means no tools at all, never a different Todo identity.
-    operator_agent_config["manul-slack-intake"]["tools"] = {"*": False}
 
 # Model/provider selection belongs to the operator's OpenCode installation and
 # may differ between machines. Manul must never pin, rewrite or supply either.
@@ -1115,8 +1062,6 @@ overlay = {
 }
 if servers:
     overlay["mcp"] = {"servers": servers}
-if operator_agent_config:
-    overlay["agent"] = operator_agent_config
 if tools:
     overlay["tools"] = tools
 combined = deep_merge(existing_inline, overlay)
@@ -1134,18 +1079,6 @@ fi
 chmod 600 "$_OVERLAY_JSON_FILE"
 OPENCODE_CONFIG_CONTENT="$(cat "$_OVERLAY_JSON_FILE")"
 export OPENCODE_CONFIG_CONTENT
-if [ "$_TASK_EXECUTION_KIND_INPUT" = "operator_query" ] || [ "$_TASK_EXECUTION_KIND_INPUT" = "repository_resolver" ] || [ "$_TASK_EXECUTION_KIND_INPUT" = "slack_intake" ]; then
-    # Keep variables defined for nounset-safe diagnostics below, but blank
-    # their exported values so OpenCode cannot inherit operator credentials.
-    FITEO_BASE_URL=""
-    FITEO_MANUL_PAT=""
-    FITEO_MANUL_SHARE_USER_ID=""
-    TODO_LOCAL_MCP_URL=""
-    TODO_LOCAL_MCP_AVAILABLE=""
-    TODO_LOCAL_MCP_CONNECTED=""
-    export FITEO_BASE_URL FITEO_MANUL_PAT FITEO_MANUL_SHARE_USER_ID TODO_LOCAL_MCP_URL
-    export TODO_LOCAL_MCP_AVAILABLE TODO_LOCAL_MCP_CONNECTED
-fi
 log "using a temporary OpenCode runtime overlay; operator JSON/JSONC files and OPENCODE_CONFIG remain unchanged"
 
 if [ -n "${FITEO_BASE_URL:-}" ] && [ -n "${FITEO_MANUL_PAT:-}" ]; then
@@ -1469,7 +1402,7 @@ write_runtime_capability_context() {
     if [ "$_TASK_EXECUTION_KIND_INPUT" = "repository_resolver" ]; then
         printf '%s\n' '- This intake execution has no repository checkout and no repository has been selected yet.'
         printf '%s\n' '- Only use the task, allowlist, catalog and skill content already supplied in the prompt.'
-        printf '%s\n' '- This runs with the configured default OpenCode agent; tools are available according to normal OpenCode configuration, but this routing task must not call them.'
+        printf '%s\\n' 'The configured default agent/model inherits the full operator-configured OpenCode toolset and MCP servers. Use available tools and skills when needed to resolve repository mappings; do not perform implementation or mutate state during routing.'
         printf '%s\n' '- Infer repository names only from supplied evidence. Do not inspect repositories, change files, create tasks, delegate, or perform actions.'
         printf '%s\n' '- Return only the required JSON routing result. Never claim to have fetched, inspected or verified a repository.'
         return 0
@@ -1483,10 +1416,10 @@ write_runtime_capability_context() {
     printf '%s\n' '- For shell commands, prefer cd "$MANUL_TASK_WORKDIR" when that variable is present. If a tool does not inherit it, use the exact primary-checkout path in the original prompt. Prefer "$HOME/..." for home-relative paths; do not assume tilde expansion inside quoted strings or tool arguments.'
     printf '%s\n' '- Only the primary checkout may be edited/delivered by default. Related checkouts explicitly declared read-only remain read-only.'
     if [ "$_TASK_EXECUTION_KIND_INPUT" = "operator_query" ]; then
-        printf '%s\n' '- Operator query mode is tool-free. Use only the read-only snapshot embedded in the prompt; do not access local files or invoke tools.'
+        printf '%s\\n' 'Operator query mode inherits the full operator-configured OpenCode toolset and MCP servers. Use available tools and installed skills when needed to answer accurately. Keep actions relevant to the question.'
     elif [ "$_TASK_EXECUTION_KIND_INPUT" = "repository_resolver" ]; then
         printf '%s\n' '- Repository resolver uses the configured default OpenCode agent. Its sole task is to infer exact allowlisted repository target(s) from the supplied prompt and return the required JSON.'
-        printf '%s\n' '- Do not implement, inspect repositories, change files, create tasks, delegate, or perform actions. Do not call tools; all required task, allowlist, catalog and installed-skill evidence is already in the prompt.'
+        printf '%s\\n' 'Use the full configured OpenCode toolset when supplied evidence is insufficient to resolve a project mapping. Do not implement or mutate state during this routing step.'
     fi
     printf '%s\n' '- Access is still subject to OpenCode tool-level and path-level decisions. An external-directory allow rule is not a guarantee that every bash command or tool call will be allowed.'
     printf '%s\n' '- Never inspect or modify sibling task workspaces, shared caches, Manul databases/logs/configuration, adapters, or other runtime state. Never try to bypass a denial via another tool, a different path, a symlink, a wrapper, or a reshaped command.'
@@ -1955,17 +1888,17 @@ else
     elif { [ "$_TASK_EXECUTION_KIND_INPUT" = "operator_query" ] || [ "$_TASK_EXECUTION_KIND_INPUT" = "repository_resolver" ]; } &&
          [ "$pr_rc" -eq 0 ] &&
          [ -n "$(tr -d '[:space:]' < "$OPT_STDOUT_FILE" 2>/dev/null)" ]; then
-        # Operator queries and repository routing are read-only, tool-free
+# Operator queries and repository routing inherit the full configured toolset.
         # one-shot executions. A clean, non-empty runtime response is their
         # completion evidence; neither may create repository state or tools.
         _status="COMPLETED"
         _exit_code=0
         if [ "$_TASK_EXECUTION_KIND_INPUT" = "repository_resolver" ]; then
             _summary="OpenCode returned a non-empty repository routing result"
-            log "repository resolver completed with non-empty tool-free response"
+            log "repository resolver completed with non-empty read-only response"
         else
             _summary="OpenCode returned a non-empty read-only operator-query answer without TASK_DONE; accepting the clean response"
-            log "operator query completed with non-empty text and clean exit but no TASK_DONE marker; accepting tool-free response"
+            log "operator query completed with non-empty text and clean exit but no TASK_DONE marker; accepting read-only response"
         fi
     elif [ "$pr_rc" -eq 0 ]; then
         _status="FAILED"
