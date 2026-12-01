@@ -159,6 +159,43 @@ class ManulFeedbackTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("Update id 999 was not found", result.stderr)
 
+    def test_since_overrides_update_deployment_timestamp(self) -> None:
+        output = self.root / "since-report.md"
+        result = self.run_feedback("--no-llm", "--since", "2026-12-01T09:30:00Z", "--out", str(output))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        report = output.read_text(encoding="utf-8")
+        self.assertIn("Feedback window: 2026-12-01 09:30:00 UTC", report)
+        self.assertIn("old error must be excluded", report)
+        self.assertIn("task-after-failed", report)
+        self.assertNotIn("task-before-done", report)
+
+    def test_since_accepts_date_only_as_utc_midnight(self) -> None:
+        output = self.root / "date-report.md"
+        result = self.run_feedback("--no-llm", "--since", "2026-12-01", "--out", str(output))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        report = output.read_text(encoding="utf-8")
+        self.assertIn("Feedback window: 2026-12-01 00:00:00 UTC", report)
+        self.assertIn("old error must be excluded", report)
+
+    def test_invalid_since_fails_with_iso8601_hint(self) -> None:
+        result = self.run_feedback("--no-llm", "--since", "yesterday")
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("expected an ISO-8601 date", result.stderr)
+
+    def test_status_cli_forwards_since_date(self) -> None:
+        output_dir = self.root / "status-since-cwd"
+        output_dir.mkdir()
+        env = os.environ.copy()
+        env.update({"MANUL_DIR": str(self.runtime), "DB": str(self.db)})
+        env.pop("MANUL_DB", None)
+        result = subprocess.run(
+            ["bash", str(STATUS), "--feedback", "--no-llm", "--since=2026-12-01"],
+            cwd=str(output_dir), env=env, text=True, capture_output=True, check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        report = next(output_dir.glob("manul-feedback-*.md")).read_text(encoding="utf-8")
+        self.assertIn("Feedback window: 2026-12-01 00:00:00 UTC", report)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
