@@ -435,8 +435,8 @@ and `list` are available so the agent can consult installed skills; shell,
 write-capable, browser, GitHub, and MCP actions remain unavailable. Unlike the standalone CLI, it does claim its
 Todo queue row and conversation context, does not read a Manul operator
 snapshot, and persists the generated answer as a digest-bound Todo child task.
-It never gains access to shell, filesystem, browser, GitHub, MCP, or repository
-tools. The answer child is verified before the normal Todo whole-tree completion
+It never gains access to shell, write-capable filesystem tools, browser,
+GitHub, MCP, or repository tools. The answer child is verified before the normal Todo whole-tree completion
 path marks it and the root complete.
 
 
