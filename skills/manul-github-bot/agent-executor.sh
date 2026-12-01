@@ -120,9 +120,8 @@ AgentExecutor.execute() {
     fi
 
     # Repository resolution is an internal, read-only intake execution.
-    # It is available only through OpenCode and only with its dedicated native
-    # agent. It is not a user-selectable coding role and cannot be used with a
-    # repository workspace or any other execution kind.
+    # It uses the configured default OpenCode agent, is not a user-selectable
+    # coding role, and cannot use a repository workspace or another runtime.
     if [ "$execution_kind" = "repository_resolver" ]; then
         if [ "$AGENT_RUNTIME" != "opencode" ]; then
             jq -cn --arg taskId "$task_id" \
