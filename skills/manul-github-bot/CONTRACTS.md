@@ -426,16 +426,14 @@ The agent may read/search configured related repository checkouts inside the lea
 - Operator queries do not emit task lifecycle markers to GitHub and must not
   persist runtime session IDs, queue rows, results, or task logs.
 
-Todo `execution.kind=answer` is a separate queued source-task contract that
-reuses the same restricted read-only discovery capability and validated
-`operator-query/oq-*` workspace. On OpenCode, `skill`, `read`, `glob`, `grep`,
-and `list` are available so the agent can consult installed skills; shell,
-write-capable, browser, GitHub, and MCP actions remain unavailable. Unlike the standalone CLI, it does claim its
-Todo queue row and conversation context, does not read a Manul operator
-snapshot, and persists the generated answer as a digest-bound Todo child task.
-It never gains access to shell, write-capable filesystem tools, browser,
-GitHub, MCP, or repository tools. The answer child is verified before the normal Todo whole-tree completion
-path marks it and the root complete.
+Todo `execution.kind=answer` is a separate queued source-task contract
+that uses a validated `operator-query/oq-*` workspace. OpenCode inherits the
+complete operator-configured toolset, agents and MCP servers in this mode;
+Manul applies no mode-specific tool denylist. Unlike the standalone CLI, it
+does claim its Todo queue row and conversation context, does not read a Manul
+operator snapshot, and persists the generated answer as a digest-bound Todo
+child task. The answer child is verified before the normal Todo whole-tree
+completion path marks it and the root complete.
 
 
 An explicitly authorized operator-side maintenance session running **outside a
