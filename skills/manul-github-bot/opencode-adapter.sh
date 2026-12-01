@@ -965,10 +965,10 @@ elif execution_kind == "slack_intake":
 else:
     tools = {"fiteo_todo_create_task": False}
     if execution_kind == "repository_resolver":
-        # The default OpenCode agent must retain real tools for skill discovery.
-        # Only read-only discovery tools are explicitly granted by this routing
-        # overlay; task mutation and repository work remain prohibited by prompt.
-        tools.update({name: True for name in ("skill", "read", "glob", "grep", "list")})
+        # Keep the configured default agent/model, but explicitly limit this
+        # pre-workspace routing call to real read-only skill/discovery tools.
+        tools = {pattern: False for pattern in tool_rule_patterns}
+        tools.update(readonly_discovery_tools)
 if fiteo_url and fiteo_pat:
     if "manul-fiteo" in names:
         print("operator MCP 'manul-fiteo' already exists; disabling that reserved tool namespace for this task", file=sys.stderr)
@@ -1474,7 +1474,7 @@ write_runtime_capability_context() {
     if [ "$_TASK_EXECUTION_KIND_INPUT" = "repository_resolver" ]; then
         printf '%s\n' '- This intake execution has no repository checkout and no repository has been selected yet.'
         printf '%s\n' '- Only use the task, allowlist, catalog and skill content already supplied in the prompt.'
-        printf '%s\n' '- Read-only discovery tools are enabled: skill, read, glob, grep and list. Use the skill tool to load a relevant installed skill when needed.'
+        printf '%s\n' '- The configured default agent/model runs with a task-local read-only tool allowlist: skill, read, glob, grep and list. Use these tools to load installed skills when needed; shell, writes, browser and MCP actions are disabled.'
         printf '%s\n' '- Infer repository names only from supplied evidence. Do not inspect repositories, change files, create tasks, delegate, or perform actions.'
         printf '%s\n' '- Return only the required JSON routing result. Never claim to have fetched, inspected or verified a repository.'
         return 0
