@@ -343,7 +343,7 @@ Todo MCP tasks use one of two explicit execution kinds; neither is
 
 - A clear informational question that does not require a repository is queued as
   `execution.kind=answer` with `action=ANSWER`. It runs in the validated,
-  disposable `operator-query/oq-*` workspace through a restricted read-only
+  disposable `operator-query/oq-*` workspace. OpenCode inherits the full configured toolset, agents and MCP servers, including shell, filesystem, skills, GitHub and MCP tools; Manul applies no mode-specific tool denylist.
   runtime. OpenCode may use skill, read, glob, grep, and list to load installed
   skills; it has no repository checkout, shell, write-capable, browser, GitHub,
   or MCP access.
