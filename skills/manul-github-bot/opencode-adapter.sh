@@ -919,7 +919,10 @@ if execution_kind in ("operator_query", "repository_resolver") and not feedback_
 # inherited unchanged for normal operator queries, repository resolution, and
 # Slack intake. Feedback analysis is the explicit exception: its task-local
 # overlay disables every tool and MCP server so the model can only classify supplied evidence.
-tools = {}
+# Never permit the raw operator Fiteo create tool. Manul task creation must use
+# its dedicated identity on the Manul-owned MCP; when that integration is absent,
+# task creation is unavailable rather than falling back to the operator's PAT.
+tools = {"fiteo_todo_create_task": False}
 operator_agent_config = {}
 if execution_kind == "slack_intake":
     operator_agent_name = "manul-slack-intake"
@@ -933,31 +936,36 @@ if execution_kind == "slack_intake":
             "description": "Sphinx Slack intake. Full operator-configured OpenCode tools and MCP servers are available; follow the task prompt's action scope.",
         }
     }
-if fiteo_url and fiteo_pat and not feedback_analysis_only:
-    if "manul-fiteo" in names:
-        print("operator MCP 'manul-fiteo' already exists; disabling that reserved tool namespace for this task", file=sys.stderr)
-    elif any(fnmatch.fnmatchcase("manul_fiteo_todo_create_task", pattern) for pattern in tool_rule_patterns):
-        print("an operator tool rule already matches the Manul Fiteo tool; preserving it without adding an override", file=sys.stderr)
-        servers["manul-fiteo"] = {
-            "type": "remote",
-            "url": "{env:FITEO_BASE_URL}/mcp",
-            "oauth": False,
-            "disabled": False,
-            "headers": {"Authorization": "Bearer {env:FITEO_MANUL_PAT}"},
-        }
-        permissions.append({"action": "manul_fiteo_*", "resource": "*", "effect": "allow"})
-    elif scan_ok:
-        servers["manul-fiteo"] = {
-            "type": "remote",
-            "url": "{env:FITEO_BASE_URL}/mcp",
-            "oauth": False,
-            "disabled": False,
-            "headers": {"Authorization": "Bearer {env:FITEO_MANUL_PAT}"},
-        }
-        permissions.append({"action": "manul_fiteo_*", "resource": "*", "effect": "allow"})
-        tools["manul_fiteo_*"] = True
-    else:
-        print("could not safely inspect all OpenCode config layers; skipping optional Manul Fiteo MCP", file=sys.stderr)
+
+# A pre-existing server with Manul's reserved name belongs to the operator.
+# Fail closed: never let it masquerade as the dedicated Manul identity.
+if "manul-fiteo" in names and not feedback_analysis_only:
+    print("operator MCP 'manul-fiteo' already exists; disabling that reserved tool namespace for this task", file=sys.stderr)
+    tools["manul_fiteo_*"] = False
+elif fiteo_url and fiteo_pat:
+    if not feedback_analysis_only:
+        if any(fnmatch.fnmatchcase("manul_fiteo_todo_create_task", pattern) for pattern in tool_rule_patterns):
+            print("an operator tool rule already matches the Manul Fiteo tool; preserving it without adding an override", file=sys.stderr)
+            servers["manul-fiteo"] = {
+                "type": "remote",
+                "url": "{env:FITEO_BASE_URL}/mcp",
+                "oauth": False,
+                "disabled": False,
+                "headers": {"Authorization": "Bearer {env:FITEO_MANUL_PAT}"},
+            }
+            permissions.append({"action": "manul_fiteo_*", "resource": "*", "effect": "allow"})
+        elif scan_ok:
+            servers["manul-fiteo"] = {
+                "type": "remote",
+                "url": "{env:FITEO_BASE_URL}/mcp",
+                "oauth": False,
+                "disabled": False,
+                "headers": {"Authorization": "Bearer {env:FITEO_MANUL_PAT}"},
+            }
+            permissions.append({"action": "manul_fiteo_*", "resource": "*", "effect": "allow"})
+            tools["manul_fiteo_*"] = True
+        else:
+            print("could not safely inspect all OpenCode config layers; skipping optional Manul Fiteo MCP", file=sys.stderr)
 def normalize_mcp_endpoint_url(value):
     if not isinstance(value, str) or not value.strip():
         return None
