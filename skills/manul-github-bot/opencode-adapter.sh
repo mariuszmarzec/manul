@@ -946,17 +946,6 @@ if execution_kind == "operator_query":
     }
     tools = {pattern: False for pattern in tool_rule_patterns}
     tools.update(readonly_discovery_tools)
-elif execution_kind == "repository_resolver":
-    # Supply the resolver agent from Manul itself. This keeps repository
-    # discovery functional on hosts that install Manul without Globalskills.
-    operator_agent_config["repository-resolver"] = {
-        "mode": "primary",
-        "description": "Read-only Manul repository resolver. Use installed skills and read-only discovery tools; return only allowlisted repository targets.",
-        "tools": dict(readonly_discovery_tools),
-    }
-    # No shell, edits, subagents, or MCP tools are available to the resolver.
-    tools = {pattern: False for pattern in tool_rule_patterns}
-    tools.update(readonly_discovery_tools)
 elif execution_kind == "slack_intake":
     operator_agent_name = "manul-slack-intake"
     if operator_agent_name in agent_names:
@@ -1311,8 +1300,6 @@ fi
 # Operator queries always use a reserved, task-local agent whose tool set is empty.
 if [ "$_TASK_EXECUTION_KIND_INPUT" = "operator_query" ]; then
     OPT_AGENT="manul-operator-query"
-elif [ "$_TASK_EXECUTION_KIND_INPUT" = "repository_resolver" ]; then
-    OPT_AGENT="repository-resolver"
 elif [ "$_TASK_EXECUTION_KIND_INPUT" = "slack_intake" ]; then
     OPT_AGENT="manul-slack-intake"
 fi
@@ -1503,7 +1490,8 @@ write_runtime_capability_context() {
     if [ "$_TASK_EXECUTION_KIND_INPUT" = "operator_query" ]; then
         printf '%s\n' '- Operator query mode is tool-free. Use only the read-only snapshot embedded in the prompt; do not access local files or invoke tools.'
     elif [ "$_TASK_EXECUTION_KIND_INPUT" = "repository_resolver" ]; then
-        printf '%s\n' '- Repository resolver mode is tool-free. Use only the task, allowlist, catalog and skill contents supplied in the prompt; do not access files, network, shell, MCP servers or other tools.'
+        printf '%s\n' '- Repository resolver uses the configured default OpenCode agent. Its sole task is to infer exact allowlisted repository target(s) from the supplied prompt and return the required JSON.'
+        printf '%s\n' '- Do not implement, inspect repositories, change files, create tasks, delegate, or perform actions. Do not call tools; all required task, allowlist, catalog and installed-skill evidence is already in the prompt.'
     fi
     printf '%s\n' '- Access is still subject to OpenCode tool-level and path-level decisions. An external-directory allow rule is not a guarantee that every bash command or tool call will be allowed.'
     printf '%s\n' '- Never inspect or modify sibling task workspaces, shared caches, Manul databases/logs/configuration, adapters, or other runtime state. Never try to bypass a denial via another tool, a different path, a symlink, a wrapper, or a reshaped command.'
