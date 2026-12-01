@@ -1073,8 +1073,9 @@ manul-status --feedback --no-llm
 manul-status --feedback --update-id=12
 
 Without --out, Manul saves a unique timestamped Markdown report in the
-current directory. LLM investigation is enabled by default through the
-existing read-only operator-query runtime. If the model or runtime is
-unavailable, the deterministic report is still saved. Feedback collection is
+current directory. LLM investigation is enabled by default through a dedicated
+manul-query.sh --analysis-only invocation. Its task-scoped OpenCode overlay
+disables every tool and MCP server; ordinary operator queries are unchanged.
+If the model or runtime is unavailable, the deterministic report is still saved. Feedback collection is
 read-only: it does not restart automation, mutate tasks, release leases, or
 change configuration.

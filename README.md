@@ -261,9 +261,10 @@ manul-status --feedback --update-id=12 --out=./report.md
 
 When --out is omitted, the report is created in the current directory as a
 unique timestamped manul-feedback-YYYYMMDD-HHMMSS.md file. By default Manul
-also asks the configured read-only operator-query runtime for an evidence-based
-investigation. If that runtime is unavailable, the deterministic database/log
-report is still saved. Use --no-llm to skip model analysis.
+also asks the configured OpenCode runtime for an evidence-based investigation
+through a dedicated analysis-only invocation. Its task-scoped overlay disables
+all tools and MCP servers; normal operator queries retain their full configured
+toolset. If analysis is unavailable, the deterministic report is still saved. Use --no-llm to skip model analysis.
 
 Feedback collection opens the task database read-only and does not restart
 workers, alter task status, clear leases, or modify configuration.

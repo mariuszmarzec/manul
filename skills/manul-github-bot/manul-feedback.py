@@ -464,7 +464,7 @@ def run_llm_analysis(report: str, runtime_dir: Path) -> tuple[str | None, str | 
     )
     try:
         result = subprocess.run(
-            ["bash", str(query_script), "--prompt", prompt, "--timeout", str(timeout_seconds)],
+            ["bash", str(query_script), "--analysis-only", "--prompt", prompt, "--timeout", str(timeout_seconds)],
             cwd=str(runtime_dir), text=True, capture_output=True,
             timeout=timeout_seconds + 30, check=False, env=os.environ.copy(),
         )

@@ -76,10 +76,12 @@ class ManulFeedbackTests(unittest.TestCase):
     def tearDown(self) -> None:
         self.temp.cleanup()
 
-    def run_feedback(self, *args: str, cwd: Path | None = None):
+    def run_feedback(self, *args: str, cwd: Path | None = None, extra_env: dict[str, str] | None = None):
         env = os.environ.copy()
         env.pop("DB", None)
         env.pop("MANUL_DB", None)
+        if extra_env:
+            env.update(extra_env)
         return subprocess.run(
             [sys.executable, str(FEEDBACK), "--db", str(self.db), "--runtime-dir", str(self.runtime), *args],
             cwd=str(cwd or self.root), env=env, text=True, capture_output=True, check=False,
@@ -113,13 +115,15 @@ class ManulFeedbackTests(unittest.TestCase):
         query = self.runtime / "manul-query.sh"
         query.write_text(
             "#!/usr/bin/env bash\n"
+            "printf '%s\\n' \"$*\" >\"$MANUL_FEEDBACK_TEST_ARGS\"\n"
             "printf '%s\\n' '## LLM conclusion' '- Evidence suggests a provider routing issue.'\n",
             encoding="utf-8",
         )
         query.chmod(0o700)
         output = self.root / "llm-report.md"
-        result = self.run_feedback("--out", str(output))
+        result = self.run_feedback("--out", str(output), extra_env={"MANUL_FEEDBACK_TEST_ARGS": str(self.root / "llm-args.txt")})
         self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("--analysis-only", (self.root / "llm-args.txt").read_text(encoding="utf-8"))
         report = output.read_text(encoding="utf-8")
         self.assertIn("LLM conclusion", report)
         self.assertIn("provider routing issue", report)

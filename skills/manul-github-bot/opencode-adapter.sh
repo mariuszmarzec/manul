@@ -462,7 +462,7 @@ if [ -n "$_workdir_real" ]; then export MANUL_TASK_WORKDIR="$_workdir_real"; fi
 CARACAL_CONFIGURED=0
 CARACAL_CONFIG_SHAPE="servers"
 CARACAL_PROVIDER_READY=0
-if [ "$_TASK_EXECUTION_KIND_INPUT" != "operator_query" ] && [ "$_TASK_EXECUTION_KIND_INPUT" != "repository_resolver" ] && [ "$_TASK_EXECUTION_KIND_INPUT" != "slack_intake" ]; then
+if [ "${MANUL_FEEDBACK_ANALYSIS_ONLY:-0}" != "1" ] && [ "$_TASK_EXECUTION_KIND_INPUT" != "operator_query" ] && [ "$_TASK_EXECUTION_KIND_INPUT" != "repository_resolver" ] && [ "$_TASK_EXECUTION_KIND_INPUT" != "slack_intake" ]; then
     _caracal_config_state="$(python3 - "${_OPENCODE_BASE_CONFIG:-}" "${OPENCODE_CONFIG_CONTENT:-}" <<'PY_CARACAL_CONFIG'
 import json
 import sys
@@ -646,6 +646,7 @@ import sys
 from pathlib import Path
 
 output, workspace, workspace_base, fiteo_url, fiteo_pat, todo_url, custom_config, custom_dir, home, xdg_home, project_root, inline_content, execution_kind = sys.argv[1:]
+feedback_analysis_only = os.environ.get("MANUL_FEEDBACK_ANALYSIS_ONLY") == "1"
 
 def parse_jsonc(text):
     # Remove line/block comments while preserving strings and newlines.
@@ -905,7 +906,7 @@ permissions = operator_permissions + [
 # directory even when the host has no Globalskills checkout. Read-only discovery
 # tools are explicitly enabled so OpenCode can load installed skills; writes and
 # task side effects remain outside these execution contracts.
-if execution_kind in ("operator_query", "repository_resolver"):
+if execution_kind in ("operator_query", "repository_resolver") and not feedback_analysis_only:
     permissions.extend([
         {"action": "external_directory", "resource": skills_root, "effect": "allow"},
         {"action": "external_directory", "resource": skills_root.rstrip("/") + "/**", "effect": "allow"},
@@ -914,10 +915,9 @@ if execution_kind in ("operator_query", "repository_resolver"):
         {"action": "grep", "resource": skills_root.rstrip("/") + "/**", "effect": "allow"},
         {"action": "skill", "resource": "*", "effect": "allow"},
     ])
-# Do not create a Manul-specific tool-deny profile for any execution kind.
-# The configured OpenCode toolset, agents, MCP servers and operator policy are
-# inherited unchanged. Manul adds only task-scoped permissions and optional
-# authenticated MCP entries; it never strips tools from routing or answer runs.
+# Normal operator queries and repository resolution inherit the configured toolset.
+# Feedback analysis is the explicit exception: its task-local overlay disables
+# every tool and MCP server so the model can only classify supplied evidence.
 tools = {}
 operator_agent_config = {}
 if execution_kind == "slack_intake":
@@ -932,7 +932,7 @@ if execution_kind == "slack_intake":
             "description": "Sphinx Slack intake. Full operator-configured OpenCode tools and MCP servers are available; follow the task prompt's action scope.",
         }
     }
-if fiteo_url and fiteo_pat:
+if fiteo_url and fiteo_pat and not feedback_analysis_only:
     if "manul-fiteo" in names:
         print("operator MCP 'manul-fiteo' already exists; disabling that reserved tool namespace for this task", file=sys.stderr)
     elif any(fnmatch.fnmatchcase("manul_fiteo_todo_create_task", pattern) for pattern in tool_rule_patterns):
@@ -1012,7 +1012,7 @@ for server_name, candidates in existing_mcp_servers.items():
 
 todo_server_name = None
 todo_server_created = False
-if todo_url:
+if todo_url and not feedback_analysis_only:
     if todo_endpoint_present:
         if len(matching_todo_server_names) == 1:
             todo_server_name = matching_todo_server_names[0]
@@ -1053,6 +1053,21 @@ if todo_url:
 if todo_server_created:
     permissions.append({"action": "manul_todo_local_*", "resource": "*", "effect": "allow"})
     tools["manul_todo_local_*"] = True
+
+if feedback_analysis_only:
+    # Disable all tools and every discovered MCP server in this invocation's
+    # temporary overlay. Also handle the legacy direct-under-mcp config shape.
+    tools["*"] = False
+    permissions.append({"action": "*", "resource": "*", "effect": "deny"})
+    legacy_mcp = existing_inline.get("mcp")
+    if isinstance(legacy_mcp, dict):
+        for server_name in names:
+            legacy_server = legacy_mcp.get(server_name)
+            if isinstance(legacy_server, dict):
+                legacy_server["enabled"] = False
+                legacy_server["disabled"] = True
+    for server_name in names:
+        servers[server_name] = {"disabled": True}
 
 # Model/provider selection belongs to the operator's OpenCode installation and
 # may differ between machines. Manul must never pin, rewrite or supply either.
@@ -1165,7 +1180,11 @@ PY_MCP_STATUS
 }
 
 # These are the MCP entries Manul actually generated in the temporary overlay.
-mapfile -t _manul_mcp_server_names < <(jq -r '.mcp.servers // {} | keys[]?' <<<"$OPENCODE_CONFIG_CONTENT")
+if [ "${MANUL_FEEDBACK_ANALYSIS_ONLY:-0}" = "1" ]; then
+    _manul_mcp_server_names=()
+else
+    mapfile -t _manul_mcp_server_names < <(jq -r '.mcp.servers // {} | keys[]?' <<<"$OPENCODE_CONFIG_CONTENT")
+fi
 if [ "$CARACAL_CONFIGURED" = "1" ] && [ "$CARACAL_PROVIDER_READY" != "1" ]; then
     if ! _opencode_disable_caracal_for_task; then
         jq -cn --arg task_id "$OPT_TASK_ID" '{status:"FAILED",task_id:$task_id,exit_code:65,summary:"Unable to disable unavailable Caracal in task overlay.",failure_code:"PRE_EXECUTION_FAILURE",diagnostics:{stage:"caracal_mcp_preflight",agent_started:false}}'
@@ -1231,7 +1250,8 @@ if [ "$OPT_PREFLIGHT_ONLY" = "true" ]; then
     exit 0
 fi
 
-# Operator queries always use a reserved, task-local agent whose tool set is empty.
+# Operator queries use the reserved task-local agent. Normal queries retain the
+# configured toolset; feedback analysis disables all tools/MCP in the task overlay.
 if [ "$_TASK_EXECUTION_KIND_INPUT" = "operator_query" ]; then
     OPT_AGENT="manul-operator-query"
 elif [ "$_TASK_EXECUTION_KIND_INPUT" = "slack_intake" ]; then
@@ -1416,7 +1436,11 @@ write_runtime_capability_context() {
     printf '%s\n' '- For shell commands, prefer cd "$MANUL_TASK_WORKDIR" when that variable is present. If a tool does not inherit it, use the exact primary-checkout path in the original prompt. Prefer "$HOME/..." for home-relative paths; do not assume tilde expansion inside quoted strings or tool arguments.'
     printf '%s\n' '- Only the primary checkout may be edited/delivered by default. Related checkouts explicitly declared read-only remain read-only.'
     if [ "$_TASK_EXECUTION_KIND_INPUT" = "operator_query" ]; then
-        printf '%s\\n' 'Operator query mode inherits the full operator-configured OpenCode toolset and MCP servers. Use available tools and installed skills when needed to answer accurately. Keep actions relevant to the question.'
+        if [ "${MANUL_FEEDBACK_ANALYSIS_ONLY:-0}" = "1" ]; then
+            printf '%s\\n' 'Feedback report analysis-only mode: the task overlay disables all OpenCode tools and MCP servers. Analyze only the supplied report; do not attempt external access or actions.'
+        else
+            printf '%s\\n' 'Operator query mode inherits the full operator-configured OpenCode toolset and MCP servers. Use available tools and installed skills when needed to answer accurately. Keep actions relevant to the question.'
+        fi
     elif [ "$_TASK_EXECUTION_KIND_INPUT" = "repository_resolver" ]; then
         printf '%s\n' '- Repository resolver uses the configured default OpenCode agent. Its sole task is to infer exact allowlisted repository target(s) from the supplied prompt and return the required JSON.'
         printf '%s\\n' 'Use the full configured OpenCode toolset when supplied evidence is insufficient to resolve a project mapping. Do not implement or mutate state during this routing step.'
