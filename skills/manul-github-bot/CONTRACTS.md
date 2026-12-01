@@ -376,23 +376,24 @@ The agent may read/search configured related repository checkouts inside the lea
 - `repository_resolver` is a one-shot, synchronous pre-queue intake execution
   kind. It is never inserted into the task queue and never claims a repository
   lock, repository checkout, Todo item, GitHub issue, or conversation.
-- It may run only when `automation.agentRuntime=opencode`, with the reserved
-  native `repository-resolver` role, through the normal
-  AgentExecutionController -> AgentExecutor -> OpenCodeAdapter path. It must
-  not invoke an OpenCode CLI process directly or select/override a model or
-  provider.
+- It may run only when `automation.agentRuntime=opencode`, through the
+  normal AgentExecutionController -> AgentExecutor -> OpenCodeAdapter path,
+  using the configured default OpenCode agent and model. It must not invoke
+  an OpenCode CLI process directly or select/override a model or provider.
+  No dedicated native resolver role or role-discovery preflight is required.
 - It runs in a disposable, mode-0700
   `MANUL_WORKSPACE/operator-query/oq-*` directory. The adapter validates that
-  exact path, removes operator Fiteo/Todo credentials and MCP entries, and
-  grants only read-only skill/discovery tools (skill, read, glob, grep, list).
-  The temporary overlay explicitly denies all other tools and grants read
-  access only to ~/.agents/skills. The directory is deleted after the resolver
-  returns.
+  exact path and removes operator Fiteo/Todo credentials and MCP entries. The
+  normal OpenCode agent/tool configuration is retained; the resolver prompt
+  explicitly limits the agent to reading supplied evidence, inferring
+  allowlisted repository names, and returning the required JSON. It must not
+  implement work, inspect repositories, call tools, delegate, or perform
+  side effects. The directory is deleted after the resolver returns.
 - The resolver receives only the complete intake task/tree, a filtered
   `.repositories` allowlist, the project catalog, and installed skill contents
-  explicitly copied into its prompt from `~/.agents/skills`. It may also use
-  read-only discovery tools to load or inspect installed skills. It cannot
-  inspect repositories, GitHub, MCP servers, or other workspaces.
+  explicitly copied into its prompt from `~/.agents/skills`. Manul validates
+  the model's structured output independently against the allowlist and
+  installed-skill inventory before any target is queued.
 - Manul validates the model's output again: every repository must be a
   syntactically valid exact `owner/repo` in the global allowlist, and every
   returned skill must exist in the canonical installed skill inventory.
