@@ -1904,15 +1904,15 @@ JSON
   cat >"$tmp/bin/opencode" <<'MOCK'
 #!/usr/bin/env bash
 set -euo pipefail
-if [ "\${1:-}" = "debug" ] && [ "\${2:-}" = "agents" ]; then
+if [ "${1:-}" = "debug" ] && [ "${2:-}" = "agents" ]; then
   printf '%s\n' '[{"id":"manul-operator-query"}]'
   exit 0
 fi
-if [ "\${1:-}" = "mcp" ] && [ "\${2:-}" = "list" ]; then
+if [ "${1:-}" = "mcp" ] && [ "${2:-}" = "list" ]; then
   : >"$MOCK_UNEXPECTED_MCP_PROBE"
   exit 97
 fi
-[ "\${1:-}" = "run" ] || exit 91
+[ "${1:-}" = "run" ] || exit 91
 jq -e '
   .tools["*"] == false
   and any(.permissions[]; .action == "*" and .resource == "*" and .effect == "deny")
