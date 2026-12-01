@@ -1444,13 +1444,6 @@ if [ -n "$OPT_AGENT" ]; then
                 jq -cn --arg taskId "$OPT_TASK_ID" '{status:"FAILED",task_id:$taskId,exit_code:66,summary:"Could not verify native OpenCode agent sdd with the available OpenCode CLI discovery commands.",failure_code:"SDD_AGENT_DISCOVERY_FAILED",diagnostics:{stage:"sdd_agent_preflight"}}'
             fi
             exit 66
-        elif [ "$OPT_AGENT" = "repository-resolver" ]; then
-            if [ "$_agent_check_status" = "missing" ]; then
-                jq -cn --arg taskId "$OPT_TASK_ID" '{status:"FAILED",task_id:$taskId,exit_code:66,summary:"Required native OpenCode agent repository-resolver was not listed by OpenCode. Install the Globalskills agent definition before enabling semantic routing.",failure_code:"REPOSITORY_RESOLVER_AGENT_MISSING",diagnostics:{stage:"repository_resolver_preflight"}}'
-            else
-                jq -cn --arg taskId "$OPT_TASK_ID" '{status:"FAILED",task_id:$taskId,exit_code:66,summary:"Could not verify native OpenCode agent repository-resolver with the available OpenCode CLI discovery commands.",failure_code:"REPOSITORY_RESOLVER_AGENT_DISCOVERY_FAILED",diagnostics:{stage:"repository_resolver_preflight"}}'
-            fi
-            exit 66
         fi
         log "OpenCode agent '$OPT_AGENT' could not be verified ($_agent_check_status); using configured default_agent or built-in build"
         OPT_AGENT=""
