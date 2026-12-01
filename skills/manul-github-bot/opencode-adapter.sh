@@ -918,7 +918,7 @@ if execution_kind in ("operator_query", "repository_resolver"):
 # Task creation is only available through the dedicated Manul-authenticated
 # MCP connection below; the user's global Fiteo server remains untouched.
 if execution_kind in ("operator_query", "repository_resolver", "slack_intake"):
-    # Tool-free queries and Slack intake never inherit the operator's Fiteo credentials.
+    # Read-only queries and Slack intake never inherit the operator's Fiteo credentials.
     fiteo_url = ""
     fiteo_pat = ""
     if execution_kind in ("operator_query", "repository_resolver"):
@@ -1960,17 +1960,17 @@ else
     elif { [ "$_TASK_EXECUTION_KIND_INPUT" = "operator_query" ] || [ "$_TASK_EXECUTION_KIND_INPUT" = "repository_resolver" ]; } &&
          [ "$pr_rc" -eq 0 ] &&
          [ -n "$(tr -d '[:space:]' < "$OPT_STDOUT_FILE" 2>/dev/null)" ]; then
-        # Operator queries and repository routing are read-only, tool-free
+        # Operator queries and repository routing are read-only, restricted-tool
         # one-shot executions. A clean, non-empty runtime response is their
         # completion evidence; neither may create repository state or tools.
         _status="COMPLETED"
         _exit_code=0
         if [ "$_TASK_EXECUTION_KIND_INPUT" = "repository_resolver" ]; then
             _summary="OpenCode returned a non-empty repository routing result"
-            log "repository resolver completed with non-empty tool-free response"
+            log "repository resolver completed with non-empty read-only response"
         else
             _summary="OpenCode returned a non-empty read-only operator-query answer without TASK_DONE; accepting the clean response"
-            log "operator query completed with non-empty text and clean exit but no TASK_DONE marker; accepting tool-free response"
+            log "operator query completed with non-empty text and clean exit but no TASK_DONE marker; accepting read-only response"
         fi
     elif [ "$pr_rc" -eq 0 ]; then
         _status="FAILED"
