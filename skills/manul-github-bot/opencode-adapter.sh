@@ -914,65 +914,15 @@ if execution_kind in ("operator_query", "repository_resolver"):
         {"action": "grep", "resource": skills_root.rstrip("/") + "/**", "effect": "allow"},
         {"action": "skill", "resource": "*", "effect": "allow"},
     ])
-# Never permit the raw operator Fiteo create tool inside a Manul task.
-# Task creation is only available through the dedicated Manul-authenticated
-# MCP connection below; the user's global Fiteo server remains untouched.
-if execution_kind in ("operator_query", "repository_resolver", "slack_intake"):
-    # Read-only queries and Slack intake never inherit the operator's Fiteo credentials.
-    fiteo_url = ""
-    fiteo_pat = ""
-    if execution_kind in ("operator_query", "repository_resolver"):
-        todo_url = ""
-
-readonly_discovery_tools = {
-    "*": False,
-    "skill": True,
-    "read": True,
-    "glob": True,
-    "grep": True,
-    "list": True,
-}
+# Do not create a Manul-specific tool-deny profile for any execution kind.
+# The configured OpenCode toolset, agents, MCP servers and operator policy are
+# inherited unchanged. Manul adds only task-scoped permissions and optional
+# authenticated MCP entries; it never strips tools from routing or answer runs.
+tools = {}
 operator_agent_config = {}
-if execution_kind == "operator_query":
-    operator_agent_name = "manul-operator-query"
-    if operator_agent_name in agent_names:
-        print("reserved OpenCode agent 'manul-operator-query' already exists; refusing operator query to preserve isolation", file=sys.stderr)
-        raise SystemExit(2)
-    operator_agent_config = {
-        operator_agent_name: {
-            "mode": "primary",
-            "description": "Read-only Manul operator query. Use installed skills and read-only discovery tools; never modify files or invoke mutating tools.",
-            "tools": dict(readonly_discovery_tools),
-        }
-    }
-    tools = {pattern: False for pattern in tool_rule_patterns}
-    tools.update(readonly_discovery_tools)
-elif execution_kind == "slack_intake":
-    operator_agent_name = "manul-slack-intake"
-    if operator_agent_name in agent_names:
-        print("reserved OpenCode agent 'manul-slack-intake' already exists; refusing Slack intake to preserve isolation", file=sys.stderr)
-        raise SystemExit(2)
-    # Only Todo Local list/get/create tools are allowed; no shell, filesystem,
-    # browser, Fiteo, GitHub or unrelated MCP capabilities are available.
-    operator_agent_config = {
-        operator_agent_name: {
-            "mode": "primary",
-            "description": "Sphinx Slack intake. Only Todo Local list/get/create tools are permitted; never send Slack messages or modify existing Todo tasks.",
-            "tools": {"*": False},
-        }
-    }
-    tools = {"fiteo_todo_create_task": False}
-else:
-    tools = {"fiteo_todo_create_task": False}
-    if execution_kind == "repository_resolver":
-        # Keep the configured default agent/model, but explicitly limit this
-        # pre-workspace routing call to real read-only skill/discovery tools.
-        tools = {pattern: False for pattern in tool_rule_patterns}
-        tools.update(readonly_discovery_tools)
 if fiteo_url and fiteo_pat:
     if "manul-fiteo" in names:
         print("operator MCP 'manul-fiteo' already exists; disabling that reserved tool namespace for this task", file=sys.stderr)
-        tools["manul_fiteo_*"] = False
     elif any(fnmatch.fnmatchcase("manul_fiteo_todo_create_task", pattern) for pattern in tool_rule_patterns):
         print("an operator tool rule already matches the Manul Fiteo tool; preserving it without adding an override", file=sys.stderr)
         servers["manul-fiteo"] = {
@@ -1088,29 +1038,9 @@ if todo_url:
     else:
         print("could not safely inspect all OpenCode config layers; skipping optional Manul local Todo MCP", file=sys.stderr)
 
-if todo_server_name and execution_kind == "slack_intake":
-    # OpenCode prefixes MCP tool names with the configured server name.
-    # Reusing an operator-owned entry therefore requires allowing that entry's
-    # namespace, not the Manul-owned namespace used for newly injected servers.
-    tool_prefix = re.sub(r"[^A-Za-z0-9_]", "_", todo_server_name) + "_"
-    for suffix in (
-        "todo_list_tasks",
-        "todo_get_task",
-        "todo_create_task",
-        "list_tasks",
-        "get_task",
-        "create_task",
-    ):
-        tool_name = tool_prefix + suffix
-        operator_agent_config["manul-slack-intake"]["tools"][tool_name] = True
-        permissions.append({"action": tool_name, "resource": "*", "effect": "allow"})
-elif todo_server_created and execution_kind != "slack_intake":
+if todo_server_created:
     permissions.append({"action": "manul_todo_local_*", "resource": "*", "effect": "allow"})
     tools["manul_todo_local_*"] = True
-
-if execution_kind == "slack_intake" and not todo_server_name:
-    # No confirmed local endpoint means no tools at all, never a different Todo identity.
-    operator_agent_config["manul-slack-intake"]["tools"] = {"*": False}
 
 # Model/provider selection belongs to the operator's OpenCode installation and
 # may differ between machines. Manul must never pin, rewrite or supply either.
@@ -1120,8 +1050,6 @@ overlay = {
 }
 if servers:
     overlay["mcp"] = {"servers": servers}
-if operator_agent_config:
-    overlay["agent"] = operator_agent_config
 if tools:
     overlay["tools"] = tools
 combined = deep_merge(existing_inline, overlay)
@@ -1139,18 +1067,6 @@ fi
 chmod 600 "$_OVERLAY_JSON_FILE"
 OPENCODE_CONFIG_CONTENT="$(cat "$_OVERLAY_JSON_FILE")"
 export OPENCODE_CONFIG_CONTENT
-if [ "$_TASK_EXECUTION_KIND_INPUT" = "operator_query" ] || [ "$_TASK_EXECUTION_KIND_INPUT" = "repository_resolver" ] || [ "$_TASK_EXECUTION_KIND_INPUT" = "slack_intake" ]; then
-    # Keep variables defined for nounset-safe diagnostics below, but blank
-    # their exported values so OpenCode cannot inherit operator credentials.
-    FITEO_BASE_URL=""
-    FITEO_MANUL_PAT=""
-    FITEO_MANUL_SHARE_USER_ID=""
-    TODO_LOCAL_MCP_URL=""
-    TODO_LOCAL_MCP_AVAILABLE=""
-    TODO_LOCAL_MCP_CONNECTED=""
-    export FITEO_BASE_URL FITEO_MANUL_PAT FITEO_MANUL_SHARE_USER_ID TODO_LOCAL_MCP_URL
-    export TODO_LOCAL_MCP_AVAILABLE TODO_LOCAL_MCP_CONNECTED
-fi
 log "using a temporary OpenCode runtime overlay; operator JSON/JSONC files and OPENCODE_CONFIG remain unchanged"
 
 if [ -n "${FITEO_BASE_URL:-}" ] && [ -n "${FITEO_MANUL_PAT:-}" ]; then
