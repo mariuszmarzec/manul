@@ -298,7 +298,16 @@ class ManulDoctorTests(unittest.TestCase):
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
         )
-        self.addCleanup(lambda: process.poll() is None and process.terminate())
+        def stop_fixture_process() -> None:
+            if process.poll() is None:
+                process.terminate()
+            try:
+                process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait(timeout=5)
+
+        self.addCleanup(stop_fixture_process)
         (self.locks / "daemon.pid").write_text(str(process.pid), encoding="utf-8")
 
         result = self.run_doctor("--json")
