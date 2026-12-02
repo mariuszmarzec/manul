@@ -78,7 +78,7 @@ assert_eq "task completion is recorded" "1" \
   "$(sqlite3 "$DB" "SELECT COUNT(*) FROM task_events WHERE taskId='new-task' AND eventType='TASK_COMPLETED' AND toStatus='completed';")"
 assert_eq "task purge is recorded before row deletion" "1" \
   "$(sqlite3 "$DB" "SELECT COUNT(*) FROM task_events WHERE taskId='new-task' AND eventType='TASK_PURGED' AND fromStatus='completed';")"
-assert_eq "deleted task history remains queryable" "1" \
+assert_eq "deleted task history remains queryable" "4" \
   "$(sqlite3 "$DB" "SELECT COUNT(*) FROM task_events WHERE taskId='new-task';")"
 
 if sqlite3 "$DB" "UPDATE task_events SET eventType='TAMPERED' WHERE taskId='legacy-task';" >/dev/null 2>&1; then
