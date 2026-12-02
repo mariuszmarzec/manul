@@ -114,7 +114,12 @@ class Doctor:
         self.config = loaded
         self.add("configuration", "ok", "config.json is valid JSON", path=str(self.config_path))
 
-        automation = loaded.get("automation") if isinstance(loaded.get("automation"), dict) else {}
+        raw_automation = loaded.get("automation")
+        if not isinstance(raw_automation, dict):
+            self.add("automation configuration", "warn", "automation must be a JSON object; defaults will be used")
+            automation = {}
+        else:
+            automation = raw_automation
         runtime = os.environ.get(
             "AGENT_RUNTIME",
             os.environ.get("MANUL_AGENT_RUNTIME", str(automation.get("agentRuntime", "openclaw"))),
