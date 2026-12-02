@@ -100,6 +100,7 @@ SCRIPTS=(
     # dies with `task_source_configured_sources: command not found` and the
     # generic provider path silently degrades to legacy GitHub Issues only.
     "task-source.sh"
+    "task-event-store.sh"
     "task-source-github-issues.sh"
     "task-source-jira-tasks.sh"
     "task-source-todo-local.sh"
