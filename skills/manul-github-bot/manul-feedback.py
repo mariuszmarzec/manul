@@ -439,6 +439,7 @@ def render_report(
         f"- Tasks with more than one attempt: **{len(tasks['retries'])}**.",
         f"- Recorded pre-execution failures: **{tasks['pre_execution_failures']}**.",
         f"- Active tasks already present before the selected window: **{tasks['active_before_window']}**.",
+        f"- SQLite task lifecycle events in the feedback window: **{tasks['lifecycle']['total']}**.",
         f"- Runtime log files scanned: **{logs['scanned_files']}** "
         f"({logs['scanned_lines']} lines; {logs['skipped_files']} skipped).", "",
         "This report is evidence collection, not proof that every observed problem was caused by this update. "
@@ -529,6 +530,56 @@ def render_report(
     else:
         lines.append("No running task showed an expired lease or an over-age heartbeat using the configured threshold.")
 
+    lifecycle = tasks["lifecycle"]
+    lines.extend(["", "## Task lifecycle history", ""])
+    if not lifecycle["available"]:
+        lines.append(
+            "The SQLite task event store is not installed in this runtime. "
+            "This report can only use the current task snapshot and retained logs."
+        )
+    else:
+        lines.append(f"Recorded **{lifecycle['total']}** lifecycle event(s) in the selected window.")
+        if lifecycle["event_counts"]:
+            lines.extend(["", "| Event | Count |", "|---|---:|"])
+            for event_name, count in sorted(
+                lifecycle["event_counts"].items(), key=lambda pair: (-pair[1], pair[0])
+            ):
+                lines.append(f"| {redact(event_name)} | {count} |")
+        if lifecycle["events"]:
+            lines.extend([
+                "", "### Event timeline", "",
+                "| Time (UTC) | Task | Event | Transition | Attempt |",
+                "|---|---|---|---|---:|",
+            ])
+            for event in lifecycle["events"]:
+                event_time = parse_timestamp(event.get("occurredAt"))
+                event_type = redact(str(event.get("eventType") or "unknown"))
+                from_status = redact(str(event.get("fromStatus") or "—"))
+                to_status = redact(str(event.get("toStatus") or "—"))
+                transition = (
+                    f"baseline snapshot: {to_status}"
+                    if event_type == "TASK_HISTORY_BASELINE"
+                    else f"{from_status} → {to_status}"
+                )
+                task_id = redact(str(event.get("taskId") or "unknown")).replace("|", "\\|")
+                transition = transition.replace("|", "\\|")
+                attempt = event.get("attempts")
+                lines.append(
+                    f"| {fmt_time(event_time)} | {task_id} | {event_type} | "
+                    f"{transition} | {attempt if attempt is not None else '—'} |"
+                )
+            if lifecycle["omitted"]:
+                lines.append(
+                    f"- … {lifecycle['omitted']} additional lifecycle event(s) omitted after the 200-event display limit."
+                )
+        else:
+            lines.append("No task lifecycle events were recorded in the selected feedback window.")
+        if any(event.get("eventType") == "TASK_HISTORY_BASELINE" for event in lifecycle["events"]):
+            lines.append(
+                "Baseline snapshots show each task's state when event storage was installed; "
+                "they are not reconstructed historical transitions."
+            )
+
     lines.extend([
         "", "## Runtime log findings", "",
         f"Scanned **{logs['scanned_files']}** files, **{logs['scanned_lines']}** lines "
@@ -548,7 +599,7 @@ def render_report(
     if logs["skipped_files"]:
         lines.append(f"{logs['skipped_files']} file(s) were partially scanned or inaccessible.")
     if logs["event_counts"]:
-        lines.extend(["", "### Lifecycle event counts", "", "| Event | Count |", "|---|---:|"])
+        lines.extend(["", "### Lifecycle log event counts", "", "| Event | Count |", "|---|---:|"])
         for event_name, count in sorted(logs["event_counts"].items(), key=lambda pair: (-pair[1], pair[0])):
             lines.append(f"| {event_name} | {count} |")
     if logs["counts"]:
@@ -562,9 +613,10 @@ def render_report(
 
     lines.extend([
         "", "## Evidence limitations", "",
-        "- Task state is read from the current processed_comments rows; the database does not preserve a complete immutable history of every task transition.",
-        "- Log retention, rotation, byte/file scan limits, or missing timestamps can limit what is visible in the selected feedback window.",
-        "- Active task rows show their current database state; a past --until value cannot reconstruct historical states without an immutable task-event history.",
+        "- processed_comments is the current task snapshot; task_events records inserts, status transitions, attempt-counter changes and task purges from event-store installation onward.",
+        "- Existing tasks receive a migration-time baseline snapshot only. Their transitions before event-store installation cannot be reconstructed.",
+        "- Task lifecycle events are retained independently for retention.eventDays (default 90 days); event history for active tasks is preserved while they remain active.",
+        "- Log retention, rotation, byte/file scan limits, or missing timestamps can still limit the separate runtime-log evidence.",
         "- Duplicate executions are not asserted unless explicit evidence exists in the collected runtime records.",
         "- A problem observed after deployment is not automatically attributed to the deployed commit.", "",
     ])
@@ -752,7 +804,8 @@ def main() -> int:
     print(
         f"Window: {since.strftime('%Y-%m-%dT%H:%M:%SZ')} to {until.strftime('%Y-%m-%dT%H:%M:%SZ')} | "
         f"tasks={len(tasks['selected'])} | failed/stale={len(tasks['failed'])} | "
-        f"log_findings={sum(logs['counts'].values())}"
+        f"log_findings={sum(logs['counts'].values())} | "
+        f"task_events={tasks['lifecycle']['total']}"
     )
     return 0
 
