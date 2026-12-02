@@ -6479,6 +6479,12 @@ run_once() {
     log "ERROR: recovery tracking schema unavailable; refusing to dispatch without retry bookkeeping"
     return 1
   }
+  local task_table_exists
+  task_table_exists="$(sqlite3 "$DB" "SELECT 1 FROM sqlite_master WHERE type='table' AND name='processed_comments' LIMIT 1;" 2>/dev/null || true)"
+  if [ "$task_table_exists" = "1" ] && ! ensure_task_event_store "$DB"; then
+    log "ERROR: task lifecycle event store initialization failed; refusing cleanup/dispatch"
+    return 1
+  fi
   cleanup_expired_tasks
   cleanup_expired_logs
   poll_once
