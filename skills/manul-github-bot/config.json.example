@@ -89,7 +89,8 @@
   },
   "retention": {
     "listDays": 7,
-    "historyDays": 14
+    "historyDays": 14,
+    "eventDays": 90
   },
   "compaction": {
     "retryOnTimeout": true,

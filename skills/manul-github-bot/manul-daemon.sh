@@ -74,6 +74,7 @@ source "$DAEMON_SCRIPT_DIR/agent-executor.sh"
 source "$DAEMON_SCRIPT_DIR/agent-execution-controller.sh"
 source "$DAEMON_SCRIPT_DIR/agent-session-state.sh"
 source "$DAEMON_SCRIPT_DIR/task-source.sh"
+source "$DAEMON_SCRIPT_DIR/task-event-store.sh"
 source "$DAEMON_SCRIPT_DIR/todo-result-outbox.sh"
 
 CONFIG="$MANUL_CONFIG"
@@ -147,8 +148,10 @@ RETRY_DELAY_SECONDS="${MANUL_RETRY_DELAY_SECONDS:-${CFG_RETRY_DELAY:-60}}"
 
 TASK_RETENTION_DEFAULT_LIST_DAYS=7
 TASK_RETENTION_DEFAULT_HISTORY_DAYS=14
+TASK_RETENTION_DEFAULT_EVENT_DAYS=90
 TASK_LIST_RETENTION_DAYS="$TASK_RETENTION_DEFAULT_LIST_DAYS"
 TASK_HISTORY_RETENTION_DAYS="$TASK_RETENTION_DEFAULT_HISTORY_DAYS"
+TASK_EVENT_RETENTION_DAYS="$TASK_RETENTION_DEFAULT_EVENT_DAYS"
 
   # Per-repo timeout, mirrored from poll.sh's default so the daemon's
   # scaled global poll timeout matches what poll.sh actually enforces.
@@ -164,9 +167,10 @@ validate_dispatch_interval() {
   fi
 }
   configure_task_retention() {
-    local list_days history_days
+    local list_days history_days event_days
     list_days="$(jq -r '.retention.listDays // empty' "$CONFIG" 2>/dev/null || true)"
     history_days="$(jq -r '.retention.historyDays // empty' "$CONFIG" 2>/dev/null || true)"
+    event_days="$(jq -r '.retention.eventDays // empty' "$CONFIG" 2>/dev/null || true)"
 
     if ! [[ "$list_days" =~ ^[0-9]+$ ]] || [ "$list_days" -lt 1 ] || \
        ! [[ "$history_days" =~ ^[0-9]+$ ]] || [ "$history_days" -lt 1 ] || \
@@ -178,6 +182,21 @@ validate_dispatch_interval() {
       TASK_LIST_RETENTION_DAYS="$list_days"
       TASK_HISTORY_RETENTION_DAYS="$history_days"
       TASK_RETENTION_CONFIG_MESSAGE="INFO: task retention configured (listDays=$TASK_LIST_RETENTION_DAYS, historyDays=$TASK_HISTORY_RETENTION_DAYS)"
+    fi
+
+    if [ -z "$event_days" ]; then
+      TASK_EVENT_RETENTION_DAYS="$TASK_RETENTION_DEFAULT_EVENT_DAYS"
+      if [ "$TASK_EVENT_RETENTION_DAYS" -lt "$TASK_HISTORY_RETENTION_DAYS" ]; then
+        TASK_EVENT_RETENTION_DAYS="$TASK_HISTORY_RETENTION_DAYS"
+      fi
+    elif ! [[ "$event_days" =~ ^[0-9]+$ ]] || [ "$event_days" -lt "$TASK_HISTORY_RETENTION_DAYS" ]; then
+      TASK_EVENT_RETENTION_DAYS="$TASK_RETENTION_DEFAULT_EVENT_DAYS"
+      if [ "$TASK_EVENT_RETENTION_DAYS" -lt "$TASK_HISTORY_RETENTION_DAYS" ]; then
+        TASK_EVENT_RETENTION_DAYS="$TASK_HISTORY_RETENTION_DAYS"
+      fi
+      TASK_RETENTION_CONFIG_MESSAGE="$TASK_RETENTION_CONFIG_MESSAGE; WARN: invalid retention.eventDays=${event_days}; using $TASK_EVENT_RETENTION_DAYS days"
+    else
+      TASK_EVENT_RETENTION_DAYS="$event_days"
     fi
   }
 
@@ -1357,6 +1376,15 @@ start() {
   fi
   workspace_pool_init "$MAX_CONCURRENT_TASKS"
 
+  # Migrate the lifecycle ledger before launching the poller and consumers.
+  # This prevents their initial schema checks/recovery from racing each other.
+  local task_table_exists
+  task_table_exists="$(sqlite3 "$DB" "SELECT 1 FROM sqlite_master WHERE type='table' AND name='processed_comments' LIMIT 1;" 2>/dev/null || true)"
+  if [ "$task_table_exists" = "1" ] && ! ensure_task_event_store "$DB"; then
+    log "ERROR: task lifecycle event store initialization failed; refusing daemon start"
+    return 1
+  fi
+
   # Clean up the legacy directory lock left by pre-flock Manul versions.
   if [ -d "$MANUL_DIR/.daemon-lock" ]; then
     local lock_age
@@ -1624,8 +1652,8 @@ sql_escape() {
   printf '%s' "$1" | sed "s/'/''/g"
 }
 # Remove terminal task rows older than the configured history retention.
-# Only processed_comments task data is removed; conversation_messages keeps
-# message IDs so an old GitHub trigger cannot be rediscovered and requeued.
+# Lifecycle events have an independent, longer retention so task history remains
+# queryable after processed_comments rows are pruned.
 cleanup_expired_tasks() {
   [ -f "$DB" ] || return 0
 
@@ -1643,7 +1671,27 @@ cleanup_expired_tasks() {
     log "WARN: task retention cleanup returned unexpected result: $deleted"
   fi
 
+  local has_event_store events_deleted
+  has_event_store="$(sqlite3 "$DB" "SELECT 1 FROM sqlite_master WHERE type='table' AND name='task_events' LIMIT 1;" 2>/dev/null || true)"
+  if [ "$has_event_store" = "1" ]; then
+    events_deleted="$(sqlite3 "$DB" "
+      DELETE FROM task_events
+      WHERE datetime(occurredAt) < datetime('now', '-${TASK_EVENT_RETENTION_DAYS} days')
+        AND NOT EXISTS (
+          SELECT 1
+          FROM processed_comments AS active_task
+          WHERE active_task.commentId = task_events.taskId
+            AND active_task.status IN ('queued', 'running', 'waiting_children', 'blocked_user', 'delivery_pending')
+        );
+      SELECT changes();
+    " 2>>"$LOG" | tail -n 1)" || events_deleted=""
 
+    if [[ "${events_deleted:-}" =~ ^[0-9]+$ ]] && [ "$events_deleted" -gt 0 ]; then
+      log "task event retention cleanup: removed $events_deleted event(s) older than ${TASK_EVENT_RETENTION_DAYS} days"
+    elif [ -n "${events_deleted:-}" ] && ! [[ "$events_deleted" =~ ^[0-9]+$ ]]; then
+      log "WARN: task event retention cleanup returned unexpected result: $events_deleted"
+    fi
+  fi
 }
 
 
@@ -6440,6 +6488,12 @@ run_once() {
     log "ERROR: recovery tracking schema unavailable; refusing to dispatch without retry bookkeeping"
     return 1
   }
+  local task_table_exists
+  task_table_exists="$(sqlite3 "$DB" "SELECT 1 FROM sqlite_master WHERE type='table' AND name='processed_comments' LIMIT 1;" 2>/dev/null || true)"
+  if [ "$task_table_exists" = "1" ] && ! ensure_task_event_store "$DB"; then
+    log "ERROR: task lifecycle event store initialization failed; refusing cleanup/dispatch"
+    return 1
+  fi
   cleanup_expired_tasks
   cleanup_expired_logs
   poll_once
@@ -6473,16 +6527,24 @@ loop() {
   if [ "$poller_mode" = "true" ]; then
     log "poller loop started (interval ${INTERVAL}s parent=${parent_pid:-legacy})"
     lc_log "POLLER_LOOP_START" "interval=${INTERVAL}s parent=${parent_pid:-legacy}"
+    local initial_poll=true
     while true; do
       if [ -n "$parent_pid" ] && ! kill -0 "$parent_pid" 2>/dev/null; then
         log "poller stopping because owning daemon $parent_pid exited"
         lc_log "POLLER_STOP" "reason=parent_exited parent=$parent_pid"
         break
       fi
-      configure_task_retention
-      cleanup_expired_tasks
-      cleanup_expired_logs
-      poll_once || log "WARN: poller cycle returned non-zero"
+      if [ "$initial_poll" = "true" ]; then
+        # The first poll applies DB migrations and installs task_events. Do not
+        # prune terminal task rows before their baseline snapshots exist.
+        poll_once || log "WARN: initial poller cycle returned non-zero"
+        initial_poll=false
+      else
+        configure_task_retention
+        cleanup_expired_tasks
+        cleanup_expired_logs
+        poll_once || log "WARN: poller cycle returned non-zero"
+      fi
       sleep "$INTERVAL"
     done
     return 0
@@ -6505,6 +6567,12 @@ loop() {
   fi
   if ! ensure_conversations_activeprurl_column; then
     log "FATAL: activePrUrl schema migration failed, cannot start consumer"
+    exit 1
+  fi
+  # The consumer may recover tasks before the first poller cycle. Install
+  # lifecycle triggers now so recovery transitions are not lost on startup.
+  if ! ensure_task_event_store "$DB"; then
+    log "FATAL: task lifecycle event store initialization failed"
     exit 1
   fi
 

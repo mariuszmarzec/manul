@@ -196,6 +196,59 @@ class ManulFeedbackTests(unittest.TestCase):
         report = next(output_dir.glob("manul-feedback-*.md")).read_text(encoding="utf-8")
         self.assertIn("Feedback window: 2026-12-01 00:00:00 UTC", report)
 
+    def test_task_event_history_survives_task_row_retention_and_respects_window(self) -> None:
+        connection = sqlite3.connect(self.db)
+        connection.executescript(
+            """
+            CREATE TABLE task_events (
+                eventId INTEGER PRIMARY KEY,
+                taskId TEXT NOT NULL,
+                repository TEXT,
+                issueNumber INTEGER,
+                eventType TEXT NOT NULL,
+                fromStatus TEXT,
+                toStatus TEXT,
+                occurredAt TEXT NOT NULL,
+                attempts INTEGER,
+                action TEXT,
+                agent TEXT,
+                taskSourceType TEXT,
+                taskSourceId TEXT
+            );
+            -- No matching processed_comments row exists: these events are the
+            -- retained history after the terminal task row was purged.
+            INSERT INTO task_events
+                (taskId, repository, issueNumber, eventType, fromStatus, toStatus, occurredAt, attempts)
+            VALUES
+                ('purged-task', 'owner/repo', 42, 'TASK_HISTORY_BASELINE',
+                 NULL, 'running', '2026-12-01T10:01:00Z', 1),
+                ('purged-task', 'owner/repo', 42, 'TASK_REQUEUED',
+                 'running', 'queued', '2026-12-01T10:03:00Z', 2),
+                ('purged-task', 'owner/repo', 42, 'TASK_PURGED',
+                 'completed', NULL, '2026-12-01T10:05:00Z', 2),
+                ('future-task', 'owner/repo', 43, 'TASK_CREATED',
+                 NULL, 'queued', '2026-12-01T10:07:00Z', 0);
+            """
+        )
+        connection.commit()
+        connection.close()
+
+        output = self.root / "lifecycle-history.md"
+        result = self.run_feedback(
+            "--no-llm", "--since", "2026-12-01T10:00:00Z",
+            "--until", "2026-12-01T10:06:00Z", "--out", str(output),
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        report = output.read_text(encoding="utf-8")
+        self.assertIn("## Task lifecycle history", report)
+        self.assertIn("Recorded **3** lifecycle event(s)", report)
+        self.assertIn("purged-task", report)
+        self.assertIn("TASK_HISTORY_BASELINE", report)
+        self.assertIn("TASK_REQUEUED", report)
+        self.assertIn("TASK_PURGED", report)
+        self.assertIn("Baseline snapshots show each task's state", report)
+        self.assertNotIn("future-task", report)
+
     def test_lifecycle_events_are_classified_and_counted(self) -> None:
         with (self.logs / "lifecycle.log").open("a", encoding="utf-8") as handle:
             handle.write("[2026-12-01T10:16:00Z] TASK_REQUEUED task=issue:10 reason=COMPLETION_MARKER_MISSING\n")
@@ -211,7 +264,7 @@ class ManulFeedbackTests(unittest.TestCase):
         self.assertIn("recovery / retry", report)
         self.assertIn("task lifecycle / completion protocol", report)
         self.assertIn("runtime / execution failure codes", report)
-        self.assertIn("### Lifecycle event counts", report)
+        self.assertIn("### Lifecycle log event counts", report)
         self.assertIn("| TASK_REQUEUED | 1 |", report)
         self.assertIn("| RECOVERY_START | 1 |", report)
         self.assertIn("| RECOVERY_SKIPPED | 1 |", report)
