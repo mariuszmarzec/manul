@@ -186,6 +186,9 @@ validate_dispatch_interval() {
 
     if [ -z "$event_days" ]; then
       TASK_EVENT_RETENTION_DAYS="$TASK_RETENTION_DEFAULT_EVENT_DAYS"
+      if [ "$TASK_EVENT_RETENTION_DAYS" -lt "$TASK_HISTORY_RETENTION_DAYS" ]; then
+        TASK_EVENT_RETENTION_DAYS="$TASK_HISTORY_RETENTION_DAYS"
+      fi
     elif ! [[ "$event_days" =~ ^[0-9]+$ ]] || [ "$event_days" -lt "$TASK_HISTORY_RETENTION_DAYS" ]; then
       TASK_EVENT_RETENTION_DAYS="$TASK_RETENTION_DEFAULT_EVENT_DAYS"
       if [ "$TASK_EVENT_RETENTION_DAYS" -lt "$TASK_HISTORY_RETENTION_DAYS" ]; then
