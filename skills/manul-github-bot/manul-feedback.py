@@ -290,6 +290,7 @@ def scan_logs(runtime_dir: Path, since: dt.datetime, until: dt.datetime) -> dict
                 continue
     candidates.sort(key=lambda item: item[0], reverse=True)
     file_limit_reached = len(candidates) > MAX_LOG_FILES
+    byte_budget_reached = False
 
     for _, path in candidates[:MAX_LOG_FILES]:
         try:
@@ -308,6 +309,8 @@ def scan_logs(runtime_dir: Path, since: dt.datetime, until: dt.datetime) -> dict
                     line_bytes = len(raw_line.encode("utf-8", errors="replace"))
                     if file_bytes + line_bytes > MAX_LOG_FILE_BYTES or used_bytes + line_bytes > MAX_LOG_TOTAL_BYTES:
                         file_truncated = True
+                        if used_bytes + line_bytes > MAX_LOG_TOTAL_BYTES:
+                            byte_budget_reached = True
                         break
                     file_bytes += line_bytes
                     used_bytes += line_bytes
@@ -345,6 +348,7 @@ def scan_logs(runtime_dir: Path, since: dt.datetime, until: dt.datetime) -> dict
             inaccessible_files.append(str(path.relative_to(runtime_dir)))
 
         if used_bytes >= MAX_LOG_TOTAL_BYTES:
+            byte_budget_reached = True
             break
 
     return {
@@ -353,7 +357,8 @@ def scan_logs(runtime_dir: Path, since: dt.datetime, until: dt.datetime) -> dict
         "scanned_bytes": used_bytes, "skipped_files": skipped_files,
         "truncated_files": truncated_files[:20], "inaccessible_files": inaccessible_files[:20],
         "candidate_count": len(candidates), "file_limit_reached": file_limit_reached,
-        "truncated": file_limit_reached or bool(truncated_files) or skipped_files > 0,
+        "byte_budget_reached": byte_budget_reached,
+        "truncated": file_limit_reached or byte_budget_reached or bool(truncated_files) or skipped_files > 0,
     }
 
 def render_report(
@@ -488,6 +493,8 @@ def render_report(
             f"File-count limit reached: scanned the newest {MAX_LOG_FILES} of "
             f"{logs['candidate_count']} candidate log files."
         )
+    if logs["byte_budget_reached"]:
+        lines.append(f"Total log scan byte budget reached ({MAX_LOG_TOTAL_BYTES:,} bytes).")
     if logs["truncated_files"]:
         lines.append("Files partially scanned at the byte limit: " + ", ".join(logs["truncated_files"]))
     if logs["inaccessible_files"]:
