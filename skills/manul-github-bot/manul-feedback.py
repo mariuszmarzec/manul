@@ -58,6 +58,13 @@ CATEGORY_PATTERNS = [
         r"AGENT_(?:STARTED|EXITED)|COMPLETION_MARKER_MISSING|VERIFICATION_FAILED)\b",
         re.IGNORECASE,
     )),
+    ("runtime / execution failure codes", re.compile(
+        r"\b(?:RUNTIME_FAILURE|RUNTIME_TIMEOUT|RUNTIME_PERMISSION_BLOCKED|"
+        r"AGENT_(?:NO_PROGRESS|STEP_NO_PROGRESS|TOOL_NO_PROGRESS)_TIMEOUT|"
+        r"PROVIDER_(?:TRANSIENT_ERROR|CONFIGURATION_ERROR|ERROR)|"
+        r"DELIVERY_COMMENT_MISSING|PRE_EXECUTION_FAILURE)\b",
+        re.IGNORECASE,
+    )),
     ("errors / exceptions / timeouts", re.compile(
         r"\b(ERROR|FATAL|EXCEPTION|TIMEOUT|TIMED OUT)\b",
         re.IGNORECASE,
@@ -384,8 +391,7 @@ def render_report(
         f"- Deployed at: {fmt_time(update_time)}",
         f"- Branch: {redact(str(update.get('branch') or 'unknown'))}",
         f"- Deployment type: {redact(str(update.get('reason') or 'unknown'))}",
-        f"- Feedback window: {fmt_time(since)} – {fmt_time(until)}",
-        f"- Report generated: {fmt_time(now)}", "",
+        f"- Feedback window: {fmt_time(since)} – {fmt_time(until)}", "",
         "## Executive summary", "",
         f"- Tasks represented in the queue for this window: **{len(tasks['selected'])}** "
         f"(database total: {tasks['total_in_db']}).",
