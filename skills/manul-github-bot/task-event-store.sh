@@ -12,6 +12,21 @@ ensure_task_event_store() {
     return 2
   fi
 
+  # Poller and consumers can start together. Serialize the additive schema
+  # migration so two processes cannot race on the same ALTER TABLE operation.
+  (
+    umask 077
+    exec 9>"${db}.task-event-store.lock" || exit 1
+    if ! flock -w 15 9; then
+      echo "ERROR: timed out waiting for task event store migration lock" >&2
+      exit 1
+    fi
+    _ensure_task_event_store_locked "$db"
+  )
+}
+
+_ensure_task_event_store_locked() {
+  local db="$1"
   local has_tasks ready definition column
   has_tasks="$(sqlite3 "$db" "SELECT 1 FROM sqlite_master WHERE type='table' AND name='processed_comments' LIMIT 1;" 2>/dev/null || true)"
   if [ "$has_tasks" != "1" ]; then
