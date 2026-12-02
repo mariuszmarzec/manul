@@ -2,7 +2,7 @@
 # test_manul_status_events.sh — read-only lifecycle event CLI regressions.
 set -euo pipefail
 
-SCRIPT_DIR="$(cd "$(dirname "\${BASH_SOURCE[0]}")" && pwd)"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 TEST_DIR="$(mktemp -d)"
 MANUL_DIR="$TEST_DIR/manul"
 DB="$MANUL_DIR/state/manul.db"
