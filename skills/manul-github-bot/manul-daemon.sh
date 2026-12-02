@@ -74,6 +74,7 @@ source "$DAEMON_SCRIPT_DIR/agent-executor.sh"
 source "$DAEMON_SCRIPT_DIR/agent-execution-controller.sh"
 source "$DAEMON_SCRIPT_DIR/agent-session-state.sh"
 source "$DAEMON_SCRIPT_DIR/task-source.sh"
+source "$DAEMON_SCRIPT_DIR/task-event-store.sh"
 source "$DAEMON_SCRIPT_DIR/todo-result-outbox.sh"
 
 CONFIG="$MANUL_CONFIG"
@@ -6540,6 +6541,12 @@ loop() {
   fi
   if ! ensure_conversations_activeprurl_column; then
     log "FATAL: activePrUrl schema migration failed, cannot start consumer"
+    exit 1
+  fi
+  # The consumer may recover tasks before the first poller cycle. Install
+  # lifecycle triggers now so recovery transitions are not lost on startup.
+  if ! ensure_task_event_store "$DB"; then
+    log "FATAL: task lifecycle event store initialization failed"
     exit 1
   fi
 
