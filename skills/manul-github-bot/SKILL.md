@@ -1071,6 +1071,16 @@ manul-status --feedback
 manul-status --feedback --out=./report.md
 manul-status --feedback --no-llm
 manul-status --feedback --update-id=12
+manul-status --feedback --since=2026-11-30
+manul-status --feedback --since=2026-11-30T14:30:00+01:00
+
+By default, the feedback window starts at the latest deployment. Use
+--update-id to select a deployment record, or --since to override the window
+start independently when investigating an incident that happened later during
+the same deployment. A date-only --since value starts at 00:00 UTC; full
+ISO-8601 timestamps may include an explicit timezone offset. When both options
+are supplied, --since controls the analysis window and --update-id controls
+the deployment metadata shown in the report.
 
 Without --out, Manul saves a unique timestamped Markdown report in the
 current directory. LLM investigation is enabled by default through a dedicated
