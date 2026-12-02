@@ -6512,16 +6512,24 @@ loop() {
   if [ "$poller_mode" = "true" ]; then
     log "poller loop started (interval ${INTERVAL}s parent=${parent_pid:-legacy})"
     lc_log "POLLER_LOOP_START" "interval=${INTERVAL}s parent=${parent_pid:-legacy}"
+    local initial_poll=true
     while true; do
       if [ -n "$parent_pid" ] && ! kill -0 "$parent_pid" 2>/dev/null; then
         log "poller stopping because owning daemon $parent_pid exited"
         lc_log "POLLER_STOP" "reason=parent_exited parent=$parent_pid"
         break
       fi
-      configure_task_retention
-      cleanup_expired_tasks
-      cleanup_expired_logs
-      poll_once || log "WARN: poller cycle returned non-zero"
+      if [ "$initial_poll" = "true" ]; then
+        # The first poll applies DB migrations and installs task_events. Do not
+        # prune terminal task rows before their baseline snapshots exist.
+        poll_once || log "WARN: initial poller cycle returned non-zero"
+        initial_poll=false
+      else
+        configure_task_retention
+        cleanup_expired_tasks
+        cleanup_expired_logs
+        poll_once || log "WARN: poller cycle returned non-zero"
+      fi
       sleep "$INTERVAL"
     done
     return 0
