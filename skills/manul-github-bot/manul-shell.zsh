@@ -95,6 +95,19 @@ unalias manul manul-status manul-comments-remove manul-monitor 2>/dev/null || tr
 # manul is the intentional lifecycle entrypoint.
 # With no arguments it starts Manul; explicit subcommands are passed through.
 manul() {
+    # Doctor is deliberately dispatched without manul-ensure-runtime: it must
+    # remain read-only and report missing/broken runtime links instead of
+    # repairing them as a side effect.
+    if (( $# > 0 )) && [[ "$1" == "doctor" ]]; then
+        shift
+        if ! command -v python3 >/dev/null 2>&1; then
+            echo "ERROR: python3 is required for manul doctor" >&2
+            return 1
+        fi
+        command python3 "$MANUL_CANONICAL_DIR/manul-doctor.py" "$@"
+        return $?
+    fi
+
     # Informational operator queries are one-shot agent turns, not daemon actions.
     if (( $# > 0 )) && [[ "$1" == "--prompt" || "$1" == "--agent" || "$1" == "--timeout" || "$1" == "--json" || "$1" == "--help" || "$1" == "-h" ]]; then
         manul-ensure-runtime || return $?
