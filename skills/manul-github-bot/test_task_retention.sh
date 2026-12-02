@@ -57,7 +57,6 @@ CREATE TABLE processed_comments (
   nextAttemptAt TEXT,
   baseId TEXT,
   action TEXT,
-  agent TEXT,
   taskSourceType TEXT,
   taskSourceId TEXT
 );
@@ -164,21 +163,23 @@ assert_eq "custom task archives outside the log tree are not pruned" "1" "$(if [
 # ---------------------------------------------------------------------------
 write_config 10 19 7
 RETENTION_OUT="$(
-  MANUL_TESTING=true MANUL_DIR="$MANUL_DIR" bash -c     'source "$1"; configure_task_retention; printf "%s|%s|%s" "$TASK_LIST_RETENTION_DAYS" "$TASK_HISTORY_RETENTION_DAYS" "$TASK_RETENTION_CONFIG_MESSAGE"'     _ "$SCRIPT_DIR/manul-daemon.sh"
+  MANUL_TESTING=true MANUL_DIR="$MANUL_DIR" bash -c     'source "$1"; configure_task_retention; printf "%s|%s|%s|%s" "$TASK_LIST_RETENTION_DAYS" "$TASK_HISTORY_RETENTION_DAYS" "$TASK_EVENT_RETENTION_DAYS" "$TASK_RETENTION_CONFIG_MESSAGE"'     _ "$SCRIPT_DIR/manul-daemon.sh"
 )"
 
 assert_eq "invalid config falls back to listDays=7" "7" "$(printf '%s' "$RETENTION_OUT" | cut -d'|' -f1)"
 assert_eq "invalid config falls back to historyDays=14" "14" "$(printf '%s' "$RETENTION_OUT" | cut -d'|' -f2)"
-assert_contains "invalid config produces WARN message" "$(printf '%s' "$RETENTION_OUT" | cut -d'|' -f3-)" "WARN: invalid retention config"
+assert_eq "invalid eventDays falls back to 90" "90" "$(printf '%s' "$RETENTION_OUT" | cut -d'|' -f3)"
+assert_contains "invalid config produces WARN message" "$(printf '%s' "$RETENTION_OUT" | cut -d'|' -f4-)" "WARN: invalid retention config"
 
 # Also verify missing config values are non-fatal.
 cat >"$MANUL_DIR/config.json" <<'EOF'
 {}
 EOF
 RETENTION_OUT="$(
-  MANUL_TESTING=true MANUL_DIR="$MANUL_DIR" bash -c     'source "$1"; configure_task_retention; printf "%s|%s|%s" "$TASK_LIST_RETENTION_DAYS" "$TASK_HISTORY_RETENTION_DAYS" "$TASK_RETENTION_CONFIG_MESSAGE"'     _ "$SCRIPT_DIR/manul-daemon.sh"
+  MANUL_TESTING=true MANUL_DIR="$MANUL_DIR" bash -c     'source "$1"; configure_task_retention; printf "%s|%s|%s|%s" "$TASK_LIST_RETENTION_DAYS" "$TASK_HISTORY_RETENTION_DAYS" "$TASK_EVENT_RETENTION_DAYS" "$TASK_RETENTION_CONFIG_MESSAGE"'     _ "$SCRIPT_DIR/manul-daemon.sh"
 )"
 assert_eq "missing config falls back to listDays=7" "7" "$(printf '%s' "$RETENTION_OUT" | cut -d'|' -f1)"
 assert_eq "missing config falls back to historyDays=14" "14" "$(printf '%s' "$RETENTION_OUT" | cut -d'|' -f2)"
+assert_eq "missing eventDays falls back to 90" "90" "$(printf '%s' "$RETENTION_OUT" | cut -d'|' -f3)"
 
 echo "All task retention tests passed."
