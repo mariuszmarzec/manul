@@ -182,6 +182,45 @@ def choose_update(updates: list[dict[str, Any]], update_id: str | None) -> dict[
     raise RuntimeError(f"Update id {update_id} was not found in system_updates.")
 
 
+def task_event_snapshot(
+    connection: sqlite3.Connection,
+    since: dt.datetime,
+    until: dt.datetime,
+) -> dict[str, Any]:
+    """Read the task lifecycle ledger without requiring live task rows."""
+    if not table_exists(connection, "task_events"):
+        return {
+            "available": False, "events": [], "event_counts": Counter(),
+            "total": 0, "omitted": 0,
+        }
+
+    window = "julianday(occurredAt) >= julianday(?) AND julianday(occurredAt) <= julianday(?)"
+    parameters = (since.isoformat(), until.isoformat())
+    total_row = connection.execute(
+        f"SELECT COUNT(*) FROM task_events WHERE {window}", parameters
+    ).fetchone()
+    count_rows = connection.execute(
+        f"SELECT eventType, COUNT(*) AS count FROM task_events "
+        f"WHERE {window} GROUP BY eventType",
+        parameters,
+    ).fetchall()
+    rows = connection.execute(
+        "SELECT eventId, taskId, repository, issueNumber, eventType, fromStatus, "
+        "toStatus, occurredAt, attempts, action, agent, taskSourceType, taskSourceId "
+        f"FROM task_events WHERE {window} ORDER BY occurredAt ASC, eventId ASC LIMIT 200",
+        parameters,
+    ).fetchall()
+    total = int(total_row[0] or 0) if total_row else 0
+    events = [dict(row) for row in rows]
+    return {
+        "available": True,
+        "events": events,
+        "event_counts": Counter({str(row["eventType"]): int(row["count"]) for row in count_rows}),
+        "total": total,
+        "omitted": max(0, total - len(events)),
+    }
+
+
 def task_snapshot(
     connection: sqlite3.Connection,
     since: dt.datetime,
@@ -273,6 +312,7 @@ def task_snapshot(
         "unhealthy_running": unhealthy_running, "heartbeat_timeout": heartbeat_timeout,
         "details": details[:100], "active_details": active_details,
         "total_in_db": len(rows),
+        "lifecycle": task_event_snapshot(connection, since, until),
     }
 
 
