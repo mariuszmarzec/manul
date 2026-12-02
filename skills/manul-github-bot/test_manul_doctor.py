@@ -270,6 +270,26 @@ class ManulDoctorTests(unittest.TestCase):
         daemon_check = next(item for item in payload["checks"] if item["name"] == "daemon supervision")
         self.assertEqual(daemon_check["status"], "warn")
 
+    def test_malformed_automation_object_is_reported_without_crashing(self) -> None:
+        self.config["automation"] = []
+        self.write_config()
+        result = self.run_doctor("--json")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        payload = json.loads(result.stdout)
+        automation_check = next(item for item in payload["checks"] if item["name"] == "automation configuration")
+        self.assertEqual(automation_check["status"], "warn")
+
+    def test_directory_cannot_masquerade_as_runtime_symlink(self) -> None:
+        poll_link = self.runtime / "poll.sh"
+        poll_link.unlink()
+        poll_link.mkdir()
+        result = self.run_doctor("--json")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        payload = json.loads(result.stdout)
+        entry_check = next(item for item in payload["checks"] if item["name"] == "runtime entrypoints")
+        self.assertEqual(entry_check["status"], "warn")
+        self.assertIn("poll.sh", entry_check["details"]["invalid"])
+
     def test_text_output_states_read_only_contract(self) -> None:
         result = self.run_doctor()
         self.assertIn("Manul Doctor — read-only diagnostics", result.stdout)
