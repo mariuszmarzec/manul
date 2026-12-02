@@ -59,9 +59,15 @@ _ensure_task_event_store_locked() {
         'task_events_after_attempt_change',
         'task_events_before_task_delete',
         'task_events_prevent_update'
+      )) || '|' ||
+      (SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name IN (
+        'idx_task_events_task_time',
+        'idx_task_events_repository_time',
+        'idx_task_events_type_time',
+        'idx_task_events_time'
       ));
   " 2>/dev/null || true)"
-  if [ "$ready" = "1|5" ]; then
+  if [ "$ready" = "1|5|4" ]; then
     return 0
   fi
 
@@ -97,6 +103,8 @@ CREATE INDEX IF NOT EXISTS idx_task_events_repository_time
   ON task_events(repository, occurredAt);
 CREATE INDEX IF NOT EXISTS idx_task_events_type_time
   ON task_events(eventType, occurredAt);
+CREATE INDEX IF NOT EXISTS idx_task_events_time
+  ON task_events(occurredAt, eventId);
 
 CREATE TRIGGER IF NOT EXISTS task_events_after_task_insert
 AFTER INSERT ON processed_comments
