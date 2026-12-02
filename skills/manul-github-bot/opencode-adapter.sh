@@ -917,9 +917,10 @@ if execution_kind in ("operator_query", "repository_resolver") and not feedback_
         {"action": "skill", "resource": "*", "effect": "allow"},
     ])
 # The configured OpenCode toolset, agents, MCP servers and operator policy are
-# inherited unchanged for normal operator queries, repository resolution, and
-# Slack intake. Feedback analysis is the explicit exception: its task-local
-# overlay disables every tool and MCP server so the model can only classify supplied evidence.
+# inherited for normal operator queries, repository resolution, and Slack
+# intake, except for the explicit Manul Fiteo identity boundary below.
+# Feedback analysis is the other explicit exception: its task-local overlay
+# disables every tool and MCP server so the model can only classify supplied evidence.
 # Never permit the raw operator Fiteo create tool. Manul task creation must use
 # its dedicated identity on the Manul-owned MCP; when that integration is absent,
 # task creation is unavailable rather than falling back to the operator's PAT.
