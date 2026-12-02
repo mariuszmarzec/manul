@@ -449,7 +449,7 @@ echo "  Watchdog cron: installed but dormant until an intentional start"
 echo
 echo "=== Verification ==="
 VERIFY_OK=true
-for entry in manul-daemon.sh manul-status.sh manul-comments-remove.sh \
+for entry in manul-daemon.sh manul-status.sh manul-doctor.py manul-comments-remove.sh \
              start-manul-automation.sh watchdog.sh; do
     if [ -L "$RUNTIME_DIR/$entry" ] && [ -f "$(readlink -f "$RUNTIME_DIR/$entry")" ]; then
         echo "OK $entry -> $(readlink "$RUNTIME_DIR/$entry")"
