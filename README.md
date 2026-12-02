@@ -93,6 +93,26 @@ credentials from `~/.zshrc`; `~/.manul/.env` is reserved for Manul-specific
 integration fallbacks. Never commit credentials or a real operator-specific
 `config.json`.
 
+## Diagnostics
+
+Use the read-only health check when investigating Manul startup, polling or
+task execution:
+
+```bash
+manul doctor
+manul doctor --json
+```
+
+It inspects host dependencies, runtime entrypoints, process/PID ownership,
+configuration, SQLite integrity and schema, lifecycle event history,
+workspace-pool state, and running-task heartbeat/lease health. JSON output is
+suitable for automation and incident reports.
+
+`manul doctor` does not run runtime self-repair, normalize files, create
+directories, restart or signal processes, or mutate tasks, leases or SQLite.
+It returns exit code 0 for a clean report, 1 when warnings are present, and 2
+when a failure is detected.
+
 ## Generic monitors
 
 Manul supports independent, scheduled monitors. They are separate from the
