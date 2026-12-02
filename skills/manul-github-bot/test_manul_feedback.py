@@ -264,7 +264,7 @@ class ManulFeedbackTests(unittest.TestCase):
         self.assertIn("recovery / retry", report)
         self.assertIn("task lifecycle / completion protocol", report)
         self.assertIn("runtime / execution failure codes", report)
-        self.assertIn("### Lifecycle event counts", report)
+        self.assertIn("### Lifecycle log event counts", report)
         self.assertIn("| TASK_REQUEUED | 1 |", report)
         self.assertIn("| RECOVERY_START | 1 |", report)
         self.assertIn("| RECOVERY_SKIPPED | 1 |", report)
