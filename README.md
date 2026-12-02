@@ -245,6 +245,25 @@ LLM runtime session.
 See the [Globalskills SDD workflow and architecture](https://github.com/mariuszmarzec/globalskills#specification-driven-development-sdd).
 
 
+## Task lifecycle history
+
+The SQLite `task_events` ledger keeps task creation, status transitions,
+attempt-counter changes and task purges independently of the current
+`processed_comments` row. Inspect the event timeline directly:
+
+```bash
+manul-status --events --task issue:12345
+manul-status --events --repo owner/repo --event-type TASK_FAILED --json
+manul-status --events --task issue:12345 --event-since 2026-12-01 --event-until 2026-12-02
+manul-status --events --limit 250
+```
+
+The default query returns the latest 100 matching events in chronological
+order. Use `--repo`, `--event-type`, `--event-since`, `--event-until` and
+`--limit` to narrow the timeline. Date-only values mean 00:00 UTC; timestamps
+may include an explicit timezone offset. The query is read-only and continues
+to work after a terminal task row is removed by retention cleanup.
+
 ## Post-update feedback
 
 Every successful installer deployment records its version, Git commit, previous
