@@ -258,6 +258,16 @@ manul-status --feedback
 manul-status --feedback --out=./report.md
 manul-status --feedback --no-llm
 manul-status --feedback --update-id=12 --out=./report.md
+
+The feedback report includes the current task snapshot, retained runtime-log
+evidence and (after the event-store migration) the SQLite task lifecycle
+timeline. Lifecycle events are captured by database triggers so retry,
+recovery and administrative status changes use the same history path. Existing
+tasks receive a baseline snapshot when the event store is installed; earlier
+transitions cannot be reconstructed. Terminal task rows keep the configured
+`retention.historyDays` window (14 days by default), while lifecycle events
+are retained independently for `retention.eventDays` (90 days by default).
+Events belonging to active tasks are preserved while those tasks remain active.
 manul-status --feedback --since=2026-12-01T09:00:00Z --until=2026-12-02T18:00:00Z
 
 When --out is omitted, the report is created in the current directory as a
