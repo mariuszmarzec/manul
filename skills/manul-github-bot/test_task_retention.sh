@@ -182,4 +182,14 @@ assert_eq "missing config falls back to listDays=7" "7" "$(printf '%s' "$RETENTI
 assert_eq "missing config falls back to historyDays=14" "14" "$(printf '%s' "$RETENTION_OUT" | cut -d'|' -f2)"
 assert_eq "missing eventDays falls back to 90" "90" "$(printf '%s' "$RETENTION_OUT" | cut -d'|' -f3)"
 
+# When operators retain task rows longer than the default event window, the
+# implicit event window grows with it so event evidence never expires first.
+cat >"$MANUL_DIR/config.json" <<'EOF'
+{"retention":{"listDays":60,"historyDays":180}}
+EOF
+RETENTION_OUT="$(
+  MANUL_TESTING=true MANUL_DIR="$MANUL_DIR" bash -c 'source "$1"; configure_task_retention; printf "%s" "$TASK_EVENT_RETENTION_DAYS"' _ "$SCRIPT_DIR/manul-daemon.sh"
+)"
+assert_eq "default eventDays is raised to cover longer task history" "180" "$RETENTION_OUT"
+
 echo "All task retention tests passed."
