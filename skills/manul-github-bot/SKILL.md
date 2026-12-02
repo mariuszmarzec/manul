@@ -754,6 +754,7 @@ See `MONITORS.md` for the complete operator contract and examples.
 | `manul-result-feedback.sh` | Publish structured task lifecycle/result events |
 | `manul-result.sh` | Read completed/failed task results |
 | `manul-status.sh` | Inspect task state, logs and durable lifecycle event history |
+| `manul-doctor.py` | Run read-only health checks for runtime, processes, SQLite, event store, workspaces and task leases |
 | `manul-submit.sh` | Submit local tasks |
 | `manul-wait.sh` | Wait for task completion/blocking |
 | `manul-orchestrator.sh` | External conversation/review orchestration |
@@ -1078,6 +1079,29 @@ quality may proceed under that approval. If the feedback exposes a missing,
 ambiguous, or changed product behavior requirement, return to the Specification
 PR gate before changing behavior. Review-fix is not a bypass around SDD.
 
+
+
+## Read-only runtime diagnostics
+
+Run the operator health check before investigating a daemon or task issue:
+
+```bash
+manul doctor
+manul doctor --json
+```
+
+The doctor checks required host commands, runtime symlinks, configuration,
+supervisor/poller/worker PID ownership, SQLite integrity and schema, lifecycle
+event-store triggers/indexes, workspace-pool visibility, and heartbeat/lease
+health for running tasks. JSON output is intended for scripts and incident
+reports.
+
+The command is strictly read-only. It does not invoke runtime self-repair,
+normalize source files, create directories, restart or signal processes,
+change tasks or leases, or write to the database. It deliberately dispatches
+from the canonical checkout rather than calling `manul-ensure-runtime`.
+Exit status is 0 for a clean report, 1 when warnings are present, and 2 when
+a failure is detected.
 
 ## Post-update feedback reports
 
