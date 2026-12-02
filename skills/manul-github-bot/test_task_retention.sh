@@ -18,12 +18,13 @@ pass() { echo "PASS: $1"; }
 fail() { echo "FAIL: $1"; exit 1; }
 
 write_config() {
-  local list_days="$1" history_days="$2"
+  local list_days="$1" history_days="$2" event_days="${3:-90}"
   cat >"$MANUL_DIR/config.json" <<EOF
 {
   "retention": {
     "listDays": $list_days,
-    "historyDays": $history_days
+    "historyDays": $history_days,
+    "eventDays": $event_days
   }
 }
 EOF
@@ -54,7 +55,11 @@ CREATE TABLE processed_comments (
   resultJson TEXT,
   workerPid INTEGER,
   nextAttemptAt TEXT,
-  baseId TEXT
+  baseId TEXT,
+  action TEXT,
+  agent TEXT,
+  taskSourceType TEXT,
+  taskSourceId TEXT
 );
 SQL
 }
@@ -88,6 +93,18 @@ VALUES
 ('stale-recent','repo/a',6,'stale',1,datetime('now','-9 days'),datetime('now','-5 days'));
 SQL
 
+# Install lifecycle triggers after the task rows exist. Their state at this
+# point is captured as a migration baseline, not fabricated historical data.
+# shellcheck source=task-event-store.sh
+source "$SCRIPT_DIR/task-event-store.sh"
+ensure_task_event_store "$DB"
+sqlite3 "$DB" <<'SQL'
+INSERT INTO task_events(taskId, eventType, occurredAt, eventSource)
+VALUES
+  ('running-old', 'TEST_OLD_ACTIVE_EVENT', datetime('now','-120 days'), 'retention_fixture'),
+  ('failed-expired', 'TEST_OLD_TERMINAL_EVENT', datetime('now','-120 days'), 'retention_fixture');
+SQL
+
 LIST_JSON="$(MANUL_DIR="$MANUL_DIR" bash "$SCRIPT_DIR/manul-status.sh" --list --json)"
 printf '%s' "$LIST_JSON" | jq -e 'map(.taskId) | sort == ["completed-recent","queued-old","running-old","stale-recent"]' >/dev/null || fail "--list keeps active + terminal tasks within listDays"
 pass "--list keeps active + terminal tasks within listDays"
@@ -105,6 +122,10 @@ assert_eq "cleanup keeps active tasks" "2"   "$(sqlite3 "$DB" "SELECT COUNT(*) F
 assert_eq "cleanup keeps recent terminal tasks" "2"   "$(sqlite3 "$DB" "SELECT COUNT(*) FROM processed_comments WHERE commentId IN ('completed-recent','stale-recent');")"
 assert_eq "expired terminal rows deleted" "0"   "$(sqlite3 "$DB" "SELECT COUNT(*) FROM processed_comments WHERE commentId='failed-expired';")"
 assert_eq "history-window terminal row is retained" "1"   "$(sqlite3 "$DB" "SELECT COUNT(*) FROM processed_comments WHERE commentId='completed-history';")"
+assert_eq "old active task lifecycle is retained" "1"   "$(sqlite3 "$DB" "SELECT COUNT(*) FROM task_events WHERE taskId='running-old' AND eventType='TEST_OLD_ACTIVE_EVENT';")"
+assert_eq "expired terminal event is pruned" "0"   "$(sqlite3 "$DB" "SELECT COUNT(*) FROM task_events WHERE taskId='failed-expired' AND eventType='TEST_OLD_TERMINAL_EVENT';")"
+assert_eq "purge event survives after terminal task deletion" "1"   "$(sqlite3 "$DB" "SELECT COUNT(*) FROM task_events WHERE taskId='failed-expired' AND eventType='TASK_PURGED';")"
+assert_eq "recent lifecycle history survives after task row retention" "1"   "$(sqlite3 "$DB" "SELECT COUNT(*) FROM task_events WHERE taskId='completed-history' AND eventType='TASK_HISTORY_BASELINE';")"
 
 # ---------------------------------------------------------------------------
 # 3. Log cleanup removes every stale log file after seven days only
@@ -141,7 +162,7 @@ assert_eq "custom task archives outside the log tree are not pruned" "1" "$(if [
 # ---------------------------------------------------------------------------
 # 4. Invalid retention config falls back to 7/14 without failing
 # ---------------------------------------------------------------------------
-write_config 10 19
+write_config 10 19 7
 RETENTION_OUT="$(
   MANUL_TESTING=true MANUL_DIR="$MANUL_DIR" bash -c     'source "$1"; configure_task_retention; printf "%s|%s|%s" "$TASK_LIST_RETENTION_DAYS" "$TASK_HISTORY_RETENTION_DAYS" "$TASK_RETENTION_CONFIG_MESSAGE"'     _ "$SCRIPT_DIR/manul-daemon.sh"
 )"
