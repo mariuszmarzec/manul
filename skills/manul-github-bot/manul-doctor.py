@@ -12,6 +12,7 @@ import argparse
 import datetime as dt
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -153,18 +154,23 @@ class Doctor:
         missing: list[str] = []
         broken: list[str] = []
         regular: list[str] = []
+        invalid: list[str] = []
         for name in REQUIRED_RUNTIME_LINKS:
             entry = self.manul_dir / name
             if not entry.exists() and not entry.is_symlink():
                 missing.append(name)
             elif entry.is_symlink():
                 try:
-                    entry.resolve(strict=True)
+                    resolved = entry.resolve(strict=True)
+                    if not resolved.is_file():
+                        invalid.append(name)
                 except (OSError, RuntimeError):
                     broken.append(name)
             elif entry.is_file():
                 regular.append(name)
-        if missing or broken or regular:
+            else:
+                invalid.append(name)
+        if missing or broken or regular or invalid:
             self.add(
                 "runtime entrypoints",
                 "warn",
@@ -172,6 +178,7 @@ class Doctor:
                 missing=missing,
                 broken=broken,
                 regular_files=regular,
+                invalid=invalid,
             )
         else:
             self.add("runtime entrypoints", "ok", "Core runtime entrypoints are deployed as valid symlinks")
@@ -244,20 +251,20 @@ class Doctor:
 
         worker_files = sorted(self.manul_dir.glob("worker-*.pid"), key=lambda item: item.name)
         worker_states: list[str] = []
-        worker_ids: list[int] = []
         for worker_file in worker_files:
             match = __import__("re").fullmatch(r"worker-(\d+)\.pid", worker_file.name)
             worker_name = f"worker {match.group(1)}" if match else worker_file.name
             state, pid, _ = self.inspect_pid_marker(worker_name, worker_file, ("manul-daemon.sh", "--worker"))
             worker_states.append(state)
-            if pid is not None:
-                worker_ids.append(pid)
 
         if daemon_state == "running":
             if poller_state != "running":
                 self.add("poller supervision", "warn", "Daemon is running but its poller process is not confirmed")
+            automation = self.config.get("automation")
+            if not isinstance(automation, dict):
+                automation = {}
             try:
-                expected = int((self.config.get("automation") or {}).get("maxConcurrentTasks", 1))
+                expected = int(automation.get("maxConcurrentTasks", 1))
             except (TypeError, ValueError):
                 expected = 1
             running_workers = sum(state == "running" for state in worker_states)
