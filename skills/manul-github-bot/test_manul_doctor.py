@@ -279,6 +279,35 @@ class ManulDoctorTests(unittest.TestCase):
         automation_check = next(item for item in payload["checks"] if item["name"] == "automation configuration")
         self.assertEqual(automation_check["status"], "warn")
 
+    def test_config_disabled_while_marker_enabled_is_reported(self) -> None:
+        self.config["automation"]["enabled"] = False
+        self.write_config()
+        (self.runtime / ".enabled").touch()
+        result = self.run_doctor("--json")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        payload = json.loads(result.stdout)
+        marker_check = next(item for item in payload["checks"] if item["name"] == "automation marker consistency")
+        self.assertEqual(marker_check["status"], "warn")
+
+    def test_live_daemon_without_enabled_marker_is_reported_and_not_stopped(self) -> None:
+        fake_daemon = self.root / "manul-daemon.sh"
+        fake_daemon.write_text("#!/usr/bin/env bash\nsleep 30\n", encoding="utf-8")
+        fake_daemon.chmod(0o755)
+        process = subprocess.Popen(
+            ["bash", str(fake_daemon)],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        self.addCleanup(lambda: process.poll() is None and process.terminate())
+        (self.locks / "daemon.pid").write_text(str(process.pid), encoding="utf-8")
+
+        result = self.run_doctor("--json")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        payload = json.loads(result.stdout)
+        disabled_check = next(item for item in payload["checks"] if item["name"] == "disabled process state")
+        self.assertEqual(disabled_check["status"], "warn")
+        self.assertIsNone(process.poll(), "doctor must not stop or signal live processes")
+
     def test_directory_cannot_masquerade_as_runtime_symlink(self) -> None:
         poll_link = self.runtime / "poll.sh"
         poll_link.unlink()
