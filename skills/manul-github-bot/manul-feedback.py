@@ -207,11 +207,15 @@ def task_event_snapshot(
     rows = connection.execute(
         "SELECT eventId, taskId, repository, issueNumber, eventType, fromStatus, "
         "toStatus, occurredAt, attempts, action, agent, taskSourceType, taskSourceId "
-        f"FROM task_events WHERE {window} ORDER BY occurredAt ASC, eventId ASC LIMIT 200",
+        f"FROM task_events WHERE {window} ORDER BY occurredAt DESC, eventId DESC LIMIT 200",
         parameters,
     ).fetchall()
     total = int(total_row[0] or 0) if total_row else 0
     events = [dict(row) for row in rows]
+    events.sort(key=lambda event: (
+        parse_timestamp(event.get("occurredAt")) or since,
+        int(event.get("eventId") or 0),
+    ))
     return {
         "available": True,
         "events": events,
