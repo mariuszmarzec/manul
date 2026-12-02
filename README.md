@@ -258,6 +258,7 @@ manul-status --feedback
 manul-status --feedback --out=./report.md
 manul-status --feedback --no-llm
 manul-status --feedback --update-id=12 --out=./report.md
+manul-status --feedback --since=2026-12-01T09:00:00Z --until=2026-12-02T18:00:00Z
 
 When --out is omitted, the report is created in the current directory as a
 unique timestamped manul-feedback-YYYYMMDD-HHMMSS.md file. By default Manul
@@ -266,5 +267,15 @@ through a dedicated analysis-only invocation. Its task-scoped overlay disables
 all tools and MCP servers; normal operator queries retain their full configured
 toolset. If analysis is unavailable, the deterministic report is still saved. Use --no-llm to skip model analysis.
 
+The report scans structured lifecycle markers as well as classified log lines,
+uses bounded streaming reads (including logs larger than 4 MiB), and reports
+when byte/file limits or read errors make evidence incomplete. --since and
+--until define an inclusive UTC report window; a date-only value starts at
+00:00:00 UTC. When --update-id selects an older deployment and --since is not
+overridden, the report ends at the next recorded deployment by default.
+An explicit --until overrides that boundary.
+
 Feedback collection opens the task database read-only and does not restart
-workers, alter task status, clear leases, or modify configuration.
+workers, alter task status, clear leases, or modify configuration. Active task
+rows represent their current state; historical state transitions require
+immutable event history and are not inferred from a bounded report window.

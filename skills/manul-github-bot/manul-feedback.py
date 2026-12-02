@@ -19,10 +19,10 @@ from typing import Any
 UTC = dt.timezone.utc
 ACTIVE_STATUSES = {"queued", "running", "waiting_children", "blocked_user", "delivery_pending"}
 LOG_EXTENSIONS = {".log", ".stderr", ".jsonl"}
-MAX_LOG_FILES = 80
-MAX_LOG_FILE_BYTES = 4 * 1024 * 1024
-MAX_LOG_TOTAL_BYTES = 16 * 1024 * 1024
-MAX_LOG_SAMPLES_PER_CATEGORY = 8
+MAX_LOG_FILES = 200
+MAX_LOG_FILE_BYTES = 64 * 1024 * 1024
+MAX_LOG_TOTAL_BYTES = 256 * 1024 * 1024
+MAX_LOG_SAMPLES_PER_CATEGORY = 12
 
 TIMESTAMP_RE = re.compile(
     r"^\s*\[?(?P<timestamp>\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}"
@@ -43,21 +43,47 @@ CATEGORY_PATTERNS = [
         re.IGNORECASE,
     )),
     ("heartbeat / lease", re.compile(
-        r"HEARTBEAT_UNHEALTHY|heartbeat.{0,100}(?:error|failed|stale|missing)|"
+        r"HEARTBEAT_(?:UNHEALTHY|REAPED|START|STOP)|heartbeat.{0,100}(?:error|failed|stale|missing)|"
         r"lease expired|expired lease",
         re.IGNORECASE,
     )),
     ("recovery / retry", re.compile(
-        r"\bRECOVERY(?:_SKIPPED)?\b|\bre-?queued?\b|\bretry\b|\bretries\b|"
-        r"attempt\s+\d+\s*/\s*\d+",
+        r"\bRECOVERY(?:_(?:START|STARTED|COMPLETE|COMPLETED|SKIPPED))?\b|"
+        r"\bTASK_REQUEUED\b|\bRETRY_REJECTED\b|\bre-?queued?\b|"
+        r"\bretry\b|\bretries\b|attempt\s+\d+\s*/\s*\d+",
+        re.IGNORECASE,
+    )),
+    ("task lifecycle / completion protocol", re.compile(
+        r"\b(?:TASK_(?:ENQUEUED|CLAIMED|STARTED|DONE|COMPLETED|FAILED|STALE|SUPERSEDED)|"
+        r"AGENT_(?:STARTED|EXITED)|COMPLETION_MARKER_MISSING|VERIFICATION_FAILED)\b",
+        re.IGNORECASE,
+    )),
+    ("runtime / execution failure codes", re.compile(
+        r"\b(?:RUNTIME_FAILURE|RUNTIME_TIMEOUT|RUNTIME_PERMISSION_BLOCKED|"
+        r"AGENT_(?:NO_PROGRESS|STEP_NO_PROGRESS|TOOL_NO_PROGRESS)_TIMEOUT|"
+        r"PROVIDER_(?:TRANSIENT_ERROR|CONFIGURATION_ERROR|ERROR)|"
+        r"DELIVERY_COMMENT_MISSING|PRE_EXECUTION_FAILURE)\b",
         re.IGNORECASE,
     )),
     ("errors / exceptions / timeouts", re.compile(
-        r"\b(ERROR|FATAL|EXCEPTION|TIMEOUT|TIMED OUT|TASK_FAILED)\b",
+        r"\b(ERROR|FATAL|EXCEPTION|TIMEOUT|TIMED OUT)\b",
         re.IGNORECASE,
     )),
     ("warnings", re.compile(r"\bWARN(?:ING)?\b", re.IGNORECASE)),
 ]
+
+LIFECYCLE_EVENT_NAMES = (
+    "TASK_ENQUEUED", "TASK_CLAIMED", "TASK_STARTED", "AGENT_STARTED", "AGENT_EXITED",
+    "TASK_REQUEUED", "TASK_DONE", "TASK_COMPLETED", "TASK_FAILED", "TASK_STALE",
+    "TASK_SUPERSEDED", "COMPLETION_MARKER_MISSING", "VERIFICATION_FAILED",
+    "RECOVERY_START", "RECOVERY_STARTED", "RECOVERY_COMPLETE", "RECOVERY_COMPLETED",
+    "RECOVERY_SKIPPED", "HEARTBEAT_START", "HEARTBEAT_STOP", "HEARTBEAT_REAPED",
+    "RETRY_REJECTED", "PRE_EXECUTION_FAILURE",
+)
+LIFECYCLE_EVENT_PATTERNS = {
+    name: re.compile(rf"(?<![A-Z0-9_]){re.escape(name)}(?![A-Z0-9_])", re.IGNORECASE)
+    for name in LIFECYCLE_EVENT_NAMES
+}
 
 SECRET_ASSIGNMENT_RE = re.compile(
     r"(?i)\b(api[_-]?key|access[_-]?token|refresh[_-]?token|token|password|passwd|secret|"
@@ -159,6 +185,7 @@ def choose_update(updates: list[dict[str, Any]], update_id: str | None) -> dict[
 def task_snapshot(
     connection: sqlite3.Connection,
     since: dt.datetime,
+    until: dt.datetime,
     now: dt.datetime,
     runtime_dir: Path,
 ) -> dict[str, Any]:
@@ -190,9 +217,12 @@ def task_snapshot(
         heartbeat = parse_timestamp(row.get("heartbeatAt"))
         relevant_times = [value for value in (created, processed, agent_started, heartbeat) if value]
         is_active = status in ACTIVE_STATUSES
-        if not is_active and not any(value >= since for value in relevant_times):
+        intersects_window = any(since <= value <= until for value in relevant_times)
+        if is_active and created is not None and created > until:
             continue
-        row["_carryover"] = bool(is_active and created and created < since)
+        if not is_active and not intersects_window:
+            continue
+        row["_carryover"] = bool(is_active and (created is None or created < since))
         if row["_carryover"]:
             active_before_window += 1
         selected.append(row)
@@ -220,90 +250,129 @@ def task_snapshot(
                 "reasons": reasons,
             })
 
-    details = sorted(
-        selected,
-        key=lambda row: (
-            0 if row.get("status") in {"failed", "stale", "running"} else 1,
-            str(row.get("processedAt") or row.get("createdAt") or ""),
-        ),
-        reverse=True,
-    )
+    status_priority = {
+        "failed": 0, "stale": 0, "running": 1, "queued": 2,
+        "delivery_pending": 3, "blocked_user": 4, "waiting_children": 5,
+    }
+
+    def task_sort_key(row: dict[str, Any]) -> tuple[int, float]:
+        timestamps = [
+            parse_timestamp(row.get(field))
+            for field in ("processedAt", "agentStartedAt", "heartbeatAt", "createdAt")
+        ]
+        latest = max((value for value in timestamps if value is not None), default=since)
+        return status_priority.get(str(row.get("status") or ""), 6), -latest.timestamp()
+
+    details = sorted(selected, key=task_sort_key)
+    active_details = [row for row in details if row.get("status") in ACTIVE_STATUSES]
     return {
         "selected": selected, "columns": columns, "status_counts": status_counts,
         "failed": failed, "retries": retries,
         "pre_execution_failures": pre_execution_failures,
         "active_before_window": active_before_window,
         "unhealthy_running": unhealthy_running, "heartbeat_timeout": heartbeat_timeout,
-        "details": details[:40], "total_in_db": len(rows),
+        "details": details[:100], "active_details": active_details,
+        "total_in_db": len(rows),
     }
 
 
-def scan_logs(runtime_dir: Path, since: dt.datetime) -> dict[str, Any]:
+def scan_logs(runtime_dir: Path, since: dt.datetime, until: dt.datetime) -> dict[str, Any]:
     logs_root = runtime_dir / "logs"
     counts: Counter[str] = Counter()
+    event_counts: Counter[str] = Counter()
     samples: dict[str, list[str]] = defaultdict(list)
     scanned_files = scanned_lines = skipped_files = used_bytes = 0
-    candidates: list[Path] = []
+    truncated_files: list[str] = []
+    inaccessible_files: list[str] = []
+    candidates: list[tuple[float, Path]] = []
+
     if logs_root.exists() and logs_root.is_dir() and not logs_root.is_symlink():
         for path in logs_root.rglob("*"):
             try:
                 if path.is_symlink() or not path.is_file() or path.suffix.lower() not in LOG_EXTENSIONS:
                     continue
                 stat = path.stat()
-                if stat.st_size > MAX_LOG_FILE_BYTES:
-                    skipped_files += 1
-                    continue
-                candidates.append(path)
+                candidates.append((stat.st_mtime, path))
             except OSError:
                 continue
-    candidates.sort(key=lambda path: path.stat().st_mtime, reverse=True)
+    candidates.sort(key=lambda item: item[0], reverse=True)
+    file_limit_reached = len(candidates) > MAX_LOG_FILES
+    byte_budget_reached = False
 
-    for path in candidates[:MAX_LOG_FILES]:
+    for _, path in candidates[:MAX_LOG_FILES]:
         try:
             stat = path.stat()
-            if used_bytes + stat.st_size > MAX_LOG_TOTAL_BYTES:
+            relative = str(path.relative_to(runtime_dir))
+            file_mtime = dt.datetime.fromtimestamp(stat.st_mtime, UTC)
+            file_bytes = 0
+            line_number = 0
+            file_truncated = False
+            with path.open("r", encoding="utf-8", errors="replace") as handle:
+                while True:
+                    raw_line = handle.readline()
+                    if not raw_line:
+                        break
+                    line_number += 1
+                    line_bytes = len(raw_line.encode("utf-8", errors="replace"))
+                    if file_bytes + line_bytes > MAX_LOG_FILE_BYTES or used_bytes + line_bytes > MAX_LOG_TOTAL_BYTES:
+                        file_truncated = True
+                        if used_bytes + line_bytes > MAX_LOG_TOTAL_BYTES:
+                            byte_budget_reached = True
+                        break
+                    file_bytes += line_bytes
+                    used_bytes += line_bytes
+                    scanned_lines += 1
+                    line = raw_line.strip()
+                    if not line:
+                        continue
+                    match = TIMESTAMP_RE.search(line)
+                    event_time = parse_timestamp(match.group("timestamp")) if match else None
+                    if event_time is not None:
+                        if event_time < since or event_time > until:
+                            continue
+                    elif not since <= file_mtime <= until:
+                        continue
+
+                    for event_name, event_pattern in LIFECYCLE_EVENT_PATTERNS.items():
+                        if event_pattern.search(line):
+                            event_counts[event_name] += 1
+
+                    category = next((name for name, pattern in CATEGORY_PATTERNS if pattern.search(line)), None)
+                    if category is None:
+                        continue
+                    counts[category] += 1
+                    if len(samples[category]) < MAX_LOG_SAMPLES_PER_CATEGORY:
+                        excerpt = redact(line)
+                        if len(excerpt) > 700:
+                            excerpt = excerpt[:697] + "..."
+                        samples[category].append(f"- {relative}:{line_number} {excerpt}")
+            scanned_files += 1
+            if file_truncated:
+                truncated_files.append(relative)
                 skipped_files += 1
-                continue
-            content = path.read_text(encoding="utf-8", errors="replace")
         except OSError:
             skipped_files += 1
-            continue
-        scanned_files += 1
-        used_bytes += stat.st_size
-        relative = str(path.relative_to(runtime_dir))
-        file_mtime = dt.datetime.fromtimestamp(stat.st_mtime, UTC)
-        for line_number, raw_line in enumerate(content.splitlines(), start=1):
-            scanned_lines += 1
-            line = raw_line.strip()
-            if not line:
-                continue
-            match = TIMESTAMP_RE.search(line)
-            event_time = parse_timestamp(match.group("timestamp")) if match else None
-            if event_time is not None and event_time < since:
-                continue
-            if event_time is None and file_mtime < since:
-                continue
-            category = next((name for name, pattern in CATEGORY_PATTERNS if pattern.search(line)), None)
-            if category is None:
-                continue
-            counts[category] += 1
-            if len(samples[category]) < MAX_LOG_SAMPLES_PER_CATEGORY:
-                excerpt = redact(line)
-                if len(excerpt) > 700:
-                    excerpt = excerpt[:697] + "..."
-                samples[category].append(f"- {relative}:{line_number} {excerpt}")
+            inaccessible_files.append(str(path.relative_to(runtime_dir)))
+
+        if used_bytes >= MAX_LOG_TOTAL_BYTES:
+            byte_budget_reached = True
+            break
 
     return {
-        "counts": counts, "samples": samples, "scanned_files": scanned_files,
-        "scanned_lines": scanned_lines, "skipped_files": skipped_files,
-        "truncated": len(candidates) > MAX_LOG_FILES,
+        "counts": counts, "event_counts": event_counts, "samples": samples,
+        "scanned_files": scanned_files, "scanned_lines": scanned_lines,
+        "scanned_bytes": used_bytes, "skipped_files": skipped_files,
+        "truncated_files": truncated_files[:20], "inaccessible_files": inaccessible_files[:20],
+        "candidate_count": len(candidates), "file_limit_reached": file_limit_reached,
+        "byte_budget_reached": byte_budget_reached,
+        "truncated": file_limit_reached or byte_budget_reached or bool(truncated_files) or skipped_files > 0,
     }
-
 
 def render_report(
     update: dict[str, Any],
     updates: list[dict[str, Any]],
     since: dt.datetime,
+    until: dt.datetime,
     now: dt.datetime,
     tasks: dict[str, Any],
     logs: dict[str, Any],
@@ -322,7 +391,7 @@ def render_report(
         f"- Deployed at: {fmt_time(update_time)}",
         f"- Branch: {redact(str(update.get('branch') or 'unknown'))}",
         f"- Deployment type: {redact(str(update.get('reason') or 'unknown'))}",
-        f"- Feedback window: {fmt_time(since)} – {fmt_time(now)}", "",
+        f"- Feedback window: {fmt_time(since)} – {fmt_time(until)}", "",
         "## Executive summary", "",
         f"- Tasks represented in the queue for this window: **{len(tasks['selected'])}** "
         f"(database total: {tasks['total_in_db']}).",
@@ -368,6 +437,8 @@ def render_report(
                 f"created={row.get('createdAt') or 'unknown'}; "
                 f"processed={row.get('processedAt') or 'unknown'}"
             )
+        if len(tasks["failed"]) > 30:
+            lines.append(f"- … {len(tasks['failed']) - 30} additional failed/stale task(s) omitted.")
     else:
         lines.append("No failed or stale task rows were found in the feedback window.")
 
@@ -379,13 +450,15 @@ def render_report(
                 f"status={row.get('status')}; attempts={row.get('attempts')}; "
                 f"preExecutionFailures={row.get('preExecutionFailures', 0) or 0}"
             )
+        if len(tasks["retries"]) > 30:
+            lines.append(f"- … {len(tasks['retries']) - 30} additional retried task(s) omitted.")
     else:
         lines.append("No task with more than one recorded attempt was found.")
     if tasks["pre_execution_failures"]:
         lines.append(f"- Total pre-execution failures recorded: **{tasks['pre_execution_failures']}**.")
 
     lines.extend(["", "### Active tasks", ""])
-    active = [row for row in tasks["details"] if row.get("status") in ACTIVE_STATUSES]
+    active = tasks["active_details"]
     if active:
         active_count = sum(tasks["status_counts"].get(status, 0) for status in ACTIVE_STATUSES)
         lines.append(f"Active queue size in report: **{active_count}**.")
@@ -401,6 +474,8 @@ def render_report(
                 f"heartbeat={row.get('heartbeatAt') or 'unknown'}, "
                 f"lease={row.get('leaseExpiresAt') or 'unknown'}{carryover}"
             )
+        if len(active) > 30:
+            lines.append(f"- … {len(active) - 30} additional active task(s) omitted.")
     else:
         lines.append("No active tasks were found.")
 
@@ -416,12 +491,26 @@ def render_report(
 
     lines.extend([
         "", "## Runtime log findings", "",
-        f"Scanned **{logs['scanned_files']}** files and **{logs['scanned_lines']}** lines under the runtime logs directory.",
+        f"Scanned **{logs['scanned_files']}** files, **{logs['scanned_lines']}** lines "
+        f"({logs['scanned_bytes']:,} bytes) under the runtime logs directory.",
     ])
-    if logs["truncated"]:
-        lines.append(f"Only the newest {MAX_LOG_FILES} matching log files were scanned.")
+    if logs["file_limit_reached"]:
+        lines.append(
+            f"File-count limit reached: scanned the newest {MAX_LOG_FILES} of "
+            f"{logs['candidate_count']} candidate log files."
+        )
+    if logs["byte_budget_reached"]:
+        lines.append(f"Total log scan byte budget reached ({MAX_LOG_TOTAL_BYTES:,} bytes).")
+    if logs["truncated_files"]:
+        lines.append("Files partially scanned at the byte limit: " + ", ".join(logs["truncated_files"]))
+    if logs["inaccessible_files"]:
+        lines.append("Files that could not be read: " + ", ".join(logs["inaccessible_files"]))
     if logs["skipped_files"]:
-        lines.append(f"{logs['skipped_files']} file(s) were skipped because of size, access, or total scan limits.")
+        lines.append(f"{logs['skipped_files']} file(s) were partially scanned or inaccessible.")
+    if logs["event_counts"]:
+        lines.extend(["", "### Lifecycle event counts", "", "| Event | Count |", "|---|---:|"])
+        for event_name, count in sorted(logs["event_counts"].items(), key=lambda pair: (-pair[1], pair[0])):
+            lines.append(f"| {event_name} | {count} |")
     if logs["counts"]:
         lines.extend(["", "| Finding category | Matching lines |", "|---|---:|"])
         for category, count in sorted(logs["counts"].items(), key=lambda pair: (-pair[1], pair[0])):
@@ -434,7 +523,8 @@ def render_report(
     lines.extend([
         "", "## Evidence limitations", "",
         "- Task state is read from the current processed_comments rows; the database does not preserve a complete immutable history of every task transition.",
-        "- Log retention, rotation, or missing timestamps can limit what is visible in the selected feedback window.",
+        "- Log retention, rotation, byte/file scan limits, or missing timestamps can limit what is visible in the selected feedback window.",
+        "- Active task rows show their current database state; a past --until value cannot reconstruct historical states without an immutable task-event history.",
         "- Duplicate executions are not asserted unless explicit evidence exists in the collected runtime records.",
         "- A problem observed after deployment is not automatically attributed to the deployed commit.", "",
     ])
@@ -539,6 +629,10 @@ def parse_args() -> argparse.Namespace:
         "--since", type=parse_since_argument,
         help="Override the report start time (ISO-8601 date or datetime; date-only values start at 00:00 UTC)",
     )
+    parser.add_argument(
+        "--until", type=parse_since_argument,
+        help="Set the report end time (ISO-8601 date or datetime; defaults to now or the next deployment for an older --update-id)",
+    )
     return parser.parse_args()
 
 
@@ -560,15 +654,37 @@ def main() -> int:
             now = utc_now()
             if args.since is not None:
                 since = args.since
-                if since > now:
-                    raise RuntimeError("--since cannot be in the future.")
             else:
                 since = parse_timestamp(update.get("deployed_at"))
                 if since is None:
                     raise RuntimeError("The selected update has no valid deployment timestamp.")
-            tasks = task_snapshot(connection, since, now, runtime_dir)
-            logs = scan_logs(runtime_dir, since)
-            report = render_report(update, updates, since, now, tasks, logs)
+
+            if args.until is not None:
+                until = args.until
+            elif args.since is None and args.update_id is not None:
+                selected_index = next(
+                    (index for index, item in enumerate(updates) if str(item.get("id")) == args.update_id),
+                    None,
+                )
+                next_update_time = (
+                    parse_timestamp(updates[selected_index + 1].get("deployed_at"))
+                    if selected_index is not None and selected_index + 1 < len(updates)
+                    else None
+                )
+                until = next_update_time or now
+            else:
+                until = now
+
+            if since > now:
+                raise RuntimeError("--since cannot be in the future.")
+            if until > now:
+                raise RuntimeError("--until cannot be in the future.")
+            if until <= since:
+                raise RuntimeError("--until must be later than --since.")
+
+            tasks = task_snapshot(connection, since, until, now, runtime_dir)
+            logs = scan_logs(runtime_dir, since, until)
+            report = render_report(update, updates, since, until, now, tasks, logs)
     except (sqlite3.Error, OSError, RuntimeError) as exc:
         print(f"ERROR: could not collect Manul feedback: {redact(str(exc))}", file=sys.stderr)
         return 1
@@ -594,7 +710,7 @@ def main() -> int:
     if llm_error and not args.no_llm:
         print("WARNING: LLM analysis was unavailable; deterministic report was saved.", file=sys.stderr)
     print(
-        f"Window: {since.strftime('%Y-%m-%dT%H:%M:%SZ')} to {utc_now().strftime('%Y-%m-%dT%H:%M:%SZ')} | "
+        f"Window: {since.strftime('%Y-%m-%dT%H:%M:%SZ')} to {until.strftime('%Y-%m-%dT%H:%M:%SZ')} | "
         f"tasks={len(tasks['selected'])} | failed/stale={len(tasks['failed'])} | "
         f"log_findings={sum(logs['counts'].values())}"
     )

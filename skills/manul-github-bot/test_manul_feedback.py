@@ -196,6 +196,116 @@ class ManulFeedbackTests(unittest.TestCase):
         report = next(output_dir.glob("manul-feedback-*.md")).read_text(encoding="utf-8")
         self.assertIn("Feedback window: 2026-12-01 00:00:00 UTC", report)
 
+    def test_lifecycle_events_are_classified_and_counted(self) -> None:
+        with (self.logs / "lifecycle.log").open("a", encoding="utf-8") as handle:
+            handle.write("[2026-12-01T10:16:00Z] TASK_REQUEUED task=issue:10 reason=COMPLETION_MARKER_MISSING\n")
+            handle.write("[2026-12-01T10:17:00Z] RECOVERY_START worker=1\n")
+            handle.write("[2026-12-01T10:18:00Z] RECOVERY_SKIPPED reason=requeue_transition_not_applied\n")
+            handle.write("[2026-12-01T10:19:00Z] VERIFICATION_FAILED task=issue:10\n")
+            handle.write("[2026-12-01T10:20:00Z] RUNTIME_FAILURE failure_code=PROVIDER_TRANSIENT_ERROR\n")
+            handle.write("[2026-12-01T10:21:00Z] PRE_EXECUTION_FAILURE stage=mcp_preflight\n")
+        output = self.root / "lifecycle-report.md"
+        result = self.run_feedback("--no-llm", "--out", str(output))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        report = output.read_text(encoding="utf-8")
+        self.assertIn("recovery / retry", report)
+        self.assertIn("task lifecycle / completion protocol", report)
+        self.assertIn("runtime / execution failure codes", report)
+        self.assertIn("### Lifecycle event counts", report)
+        self.assertIn("| TASK_REQUEUED | 1 |", report)
+        self.assertIn("| RECOVERY_START | 1 |", report)
+        self.assertIn("| RECOVERY_SKIPPED | 1 |", report)
+        self.assertIn("| VERIFICATION_FAILED | 1 |", report)
+
+    def test_log_larger_than_four_mib_is_scanned_streaming(self) -> None:
+        large_log = self.logs / "large-daemon.log"
+        with large_log.open("w", encoding="utf-8") as handle:
+            handle.write("[2026-12-01T10:16:00Z] ERROR: large log fixture marker\n")
+            handle.write("x" * (5 * 1024 * 1024))
+            handle.write("\n")
+        output = self.root / "large-log-report.md"
+        result = self.run_feedback("--no-llm", "--out", str(output))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        report = output.read_text(encoding="utf-8")
+        self.assertIn("large-daemon.log:1", report)
+
+    def test_active_tasks_are_not_lost_behind_terminal_history(self) -> None:
+        connection = sqlite3.connect(self.db)
+        connection.executemany(
+            """INSERT INTO processed_comments
+               (commentId, repository, issueNumber, status, attempts, createdAt, processedAt)
+               VALUES (?, 'owner/repo', ?, 'completed', 1,
+                       '2026-12-01T10:12:00Z', '2026-12-01T10:20:00Z')""",
+            [(f"terminal-{index}", 100 + index) for index in range(45)],
+        )
+        connection.commit()
+        connection.close()
+        output = self.root / "active-not-truncated.md"
+        result = self.run_feedback("--no-llm", "--out", str(output))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        report = output.read_text(encoding="utf-8")
+        self.assertIn("task-active-carry", report)
+        self.assertIn("Active queue size in report: **1**", report)
+
+    def test_until_excludes_later_log_events_and_task_updates(self) -> None:
+        with (self.logs / "daemon.log").open("a", encoding="utf-8") as handle:
+            handle.write("[2026-12-01T10:35:00Z] ERROR: outside selected interval\n")
+        output = self.root / "bounded-report.md"
+        result = self.run_feedback(
+            "--no-llm", "--since", "2026-12-01T10:00:00Z",
+            "--until", "2026-12-01T10:30:00Z", "--out", str(output),
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        report = output.read_text(encoding="utf-8")
+        self.assertIn("Feedback window: 2026-12-01 10:00:00 UTC – 2026-12-01 10:30:00 UTC", report)
+        self.assertNotIn("outside selected interval", report)
+        self.assertIn("task-after-failed", report)
+
+    def test_older_update_defaults_until_next_deployment(self) -> None:
+        connection = sqlite3.connect(self.db)
+        connection.execute(
+            """INSERT INTO system_updates
+               (version, git_sha, previous_sha, deployed_at, branch, reason)
+               VALUES ('v-test-2', 'newer-sha', 'new-sha-123456',
+                       '2026-12-01T10:45:00Z', 'master', 'update')"""
+        )
+        connection.commit()
+        connection.close()
+        with (self.logs / "daemon.log").open("a", encoding="utf-8") as handle:
+            handle.write("[2026-12-01T10:50:00Z] ERROR: belongs to later deployment\n")
+        output = self.root / "update-window-report.md"
+        result = self.run_feedback("--no-llm", "--update-id", "1", "--out", str(output))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        report = output.read_text(encoding="utf-8")
+        self.assertIn("Feedback window: 2026-12-01 10:00:00 UTC – 2026-12-01 10:45:00 UTC", report)
+        self.assertNotIn("belongs to later deployment", report)
+
+    def test_until_must_be_after_since_and_not_in_future(self) -> None:
+        same = self.run_feedback("--no-llm", "--since", "2026-12-01", "--until", "2026-12-01")
+        self.assertEqual(same.returncode, 1)
+        self.assertIn("--until must be later than --since", same.stderr)
+        future = self.run_feedback(
+            "--no-llm", "--since", "2026-12-01",
+            "--until", "2099-01-01T00:00:00Z",
+        )
+        self.assertEqual(future.returncode, 1)
+        self.assertIn("--until cannot be in the future", future.stderr)
+
+    def test_status_cli_forwards_until_date(self) -> None:
+        output_dir = self.root / "status-until-cwd"
+        output_dir.mkdir()
+        env = os.environ.copy()
+        env.update({"MANUL_DIR": str(self.runtime), "DB": str(self.db)})
+        env.pop("MANUL_DB", None)
+        result = subprocess.run(
+            ["bash", str(STATUS), "--feedback", "--no-llm",
+             "--since=2026-12-01", "--until=2026-12-01T10:30:00Z"],
+            cwd=str(output_dir), env=env, text=True, capture_output=True, check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        report = next(output_dir.glob("manul-feedback-*.md")).read_text(encoding="utf-8")
+        self.assertIn("2026-12-01 10:30:00 UTC", report)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

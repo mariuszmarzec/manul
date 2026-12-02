@@ -19,6 +19,7 @@
 #   --no-llm         Skip the read-only LLM investigation
 #   --update-id ID   Generate feedback for a specific deployment
 #   --since DATE    Override the feedback window start (ISO-8601; date-only means 00:00 UTC)
+#   --until DATE    Set the feedback window end (ISO-8601; date-only means 00:00 UTC)
 #
 # Returns:
 #   JSON with task details or list of tasks
@@ -71,6 +72,7 @@ FEEDBACK_OUT=""
 FEEDBACK_NO_LLM=false
 FEEDBACK_UPDATE_ID=""
 FEEDBACK_SINCE=""
+FEEDBACK_UNTIL=""
 FEEDBACK_OPTION_USED=false
 
 TASK_RETENTION_DEFAULT_LIST_DAYS=7
@@ -100,6 +102,10 @@ while [[ $# -gt 0 ]]; do
       [ $# -ge 2 ] || { echo "Error: --since requires a date or timestamp" >&2; exit 1; }
       FEEDBACK_SINCE="$2"; FEEDBACK_OPTION_USED=true; shift 2 ;;
     --since=*) FEEDBACK_SINCE="${1#--since=}"; FEEDBACK_OPTION_USED=true; shift ;;
+    --until)
+      [ $# -ge 2 ] || { echo "Error: --until requires a date or timestamp" >&2; exit 1; }
+      FEEDBACK_UNTIL="$2"; FEEDBACK_OPTION_USED=true; shift 2 ;;
+    --until=*) FEEDBACK_UNTIL="${1#--until=}"; FEEDBACK_OPTION_USED=true; shift ;;
     --history) HISTORY_MODE=true; LIST_MODE=true; shift ;;
     --status)
       [ $# -ge 2 ] || { echo "Error: --status requires a value" >&2; exit 1; }
@@ -137,11 +143,12 @@ if [ "$FEEDBACK_MODE" = true ]; then
   [ "$FEEDBACK_NO_LLM" = true ] && FEEDBACK_ARGS+=(--no-llm)
   [ -n "$FEEDBACK_UPDATE_ID" ] && FEEDBACK_ARGS+=(--update-id "$FEEDBACK_UPDATE_ID")
   [ -n "$FEEDBACK_SINCE" ] && FEEDBACK_ARGS+=(--since "$FEEDBACK_SINCE")
+  [ -n "$FEEDBACK_UNTIL" ] && FEEDBACK_ARGS+=(--until "$FEEDBACK_UNTIL")
   exec python3 "$SCRIPT_DIR/manul-feedback.py" "${FEEDBACK_ARGS[@]}"
 fi
 
 if [ "$FEEDBACK_OPTION_USED" = true ]; then
-  echo "Error: --out, --no-llm, --update-id, and --since require --feedback" >&2
+  echo "Error: --out, --no-llm, --update-id, --since, and --until require --feedback" >&2
   exit 2
 fi
 
