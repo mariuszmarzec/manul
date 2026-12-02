@@ -617,7 +617,8 @@ def render_report(
 
     lines.extend([
         "", "## Evidence limitations", "",
-        "- processed_comments is the current task snapshot; task_events records inserts, status transitions, attempt-counter changes and task purges from event-store installation onward.",
+        "- processed_comments is the current task snapshot, not a reconstruction of task status as of --until; use the lifecycle timeline for recorded transitions in the selected window.",
+        "- task_events records task inserts, status transitions, attempt-counter changes and task purges from event-store installation onward.",
         "- Existing tasks receive a migration-time baseline snapshot only. Their transitions before event-store installation cannot be reconstructed.",
         "- Task lifecycle events are retained independently for retention.eventDays (default 90 days); event history for active tasks is preserved while they remain active.",
         "- Log retention, rotation, byte/file scan limits, or missing timestamps can still limit the separate runtime-log evidence.",
