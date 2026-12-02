@@ -187,6 +187,27 @@ The daemon claims queued tasks, assigns worker ownership, starts a heartbeat, ex
 
 SQLite is the authoritative task state. Files such as logs, PID markers and transient execution output are operational artifacts, not alternative sources of truth.
 
+### Task lifecycle event history
+
+`processed_comments` stores the current task snapshot and remains the authoritative source
+for scheduling and lease ownership. The companion `task_events` table is an append-only
+lifecycle ledger. SQLite triggers capture task insertion, status transitions, attempt-counter
+changes and deletion/purge events regardless of whether the writer is the daemon, poller,
+recovery, retry or an operator command.
+
+The ledger stores task identity, repository/conversation linkage, transition, event time,
+attempt count and source metadata. It deliberately does not store worker claim tokens or
+credentials. Event rows cannot be updated in place; retention cleanup may delete expired
+history. Terminal task rows retain the existing `retention.historyDays` policy (14 days by
+default), while task events use the independent `retention.eventDays` policy (90 days by
+default). Events for active tasks are retained until those tasks are no longer active.
+
+When the ledger is installed on an existing database, each current task receives one
+`TASK_HISTORY_BASELINE` snapshot. This is the state observed at migration time, not a
+reconstruction of transitions that occurred before the ledger existed. The post-update
+`manul-status --feedback` report combines this history with the current task snapshot and
+runtime logs, and reports the baseline limitation explicitly.
+
 ### Runtime session continuity
 
 The runtime adapter owns the mechanics of invoking and resuming its session.
