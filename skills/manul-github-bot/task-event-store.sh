@@ -12,6 +12,44 @@ ensure_task_event_store() {
     return 2
   fi
 
+  local has_tasks ready definition column
+  has_tasks="$(sqlite3 "$db" "SELECT 1 FROM sqlite_master WHERE type='table' AND name='processed_comments' LIMIT 1;" 2>/dev/null || true)"
+  if [ "$has_tasks" != "1" ]; then
+    echo "ERROR: processed_comments table is missing from $db" >&2
+    return 1
+  fi
+
+  # The consumer can start recovery before the first poller cycle. Ensure the
+  # columns used by lifecycle triggers exist even on older installed schemas.
+  for definition in \
+    "conversationId TEXT" \
+    "parentTaskId TEXT" \
+    "action TEXT DEFAULT 'IMPLEMENT'" \
+    "agent TEXT" \
+    "taskSourceType TEXT" \
+    "taskSourceId TEXT"; do
+    column="${definition%% *}"
+    if ! sqlite3 "$db" "PRAGMA table_info(processed_comments);" 2>/dev/null |
+      awk -F'|' -v name="$column" '$2 == name { found=1 } END { exit !found }'; then
+      sqlite3 -bail "$db" "ALTER TABLE processed_comments ADD COLUMN $definition;" >/dev/null || return 1
+    fi
+  done
+
+  ready="$(sqlite3 "$db" "
+    SELECT
+      (SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='task_events') || '|' ||
+      (SELECT COUNT(*) FROM sqlite_master WHERE type='trigger' AND name IN (
+        'task_events_after_task_insert',
+        'task_events_after_status_change',
+        'task_events_after_attempt_change',
+        'task_events_before_task_delete',
+        'task_events_prevent_update'
+      ));
+  " 2>/dev/null || true)"
+  if [ "$ready" = "1|5" ]; then
+    return 0
+  fi
+
   sqlite3 -bail "$db" <<'SQL' || return 1
 .timeout 5000
 PRAGMA busy_timeout=5000;
