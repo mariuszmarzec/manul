@@ -2,7 +2,7 @@
 # test_task_event_store.sh — database-triggered lifecycle history regressions.
 set -euo pipefail
 
-SCRIPT_DIR="$(cd "$(dirname "\${BASH_SOURCE[0]}")" && pwd)"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 TEST_DIR="$(mktemp -d)"
 DB="$TEST_DIR/manul.db"
 trap 'rm -rf "$TEST_DIR"' EXIT
