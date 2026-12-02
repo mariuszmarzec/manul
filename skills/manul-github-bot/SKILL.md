@@ -753,7 +753,7 @@ See `MONITORS.md` for the complete operator contract and examples.
 | `manul-monitor.sh` / `manul-monitor.py` | Manage monitor definitions, schedule detached runs, deduplicate events and publish outputs |
 | `manul-result-feedback.sh` | Publish structured task lifecycle/result events |
 | `manul-result.sh` | Read completed/failed task results |
-| `manul-status.sh` | Inspect task state/logs |
+| `manul-status.sh` | Inspect task state, logs and durable lifecycle event history |
 | `manul-submit.sh` | Submit local tasks |
 | `manul-wait.sh` | Wait for task completion/blocking |
 | `manul-orchestrator.sh` | External conversation/review orchestration |
@@ -1025,6 +1025,24 @@ task-recovery.sh --list-stuck
 ```
 
 Use task recovery only for manual intervention; normal stale recovery belongs to the daemon/watchdog mechanisms.
+
+### Task lifecycle history
+
+Use the event ledger to inspect the actual status-transition timeline. Unlike
+`--task`, the event query also works after a terminal task row has been removed
+from `processed_comments` by retention cleanup:
+
+```bash
+manul-status.sh --events --task issue:12345
+manul-status.sh --events --repo owner/repo --event-type TASK_FAILED --json
+manul-status.sh --events --task issue:12345 --event-since 2026-12-01 --event-until 2026-12-02
+manul-status.sh --events --limit 250
+```
+
+The default is the latest 100 matching events, displayed chronologically.
+`--repo`, `--event-type`, `--event-since`, `--event-until` and `--limit`
+can be combined. Date-only values mean 00:00 UTC; timestamp values may include
+an explicit timezone offset. JSON output contains the full selected event rows.
 
 ### Explicit role does not execute
 
