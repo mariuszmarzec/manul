@@ -1376,6 +1376,15 @@ start() {
   fi
   workspace_pool_init "$MAX_CONCURRENT_TASKS"
 
+  # Migrate the lifecycle ledger before launching the poller and consumers.
+  # This prevents their initial schema checks/recovery from racing each other.
+  local task_table_exists
+  task_table_exists="$(sqlite3 "$DB" "SELECT 1 FROM sqlite_master WHERE type='table' AND name='processed_comments' LIMIT 1;" 2>/dev/null || true)"
+  if [ "$task_table_exists" = "1" ] && ! ensure_task_event_store "$DB"; then
+    log "ERROR: task lifecycle event store initialization failed; refusing daemon start"
+    return 1
+  fi
+
   # Clean up the legacy directory lock left by pre-flock Manul versions.
   if [ -d "$MANUL_DIR/.daemon-lock" ]; then
     local lock_age
