@@ -225,7 +225,6 @@ class ManulFeedbackTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         report = output.read_text(encoding="utf-8")
         self.assertIn("large-daemon.log:1", report)
-        self.assertNotIn("large log fixture marker", report.replace("[REDACTED]", "")) if False else None
 
     def test_active_tasks_are_not_lost_behind_terminal_history(self) -> None:
         connection = sqlite3.connect(self.db)
