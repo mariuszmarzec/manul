@@ -1855,7 +1855,7 @@ jq -e '
   and .mcp.servers["manul-fiteo"].url == "{env:FITEO_BASE_URL}/mcp"
   and .mcp.servers["manul-fiteo"].headers.Authorization == "Bearer {env:FITEO_MANUL_PAT}"
   and .tools["manul_fiteo_*"] == true
-  and .tools["fiteo_todo_create_task"] != false
+  and .tools["fiteo_todo_create_task"] == false
   and (.mcp.servers["caracal-rag"] == null)
   and (.mcp.servers["fiteo"] == null)
 ' <<<"$OPENCODE_CONFIG_CONTENT" >/dev/null
@@ -1978,9 +1978,10 @@ fi
 [ "${1:-}" = "run" ] || { echo "unexpected OpenCode invocation: $*" >&2; exit 91; }
 jq -e '
   (.mcp.servers["manul-fiteo"] == null)
-  and (.tools["manul_fiteo_*"] != false)
-  and (.tools["fiteo_todo_create_task"] != false)
+  and (.tools["manul_fiteo_*"] == false)
+  and (.tools["fiteo_todo_create_task"] == false)
   and (.permissions | type == "array")
+  and ((env.FITEO_MANUL_PAT // "") == "")
 ' <<<"$OPENCODE_CONFIG_CONTENT" >/dev/null
 cat >/dev/null
 printf '%s\n' '{"type":"text","timestamp":1,"sessionID":"ses-project-mcp-collision","part":{"type":"text","text":"TASK_DONE project MCP preserved"}}'
