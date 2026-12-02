@@ -86,7 +86,7 @@ if sqlite3 "$DB" "UPDATE task_events SET eventType='TAMPERED' WHERE taskId='lega
 fi
 pass "event rows reject updates"
 
-assert_eq "task_events indexes exist" "3" \
-  "$(sqlite3 "$DB" "SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name IN ('idx_task_events_task_time','idx_task_events_repository_time','idx_task_events_type_time');")"
+assert_eq "task_events indexes exist" "4" \
+  "$(sqlite3 "$DB" "SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name IN ('idx_task_events_task_time','idx_task_events_repository_time','idx_task_events_type_time','idx_task_events_time');")"
 
 echo "All task event store tests passed."
