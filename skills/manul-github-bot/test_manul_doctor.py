@@ -291,7 +291,7 @@ class ManulDoctorTests(unittest.TestCase):
 
     def test_live_daemon_without_enabled_marker_is_reported_and_not_stopped(self) -> None:
         fake_daemon = self.root / "manul-daemon.sh"
-        fake_daemon.write_text("#!/usr/bin/env bash\nsleep 30 &\nchild=$!\ntrap 'kill \\"$child\\" 2>/dev/null || true; wait \\"$child\\" 2>/dev/null || true; exit 0' TERM\nwait \\"$child\\"\n", encoding="utf-8")
+        fake_daemon.write_text("#!/usr/bin/env bash\nsleep 30 &\nchild=$!\ntrap 'kill \"$child\" 2>/dev/null || true; wait \"$child\" 2>/dev/null || true; exit 0' TERM\nwait \"$child\"\n", encoding="utf-8")
         fake_daemon.chmod(0o755)
         process = subprocess.Popen(
             ["bash", str(fake_daemon)],
