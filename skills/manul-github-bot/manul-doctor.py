@@ -247,6 +247,12 @@ class Doctor:
         else:
             self.add("automation marker", "info", "Manul is intentionally disabled (.enabled marker is absent)")
 
+        automation = self.config.get("automation")
+        if not isinstance(automation, dict):
+            automation = {}
+        if automation.get("enabled") is False and enabled:
+            self.add("automation marker consistency", "warn", "config.json disables automation but the .enabled marker is present")
+
         daemon_state, daemon_pid, _ = self.inspect_pid_marker(
             "daemon supervisor", self.locks_dir / "daemon.pid", ("manul-daemon.sh",)
         )
@@ -263,11 +269,10 @@ class Doctor:
             worker_states.append(state)
 
         if daemon_state == "running":
+            if not enabled:
+                self.add("disabled process state", "warn", "Daemon process is running while the .enabled marker is absent")
             if poller_state != "running":
                 self.add("poller supervision", "warn", "Daemon is running but its poller process is not confirmed")
-            automation = self.config.get("automation")
-            if not isinstance(automation, dict):
-                automation = {}
             try:
                 expected = int(automation.get("maxConcurrentTasks", 1))
             except (TypeError, ValueError):
@@ -281,11 +286,8 @@ class Doctor:
             self.add("daemon supervision", "warn", "Manul is enabled but the daemon supervisor is not confirmed running")
             if poller_state == "running" or any(state == "running" for state in worker_states):
                 self.add("orphan processes", "warn", "Poller or worker process is running without a confirmed supervisor")
-        else:
-            if daemon_state == "running":
-                self.add("disabled process state", "warn", "Daemon process is running while the .enabled marker is absent")
-            if poller_state == "running" or any(state == "running" for state in worker_states):
-                self.add("disabled child processes", "warn", "Poller or worker is running while automation is disabled")
+        elif poller_state == "running" or any(state == "running" for state in worker_states):
+            self.add("disabled child processes", "warn", "Poller or worker is running while automation is disabled")
 
     def open_database(self):
         if not self.db_path.is_file() or self.db_path.stat().st_size == 0:
