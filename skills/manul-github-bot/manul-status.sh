@@ -126,20 +126,36 @@ while [[ $# -gt 0 ]]; do
     --events) EVENT_MODE=true; shift ;;
     --repo)
       [ $# -ge 2 ] || { echo "Error: --repo requires a repository (owner/name)" >&2; exit 1; }
+      [ -n "$2" ] || { echo "Error: --repo cannot be empty" >&2; exit 1; }
       EVENT_REPO="$2"; EVENT_OPTION_USED=true; shift 2 ;;
-    --repo=*) EVENT_REPO="${1#--repo=}"; EVENT_OPTION_USED=true; shift ;;
+    --repo=*)
+      EVENT_REPO="${1#--repo=}"
+      [ -n "$EVENT_REPO" ] || { echo "Error: --repo cannot be empty" >&2; exit 1; }
+      EVENT_OPTION_USED=true; shift ;;
     --event-type)
       [ $# -ge 2 ] || { echo "Error: --event-type requires a value" >&2; exit 1; }
+      [ -n "$2" ] || { echo "Error: --event-type cannot be empty" >&2; exit 1; }
       EVENT_TYPE="$2"; EVENT_OPTION_USED=true; shift 2 ;;
-    --event-type=*) EVENT_TYPE="${1#--event-type=}"; EVENT_OPTION_USED=true; shift ;;
+    --event-type=*)
+      EVENT_TYPE="${1#--event-type=}"
+      [ -n "$EVENT_TYPE" ] || { echo "Error: --event-type cannot be empty" >&2; exit 1; }
+      EVENT_OPTION_USED=true; shift ;;
     --event-since)
       [ $# -ge 2 ] || { echo "Error: --event-since requires a date or timestamp" >&2; exit 1; }
+      [ -n "$2" ] || { echo "Error: --event-since cannot be empty" >&2; exit 1; }
       EVENT_SINCE="$2"; EVENT_OPTION_USED=true; shift 2 ;;
-    --event-since=*) EVENT_SINCE="${1#--event-since=}"; EVENT_OPTION_USED=true; shift ;;
+    --event-since=*)
+      EVENT_SINCE="${1#--event-since=}"
+      [ -n "$EVENT_SINCE" ] || { echo "Error: --event-since cannot be empty" >&2; exit 1; }
+      EVENT_OPTION_USED=true; shift ;;
     --event-until)
       [ $# -ge 2 ] || { echo "Error: --event-until requires a date or timestamp" >&2; exit 1; }
+      [ -n "$2" ] || { echo "Error: --event-until cannot be empty" >&2; exit 1; }
       EVENT_UNTIL="$2"; EVENT_OPTION_USED=true; shift 2 ;;
-    --event-until=*) EVENT_UNTIL="${1#--event-until=}"; EVENT_OPTION_USED=true; shift ;;
+    --event-until=*)
+      EVENT_UNTIL="${1#--event-until=}"
+      [ -n "$EVENT_UNTIL" ] || { echo "Error: --event-until cannot be empty" >&2; exit 1; }
+      EVENT_OPTION_USED=true; shift ;;
     --limit)
       [ $# -ge 2 ] || { echo "Error: --limit requires a number" >&2; exit 1; }
       EVENT_LIMIT="$2"; EVENT_OPTION_USED=true; shift 2 ;;
