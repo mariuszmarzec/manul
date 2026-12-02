@@ -147,8 +147,10 @@ RETRY_DELAY_SECONDS="${MANUL_RETRY_DELAY_SECONDS:-${CFG_RETRY_DELAY:-60}}"
 
 TASK_RETENTION_DEFAULT_LIST_DAYS=7
 TASK_RETENTION_DEFAULT_HISTORY_DAYS=14
+TASK_RETENTION_DEFAULT_EVENT_DAYS=90
 TASK_LIST_RETENTION_DAYS="$TASK_RETENTION_DEFAULT_LIST_DAYS"
 TASK_HISTORY_RETENTION_DAYS="$TASK_RETENTION_DEFAULT_HISTORY_DAYS"
+TASK_EVENT_RETENTION_DAYS="$TASK_RETENTION_DEFAULT_EVENT_DAYS"
 
   # Per-repo timeout, mirrored from poll.sh's default so the daemon's
   # scaled global poll timeout matches what poll.sh actually enforces.
@@ -164,9 +166,10 @@ validate_dispatch_interval() {
   fi
 }
   configure_task_retention() {
-    local list_days history_days
+    local list_days history_days event_days
     list_days="$(jq -r '.retention.listDays // empty' "$CONFIG" 2>/dev/null || true)"
     history_days="$(jq -r '.retention.historyDays // empty' "$CONFIG" 2>/dev/null || true)"
+    event_days="$(jq -r '.retention.eventDays // empty' "$CONFIG" 2>/dev/null || true)"
 
     if ! [[ "$list_days" =~ ^[0-9]+$ ]] || [ "$list_days" -lt 1 ] || \
        ! [[ "$history_days" =~ ^[0-9]+$ ]] || [ "$history_days" -lt 1 ] || \
@@ -178,6 +181,18 @@ validate_dispatch_interval() {
       TASK_LIST_RETENTION_DAYS="$list_days"
       TASK_HISTORY_RETENTION_DAYS="$history_days"
       TASK_RETENTION_CONFIG_MESSAGE="INFO: task retention configured (listDays=$TASK_LIST_RETENTION_DAYS, historyDays=$TASK_HISTORY_RETENTION_DAYS)"
+    fi
+
+    if [ -z "$event_days" ]; then
+      TASK_EVENT_RETENTION_DAYS="$TASK_RETENTION_DEFAULT_EVENT_DAYS"
+    elif ! [[ "$event_days" =~ ^[0-9]+$ ]] || [ "$event_days" -lt "$TASK_HISTORY_RETENTION_DAYS" ]; then
+      TASK_EVENT_RETENTION_DAYS="$TASK_RETENTION_DEFAULT_EVENT_DAYS"
+      if [ "$TASK_EVENT_RETENTION_DAYS" -lt "$TASK_HISTORY_RETENTION_DAYS" ]; then
+        TASK_EVENT_RETENTION_DAYS="$TASK_HISTORY_RETENTION_DAYS"
+      fi
+      TASK_RETENTION_CONFIG_MESSAGE="$TASK_RETENTION_CONFIG_MESSAGE; WARN: invalid retention.eventDays=${event_days}; using $TASK_EVENT_RETENTION_DAYS days"
+    else
+      TASK_EVENT_RETENTION_DAYS="$event_days"
     fi
   }
 
@@ -1624,8 +1639,8 @@ sql_escape() {
   printf '%s' "$1" | sed "s/'/''/g"
 }
 # Remove terminal task rows older than the configured history retention.
-# Only processed_comments task data is removed; conversation_messages keeps
-# message IDs so an old GitHub trigger cannot be rediscovered and requeued.
+# Lifecycle events have an independent, longer retention so task history remains
+# queryable after processed_comments rows are pruned.
 cleanup_expired_tasks() {
   [ -f "$DB" ] || return 0
 
@@ -1643,7 +1658,27 @@ cleanup_expired_tasks() {
     log "WARN: task retention cleanup returned unexpected result: $deleted"
   fi
 
+  local has_event_store events_deleted
+  has_event_store="$(sqlite3 "$DB" "SELECT 1 FROM sqlite_master WHERE type='table' AND name='task_events' LIMIT 1;" 2>/dev/null || true)"
+  if [ "$has_event_store" = "1" ]; then
+    events_deleted="$(sqlite3 "$DB" "
+      DELETE FROM task_events
+      WHERE datetime(occurredAt) < datetime('now', '-${TASK_EVENT_RETENTION_DAYS} days')
+        AND NOT EXISTS (
+          SELECT 1
+          FROM processed_comments AS active_task
+          WHERE active_task.commentId = task_events.taskId
+            AND active_task.status IN ('queued', 'running', 'waiting_children', 'blocked_user', 'delivery_pending')
+        );
+      SELECT changes();
+    " 2>>"$LOG" | tail -n 1)" || events_deleted=""
 
+    if [[ "${events_deleted:-}" =~ ^[0-9]+$ ]] && [ "$events_deleted" -gt 0 ]; then
+      log "task event retention cleanup: removed $events_deleted event(s) older than ${TASK_EVENT_RETENTION_DAYS} days"
+    elif [ -n "${events_deleted:-}" ] && ! [[ "$events_deleted" =~ ^[0-9]+$ ]]; then
+      log "WARN: task event retention cleanup returned unexpected result: $events_deleted"
+    fi
+  fi
 }
 
 
