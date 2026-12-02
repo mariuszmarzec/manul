@@ -13,12 +13,10 @@ import datetime as dt
 import json
 import os
 import shutil
-import signal
 import subprocess
 import sys
 from pathlib import Path
 from typing import Any
-from urllib.parse import quote
 
 
 VERSION = 1
@@ -115,16 +113,16 @@ class Doctor:
         self.config = loaded
         self.add("configuration", "ok", "config.json is valid JSON", path=str(self.config_path))
 
+        automation = loaded.get("automation") if isinstance(loaded.get("automation"), dict) else {}
         runtime = os.environ.get(
             "AGENT_RUNTIME",
-            os.environ.get("MANUL_AGENT_RUNTIME", str(loaded.get("automation", {}).get("agentRuntime", "openclaw"))),
+            os.environ.get("MANUL_AGENT_RUNTIME", str(automation.get("agentRuntime", "openclaw"))),
         )
         if runtime not in {"openclaw", "opencode", "codex", "claude-code"}:
             self.add("agent runtime", "fail", "Configured agent runtime is unsupported", runtime=runtime)
         else:
             self.add("agent runtime", "ok", f"Agent runtime: {runtime}", runtime=runtime)
 
-        automation = loaded.get("automation") if isinstance(loaded.get("automation"), dict) else {}
         max_workers = automation.get("maxConcurrentTasks", 1)
         if not isinstance(max_workers, int) or isinstance(max_workers, bool) or max_workers < 1:
             self.add("worker configuration", "fail", "automation.maxConcurrentTasks must be a positive integer")
@@ -394,7 +392,8 @@ class Doctor:
         selections = ["commentId", "status"]
         for name in optional:
             selections.append(f'"{name}"' if name in columns else f'NULL AS "{name}"')
-        query = "SELECT " + ", ".join(selections) + " FROM processed_comments WHERE status='running' ORDER BY createdAt"
+        order_by = "createdAt" if "createdAt" in columns else "commentId"
+        query = "SELECT " + ", ".join(selections) + f" FROM processed_comments WHERE status='running' ORDER BY \"{order_by}\""
         rows = connection.execute(query).fetchall()
         if not rows:
             self.add("running tasks", "ok", "No task is currently marked running", count=0)
