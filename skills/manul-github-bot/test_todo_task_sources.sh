@@ -699,6 +699,11 @@ assert_rc "explicit repository outside the global list is rejected" "1" "$resolu
 assert_contains "global allowlist rejection is reported without requiring catalog membership" "$(cat "$TEST_DIR/not-allowlisted.log")" "excluded by the global .repositories list"
 
 resolution_rc=0
+todo_task_resolve_repository "$LOCAL_SOURCE" '{"id":100,"description":"/manul What is happening in https://github.com/other-owner/private-repo?"}' 2>"$TEST_DIR/not-allowlisted-question.log" >/dev/null || resolution_rc=$?
+assert_rc "a question with an explicit disallowed GitHub target remains repository-scoped" "1" "$resolution_rc"
+assert_contains "a question cannot bypass the explicit repository allowlist" "$(cat "$TEST_DIR/not-allowlisted-question.log")" "excluded by the global .repositories list"
+
+resolution_rc=0
 HOME="$MISSING_CATALOG_HOME" todo_task_resolve_repository "$LOCAL_SOURCE" '{"id":99,"description":"/manul answer a general question"}' 2>"$TEST_DIR/no-catalog-alias.log" >/dev/null || resolution_rc=$?
 assert_rc "missing catalog disables alias routing and leaves the repository unresolved" "3" "$resolution_rc"
 assert_contains "missing catalog explains that only alias routing is disabled" "$(cat "$TEST_DIR/no-catalog-alias.log")" "alias routing is disabled"
@@ -918,7 +923,7 @@ assert_eq "remote source persists alias provenance" "remote project" "$(jq -r '.
 cat > "$TEST_DIR/remote-question.json" <<'JSON'
 [
   {"id":590,"ownerId":4,"description":"/manul Jaki dzisiaj dzień tygodnia?","addedTime":"2026-10-01T10:00:00","modifiedTime":"2026-10-01T10:00:00","parentTaskId":null,"subTasks":[],"isToDo":true,"priority":1,"scheduler":null,"shares":[{"userId":"77","permission":"EDITOR_AND_VIEWER"}]},
-  {"id":591,"ownerId":4,"description":"/manul daj znać czy żyjesz","addedTime":"2026-10-01T10:01:00","modifiedTime":"2026-10-01T10:01:00","parentTaskId":null,"subTasks":[],"isToDo":true,"priority":1,"scheduler":null,"shares":[{"userId":"77","permission":"EDITOR_AND_VIEWER"}]}
+  {"id":591,"ownerId":4,"description":"/manul Manul czytasz to?","addedTime":"2026-10-01T10:01:00","modifiedTime":"2026-10-01T10:01:00","parentTaskId":null,"subTasks":[],"isToDo":true,"priority":1,"scheduler":null,"shares":[{"userId":"77","permission":"EDITOR_AND_VIEWER"}]}
 ]
 JSON
 REMOTE_QUESTION_SOURCE='{"type":"todo_remote_mcp","repositories":["owner/remote"],"manulUserIdEnv":"MANUL_USER_ID","url":"{env:FITEO_BASE_URL}/mcp","tokenEnv":"FITEO_MANUL_PAT","shareUserIdEnv":"FITEO_MANUL_SHARE_USER_ID"}'
@@ -928,6 +933,14 @@ REMOTE_QUESTION_SOURCE='{"type":"todo_remote_mcp","repositories":["owner/remote"
 HOST_REPOSITORY_CATALOG="$SKILLS_DIR/globalskills-repository/project-repositories.json"
 mkdir -p "$(dirname "$HOST_REPOSITORY_CATALOG")"
 cp "$TODO_TASK_REPOSITORY_CATALOG" "$HOST_REPOSITORY_CATALOG"
+# Reproduce the regression: "Manul" is also a project alias whose repository
+# is deliberately absent from this source's global allowlist.
+jq --arg name "mariuszmarzec/manul" '
+  .repositories = ((.repositories // [])
+    | map(select(.name != $name))
+    + [{name:$name,aliases:["manul"]}])
+' "$HOST_REPOSITORY_CATALOG" > "$TEST_DIR/catalog-with-manul-alias.json"
+mv "$TEST_DIR/catalog-with-manul-alias.json" "$HOST_REPOSITORY_CATALOG"
 SAVED_TODO_TASK_REPOSITORY_CATALOG="$TODO_TASK_REPOSITORY_CATALOG"
 unset TODO_TASK_REPOSITORY_CATALOG
 assert_eq "default Todo repository catalog resolves from ~/.agents/skills" "$HOST_REPOSITORY_CATALOG" "$(HOME="$SKILLS_HOME" todo_task_repository_catalog_path)"
@@ -937,6 +950,7 @@ remote_question_tasks="$(HOME="$SKILLS_HOME" task_source_todo_remote_poll "$REMO
 assert_eq "remote informational questions are queued without a repository" "2" "$(printf '%s\n' "$remote_question_tasks" | sed '/^$/d' | wc -l | tr -d ' ')"
 assert_eq "remote informational questions use ANSWER actions" "[\"ANSWER\",\"ANSWER\"]" "$(jq -c 'map(.action)' <<<"$(printf '%s\n' "$remote_question_tasks" | jq -s '.')")"
 assert_eq "remote informational questions use answer execution" "[\"answer\",\"answer\"]" "$(jq -c '[.[].execution.kind]' <<<"$(printf '%s\n' "$remote_question_tasks" | jq -s '.')")"
+assert_eq "remote informational questions have no repository metadata even when an agent-name alias matches" "[true,true]" "$(jq -c '[.[] | (.metadata.repository == null)]' <<<"$(printf '%s\n' "$remote_question_tasks" | jq -s '.')")"
 assert_eq "remote informational questions do not create repository blockers" "[0,0]" "$(jq -c '[.[].subTasks | length]' "$TODO_MCP_FIXTURE")"
 
 # A remote implementation request without a repository still asks for owner/repo.
