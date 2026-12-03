@@ -579,7 +579,7 @@ fi
 # Refresh the current instance's Fiteo identity for each task. The source
 # variable names are instance-scoped; the shared MCP configuration still uses
 # the established FITEO_MANUL_* / MANUL_USER_ID names inside this isolated process.
-source "$SCRIPT_DIR/manul-env.sh"
+source "$MANUL_SCRIPT_DIR/manul-env.sh"
 manul_env_export_fiteo_mcp_aliases "$MANUL_DIR" || {
     echo "ERROR: could not load instance-scoped Fiteo credentials" >&2
     exit 1
