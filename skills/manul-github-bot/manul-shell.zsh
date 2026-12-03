@@ -24,7 +24,20 @@
 #     never re-enables automation.
 
 MANUL_CANONICAL_DIR="${MANUL_CANONICAL_DIR:-$HOME/.manul-repo/skills/manul-github-bot}"
-MANUL_INSTANCE_NAME="${MANUL_INSTANCE_NAME:-manul}"
+if [[ -z "${MANUL_INSTANCE_NAME:-}" ]]; then
+    _manul_instance_path="${MANUL_RUNTIME_DIR:-${MANUL_DIR:-$HOME/.manul}}"
+    _manul_instance_name=""
+    case "$_manul_instance_path" in
+        "$HOME"/.*) _manul_instance_name="${_manul_instance_path#"$HOME"/.}" ;;
+    esac
+    [[ "$_manul_instance_name" != */* ]] || _manul_instance_name=""
+    if [[ "$_manul_instance_name" =~ ^[a-z][a-z0-9_]{0,30}$ ]]; then
+        MANUL_INSTANCE_NAME="$_manul_instance_name"
+    else
+        MANUL_INSTANCE_NAME="manul"
+    fi
+    unset _manul_instance_path _manul_instance_name
+fi
 MANUL_RUNTIME_DIR="${MANUL_RUNTIME_DIR:-$HOME/.$MANUL_INSTANCE_NAME}"
 MANUL_INSTALLER="$MANUL_CANONICAL_DIR/install-manul.sh"
 MANUL_REPAIR="$MANUL_CANONICAL_DIR/repair-manul-runtime.sh"

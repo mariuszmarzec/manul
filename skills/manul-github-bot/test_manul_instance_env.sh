@@ -63,6 +63,22 @@ cat >> "$ENV_FILE" <<'FOREIGN'
 FITEO_MANUL_PAT=foreign-manul-token
 MANUL_USER_ID=999
 FOREIGN
+# Bootstrap must scrub credentials from a copied .env file, not just hide
+# them when the file is loaded into a process.
+if HOME="$TEST_HOME" MANUL_INSTANCE_NAME=serval \
+  env -u FITEO_BASE_URL -u FITEO_SERVAL_PAT -u FITEO_SERVAL_USERNAME \
+      -u FITEO_SERVAL_PASSWORD -u FITEO_SERVAL_SHARE_USER_ID -u SERVAL_USER_ID \
+      -u FITEO_MANUL_PAT -u MANUL_USER_ID \
+  bash -c 'source "$1/manul-env.sh"; manul_env_bootstrap "$HOME/.serval" >/dev/null' _ "$SCRIPT_DIR"; then
+  ! grep -Eq '^(FITEO_MANUL_|MANUL_USER_ID=)' "$ENV_FILE" || {
+    echo "FAIL: Serval bootstrap left foreign Manul credentials on disk" >&2
+    exit 1
+  }
+  echo "PASS: Serval bootstrap removes foreign Fiteo credentials from its .env"
+else
+  echo "FAIL: Serval bootstrap did not clean its runtime .env" >&2
+  exit 1
+fi
 if HOME="$TEST_HOME" MANUL_INSTANCE_NAME=serval \
   env -u FITEO_BASE_URL -u FITEO_SERVAL_PAT -u FITEO_SERVAL_USERNAME \
       -u FITEO_SERVAL_PASSWORD -u FITEO_SERVAL_SHARE_USER_ID -u SERVAL_USER_ID \

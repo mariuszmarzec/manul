@@ -242,9 +242,34 @@ EOF
     mv -- "$refreshed_file" "$env_file" || { rm -f -- "$refreshed_file"; return 1; }
   fi
 
-  # Persist only the allowlisted Manul-owned Fiteo values needed by unattended
-  # poller/watchdog tasks. A pre-existing PAT remains when it is not in this
-  # shell; the operator's FITEO_PAT is removed above and never copied.
+  # A runtime .env may have been copied from another instance. Remove
+  # foreign Fiteo namespaces on disk, not just when loading them into a process.
+  local instance_upper
+  instance_upper="$(manul_env_instance_upper "$runtime_dir")"
+  refreshed_file="$(mktemp "$runtime_dir/.env.XXXXXX")" || return 1
+  if ! awk -v instance_upper="$instance_upper" '
+    {
+      candidate = $0
+      sub(/^[[:space:]]*/, "", candidate)
+      sub(/^export[[:space:]]+/, "", candidate)
+      name = ""
+      if (match(candidate, /^[A-Za-z_][A-Za-z0-9_]*=/)) {
+        name = substr(candidate, 1, index(candidate, "=") - 1)
+      }
+      if (name ~ /^FITEO_[A-Z][A-Z0-9_]*_(USERNAME|PASSWORD|PAT|SHARE_USER_ID)$/ &&
+          name !~ ("^FITEO_" instance_upper "_(USERNAME|PASSWORD|PAT|SHARE_USER_ID)$")) next
+      if (name ~ /^[A-Z][A-Z0-9_]*_USER_ID$/ && name != instance_upper "_USER_ID") next
+      print
+    }
+  ' "$env_file" > "$refreshed_file"; then
+    rm -f -- "$refreshed_file"
+    return 1
+  fi
+  chmod 600 "$refreshed_file" || { rm -f -- "$refreshed_file"; return 1; }
+  mv -- "$refreshed_file" "$env_file" || { rm -f -- "$refreshed_file"; return 1; }
+
+  # Persist only the allowlisted Fiteo values for this runtime. A pre-existing
+  # current-instance PAT remains when absent from the shell; FITEO_PAT is never copied.
   manul_env_persist_integration_values "$runtime_dir" "$env_file" || {
     echo "ERROR: could not persist Manul-owned integration values." >&2
     return 1

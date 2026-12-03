@@ -448,6 +448,13 @@ shell_quote() {
 }
 WATCHDOG_COMMAND="MANUL_INSTANCE_NAME=$(shell_quote "$MANUL_INSTANCE_NAME") MANUL_RUNTIME_DIR=$(shell_quote "$RUNTIME_DIR") MANUL_DIR=$(shell_quote "$RUNTIME_DIR") MANUL_CANONICAL_DIR=$(shell_quote "$CANONICAL_DIR") $(shell_quote "$RUNTIME_DIR/watchdog.sh")"
 WATCHDOG_CRON="*/5 * * * * $WATCHDOG_COMMAND"
+LEGACY_WATCHDOG_CRON="*/5 * * * * $RUNTIME_DIR/watchdog.sh"
+if crontab -l 2>/dev/null | grep -Fxq "$LEGACY_WATCHDOG_CRON"; then
+    # Replace the pre-multi-instance watchdog row instead of leaving two
+    # schedulers for the same runtime after the first upgrade.
+    crontab -l 2>/dev/null | grep -Fxv "$LEGACY_WATCHDOG_CRON" | crontab - || \
+        fail "Could not migrate the legacy watchdog cron entry"
+fi
 if crontab -l 2>/dev/null | grep -qF "$WATCHDOG_CRON"; then
     echo
     echo "[5/7] Watchdog cron already installed"
