@@ -108,13 +108,13 @@ CLI_HOME="$TEST_DIR/named-cli-home"
 CLI_RUNTIME="$CLI_HOME/.serval"
 CLI_INSTANCE_TEST_CAPTURE="$TEST_DIR/named-instance-dispatch.log"
 mkdir -p "$CLI_HOME/.manul" "$CLI_RUNTIME/state"
-printf 'serval\\n' > "$CLI_RUNTIME/.manul-instance"
+printf 'serval\n' > "$CLI_RUNTIME/.manul-instance"
 for entry in manul-daemon.sh manul-status.sh manul-query.sh manul-comments-remove.sh manul-monitor.sh; do
     : > "$CLI_RUNTIME/$entry"
 done
 cat > "$CLI_CANONICAL/start-manul-automation.sh" <<'STUB'
 #!/usr/bin/env bash
-printf '%s|%s|%s|%s\\n' "$MANUL_INSTANCE_NAME" "$MANUL_RUNTIME_DIR" "$MANUL_DIR" "$1" > "$MANUL_INSTANCE_TEST_CAPTURE"
+printf '%s|%s|%s|%s\n' "$MANUL_INSTANCE_NAME" "$MANUL_RUNTIME_DIR" "$MANUL_DIR" "$1" > "$MANUL_INSTANCE_TEST_CAPTURE"
 STUB
 chmod +x "$CLI_CANONICAL/start-manul-automation.sh"
 export MANUL_INSTANCE_TEST_CAPTURE="$CLI_INSTANCE_TEST_CAPTURE"
