@@ -220,7 +220,7 @@ todo_task_resolve_repository_static() {
         echo "Todo task contains an unmapped repository/project slug '$requested_slug'; semantic routing is required" >&2
         return 1
       fi
-    done < <(grep -Eo '(repo|repository)[[:space:]:=]+[A-Za-z0-9_-]+([.][A-Za-z0-9_-]+)*(/[A-Za-z0-9_-]+([.][A-Za-z0-9_-]+)*)?' <<<"$description" | awk '{print $NF}' | tr '[:upper:]' '[:lower:]' | sort -u)
+    done < <(grep -Eio '(repo|repository)[[:space:]:=]+[A-Za-z0-9_-]+([.][A-Za-z0-9_-]+)*(/[A-Za-z0-9_-]+([.][A-Za-z0-9_-]+)*)?' <<<"$description" | awk '{print $NF}' | tr '[:upper:]' '[:lower:]' | sort -u)
   fi
 
   if [ "$direct_match_count" -eq 1 ]; then
@@ -287,7 +287,20 @@ todo_task_resolve_repository_static() {
 # prompt asks only for repository-name inference from the task, allowlist,
 # project catalog and installed skills.
 todo_task_resolve_repository() {
-  local source_json="$1" task_json="$2" static_output static_rc agent_output agent_rc request_json
+  local source_json="$1" task_json="$2" static_output static_rc agent_output agent_rc request_json source_type
+  source_type="$(jq -r '.type // empty' <<<"$source_json")"
+
+  # Decide whether a Todo task needs a repository before attempting exact-name
+  # or catalog-alias matching. A conversational mention of "Manul" can itself
+  # match a project alias (including one outside the allowlist); that must not
+  # turn an ordinary question into a repository authorization failure.
+  if [[ "$source_type" == "todo_local_mcp" || "$source_type" == "todo_remote_mcp" ]] &&
+     declare -F todo_task_is_answer_request >/dev/null 2>&1 &&
+     todo_task_is_answer_request "$task_json"; then
+    echo "Todo task is an informational answer; no repository is required" >&2
+    return 3
+  fi
+
   static_output="$(todo_task_resolve_repository_static "$source_json" "$task_json" 2>&1)"
   static_rc=$?
   if [ "$static_rc" -eq 0 ]; then
@@ -298,13 +311,6 @@ todo_task_resolve_repository() {
   # Explicitly named but disallowed GitHub repositories are authorization
   # errors, not ambiguities. Never let the model substitute another target.
   if [[ "$static_output" == *"excluded by"* ]]; then
-    printf '%s\n' "$static_output" >&2
-    return "$static_rc"
-  fi
-
-  if { [ "$static_rc" -eq 1 ] || [ "$static_rc" -eq 3 ]; } &&
-     declare -F todo_task_is_answer_request >/dev/null 2>&1 &&
-     todo_task_is_answer_request "$task_json"; then
     printf '%s\n' "$static_output" >&2
     return "$static_rc"
   fi
@@ -656,6 +662,23 @@ todo_task_is_answer_request() {
     [task_descriptions] | join("\n")
   ' <<<"$task_json")" || return 1
   [ -n "$(printf '%s' "$description" | tr -d '[:space:]')" ] || return 1
+
+  # Explicit repository identifiers keep a question repository-scoped. This
+  # prevents the answer fast path from bypassing the global allowlist when a
+  # user names a GitHub URL, owner/repo, or a configured short repo name.
+  if grep -Eiq 'https?://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+|(^|[^[:alnum:]_.-])[A-Za-z][A-Za-z0-9_.-]*/[A-Za-z0-9_.-]+([^[:alnum:]_.-]|$)' <<<"$description"; then
+    return 1
+  fi
+  local requested_repo
+  while IFS= read -r requested_repo; do
+    [ -n "$requested_repo" ] || continue
+    case "$requested_repo" in
+      is|are|am|was|were|be|being|been|for|in|to|of|this|that|the|a|an|my|our|your|which|what|why|how|should|could|would|can|do|does|did|need|needed|use|used|please|with|on|about|available|required|necessary|any|all|one|another|now|not)
+        continue
+        ;;
+    esac
+    return 1
+  done < <(grep -Eo '(repo|repository)[[:space:]:=]+[A-Za-z0-9_-]+([.][A-Za-z0-9_-]+)*(/[A-Za-z0-9_-]+([.][A-Za-z0-9_-]+)*)?' <<<"$description" | awk '{print tolower($NF)}' | sort -u)
 
   # Explicit implementation, investigation, verification and delivery requests
   # must never be downgraded to informational answers, even when phrased as

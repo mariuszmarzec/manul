@@ -108,9 +108,16 @@ tree done only after that read-back succeeds.
 
 Implementation and repository-investigation tasks use
 `execution.kind=repository` and a normal leased repository workspace. Their
-repository target set may contain one or more allowlisted repositories. The
-intake path keeps deterministic URL/full-name/slug/alias matching as a fast
-path. If a nickname is not present in the catalog, or the task contains
+repository target set may contain one or more allowlisted repositories. For
+Todo tasks, intake first decides whether the request needs a repository at all.
+Clear informational/conversational questions are routed directly to the
+read-only answer execution before repository-name or catalog-alias matching, so
+mentioning the agent name "Manul" cannot accidentally select a project alias.
+Explicit GitHub URLs, `owner/repo` references, configured `repo <name>`
+targets, Team actions, and implementation/investigation/verification/delivery
+requests remain repository-scoped and must pass the global allowlist. The
+intake path then keeps deterministic URL/full-name/slug/alias matching as a
+fast path. If a nickname is not present in the catalog, or the task contains
 multiple plausible repository references, Manul invokes a one-shot
 `repository_resolver` intake through the normal AgentExecutionController ->
 AgentExecutor -> OpenCodeAdapter boundary before starting any coding agent.
