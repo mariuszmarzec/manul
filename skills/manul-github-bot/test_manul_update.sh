@@ -20,7 +20,7 @@ assert_contains() {
 echo "=== CLI repairs CRLF script launchers ==="
 CRLF_CANONICAL="$TEST_DIR/crlf-canonical"
 CRLF_RUNTIME="$TEST_DIR/crlf-runtime"
-mkdir -p "$CRLF_CANONICAL" "$CRLF_RUNTIME"
+mkdir -p "$CRLF_CANONICAL" "$CRLF_RUNTIME" "$TEST_DIR/crlf-home"
 cp "$SCRIPT_DIR/manul-shell.zsh" "$CRLF_CANONICAL/manul-shell.zsh"
 cp "$SCRIPT_DIR/normalize-script-line-endings.py" "$CRLF_CANONICAL/normalize-script-line-endings.py"
 printf '#!/usr/bin/env bash\r\nprintf "daemon-launch-ok\\n"\r\n' > "$CRLF_CANONICAL/manul-daemon.sh"
@@ -29,8 +29,8 @@ for entry in manul-daemon.sh manul-status.sh manul-query.sh manul-comments-remov
     [ -e "$CRLF_RUNTIME/$entry" ] || : > "$CRLF_RUNTIME/$entry"
 done
 CRLF_OUTPUT="$(
-    MANUL_CANONICAL_DIR="$CRLF_CANONICAL" MANUL_RUNTIME_DIR="$CRLF_RUNTIME" \
-    bash -c '
+    HOME="$TEST_DIR/crlf-home" MANUL_CANONICAL_DIR="$CRLF_CANONICAL" MANUL_RUNTIME_DIR="$CRLF_RUNTIME" \
+    zsh -c '
         source "$MANUL_CANONICAL_DIR/manul-shell.zsh"
         manul-ensure-runtime
         "$MANUL_CANONICAL_DIR/manul-daemon.sh"
@@ -94,13 +94,38 @@ STUB
 chmod +x "$CLI_CANONICAL/update-manul.sh"
 export MANUL_UPDATE_TEST_CAPTURE="$TEST_DIR/update-dispatch.log"
 : > "$MANUL_UPDATE_TEST_CAPTURE"
-MANUL_CANONICAL_DIR="$CLI_CANONICAL" MANUL_RUNTIME_DIR="$TEST_DIR/no-runtime" bash -c '
+HOME="$TEST_DIR/empty-cli-home" MANUL_CANONICAL_DIR="$CLI_CANONICAL" MANUL_RUNTIME_DIR="$TEST_DIR/no-runtime" zsh -c '
     source "$MANUL_CANONICAL_DIR/manul-shell.zsh"
     manul --update --dry-run
     manul update
 '
 assert_eq "manul --update dispatches to the canonical updater" "--dry-run" "$(sed -n '1p' "$MANUL_UPDATE_TEST_CAPTURE")"
 assert_eq "manul update shorthand dispatches to the canonical updater" "" "$(sed -n '2p' "$MANUL_UPDATE_TEST_CAPTURE")"
+
+echo
+echo "=== named instance shell command registration ==="
+CLI_HOME="$TEST_DIR/named-cli-home"
+CLI_RUNTIME="$CLI_HOME/.serval"
+CLI_INSTANCE_TEST_CAPTURE="$TEST_DIR/named-instance-dispatch.log"
+mkdir -p "$CLI_HOME/.manul" "$CLI_RUNTIME/state"
+printf 'serval\\n' > "$CLI_RUNTIME/.manul-instance"
+for entry in manul-daemon.sh manul-status.sh manul-query.sh manul-comments-remove.sh manul-monitor.sh; do
+    : > "$CLI_RUNTIME/$entry"
+done
+cat > "$CLI_CANONICAL/start-manul-automation.sh" <<'STUB'
+#!/usr/bin/env bash
+printf '%s|%s|%s|%s\\n' "$MANUL_INSTANCE_NAME" "$MANUL_RUNTIME_DIR" "$MANUL_DIR" "$1" > "$MANUL_INSTANCE_TEST_CAPTURE"
+STUB
+chmod +x "$CLI_CANONICAL/start-manul-automation.sh"
+export MANUL_INSTANCE_TEST_CAPTURE="$CLI_INSTANCE_TEST_CAPTURE"
+HOME="$CLI_HOME" MANUL_CANONICAL_DIR="$CLI_CANONICAL" MANUL_RUNTIME_DIR="$CLI_HOME/.manul" zsh -c '
+    source "$MANUL_CANONICAL_DIR/manul-shell.zsh"
+    serval status
+    [[ "$MANUL_INSTANCE_NAME" == "manul" ]]
+    [[ "$MANUL_RUNTIME_DIR" == "$HOME/.manul" ]]
+    [[ "$MANUL_DIR" == "$HOME/.manul" ]]
+'
+assert_eq "named instance command uses its isolated runtime and restores the default context" "serval|$CLI_RUNTIME|$CLI_RUNTIME|status" "$(cat "$CLI_INSTANCE_TEST_CAPTURE")"
 
 echo
 echo "=== fast-forward update and deployment ==="
@@ -153,7 +178,7 @@ assert_contains "updater passes the existing runtime directory" "$(cat "$INSTALL
 assert_contains "updater passes the pre-update source SHA to the installer" "$(cat "$INSTALL_LOG")" "previous_sha=$(git -C "$CHECKOUT" rev-parse HEAD^)"
 assert_eq "updater does not pass destructive initialization flags" "" "$(sed -n 's/^args=//p' "$INSTALL_LOG")"
 [ -f "$RUNTIME/.enabled" ] && ok "updater leaves automation enabled without restarting it" || bad "updater leaves automation enabled without restarting it"
-assert_contains "updater reports that it did not restart the daemon" "$(cat "$TEST_DIR/update.log")" "daemon was not stopped or restarted"
+assert_contains "updater reports that it did not restart any daemon" "$(cat "$TEST_DIR/update.log")" "No daemon was stopped or restarted"
 
 echo
 echo "=== fail-closed update guards ==="
