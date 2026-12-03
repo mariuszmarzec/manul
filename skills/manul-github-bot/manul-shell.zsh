@@ -176,7 +176,7 @@ manul-monitor() {
 # stored in the runtime's ownership marker.
 manul-register-instance-command() {
     local instance="$1"
-    [[ "$instance" =~ '^[a-z][a-z0-9_]{0,30}$' ]] || return 1
+    [[ "$instance" =~ ^[a-z][a-z0-9_]{0,30}$ ]] || return 1
     [[ "$instance" == "manul" ]] && return 0
     eval "$instance() {
         (

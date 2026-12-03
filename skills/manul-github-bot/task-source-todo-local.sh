@@ -59,7 +59,7 @@ task_source_todo_local_poll() {
   while IFS= read -r task_json; do
     [ -n "$task_json" ] || continue
     todo_task_is_active "$task_json" || continue
-    todo_task_has_local_trigger "$task_json" "$(jq -r '.trigger // \"/manul\"' <<<"$source_json")" || continue
+    todo_task_has_local_trigger "$task_json" "$(jq -r '.trigger // "/manul"' <<<"$source_json")" || continue
     task_id="$(jq -r '.id // "unknown"' <<<"$task_json")"
     local resolution_output resolution_rc task_fingerprint source_id update_status update_summary update_receipt
     task_fingerprint="$(todo_task_fingerprint "$task_json")" || continue
