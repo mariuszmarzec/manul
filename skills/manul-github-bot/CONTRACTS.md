@@ -688,11 +688,19 @@ trigger or task-selection rule:
 
 Todo Local and Todo Remote route a normal `/manul <request>` from the
 complete task tree: the root description and every nested subtask description
-are considered together. Jira tasks use the issue summary and complete
-description with the same resolver. A GitHub repository URL, an exact
-configured `owner/repo` reference, a configured short name written as
-`repo <name>` or `repository <name>`, or an unambiguous catalog alias can be
-resolved deterministically. Short names are matched only against the final
+are considered together. Before resolving repository names or catalog aliases,
+Todo intake classifies whether a clear informational/conversational request
+needs any repository. Such a request becomes `action=ANSWER` with an empty
+repository target; an incidental match on the agent name or another ordinary
+word must not override that decision. Explicit GitHub URLs, `owner/repo`
+references, configured `repo <name>`/`repository <name>` targets, Team
+actions, and implementation/investigation/verification/delivery intent remain
+repository-scoped, including when phrased as questions, and must pass the
+global allowlist. Jira tasks use the issue summary and complete description
+with the repository resolver and retain their configured-repository fallback.
+A GitHub repository URL, an exact configured `owner/repo` reference, a
+configured short name written as `repo <name>` or `repository <name>`, or an
+unambiguous catalog alias can be resolved deterministically. Short names are matched only against the final
 segment of the top-level `.repositories` allowlist; for example, `repo todo`
 selects `mariuszmarzec/todo` when that is the unique configured repository
 ending in `todo`. The project catalog is not needed for URL, full-name, or
