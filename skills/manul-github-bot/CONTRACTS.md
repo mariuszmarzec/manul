@@ -700,8 +700,9 @@ global allowlist. Jira tasks use the issue summary and complete description
 with the repository resolver and retain their configured-repository fallback.
 A GitHub repository URL, an exact configured `owner/repo` reference, a
 configured short name written as `repo <name>` or `repository <name>`, or an
-unambiguous catalog alias can be resolved deterministically. Short names are matched only against the final
-segment of the top-level `.repositories` allowlist; for example, `repo todo`
+unambiguous catalog alias can be resolved deterministically. Short names are
+matched only against the final segment of the top-level `.repositories`
+allowlist; for example, `repo todo`
 selects `mariuszmarzec/todo` when that is the unique configured repository
 ending in `todo`. The project catalog is not needed for URL, full-name, or
 configured short-name routing. When references are ambiguous or a natural
