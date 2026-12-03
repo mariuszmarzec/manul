@@ -25,11 +25,13 @@ write_instance_config() {
       .trigger = $trigger
       | if (.taskSources | type) == "array" then
           .taskSources |= map(
-            if .type == "todo_remote_mcp" then
-              .tokenEnv = $tokenEnv
-              | .manulUserIdEnv = $userIdEnv
-              | .shareUserIdEnv = $shareUserIdEnv
-            else . end
+            .trigger = $trigger
+            | if .type == "todo_remote_mcp" then
+                .tokenEnv = $tokenEnv
+                | .userIdEnv = $userIdEnv
+                | .manulUserIdEnv = $userIdEnv
+                | .shareUserIdEnv = $shareUserIdEnv
+              else . end
           )
         else . end
     ' "$runtime_dir/config.json" > "$config_tmp"; then

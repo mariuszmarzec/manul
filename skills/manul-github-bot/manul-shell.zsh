@@ -179,12 +179,18 @@ manul-register-instance-command() {
     [[ "$instance" =~ ^[a-z][a-z0-9_]{0,30}$ ]] || return 1
     [[ "$instance" == "manul" ]] && return 0
     eval "$instance() {
-        (
-            export MANUL_INSTANCE_NAME='$instance'
-            export MANUL_RUNTIME_DIR=\"\$HOME/.$instance\"
-            export MANUL_DIR=\"\$HOME/.$instance\"
-            manul \"\$@\"
-        )
+        local _manul_previous_instance=\"\$MANUL_INSTANCE_NAME\"
+        local _manul_previous_runtime=\"\$MANUL_RUNTIME_DIR\"
+        local _manul_previous_dir=\"\$MANUL_DIR\"
+        export MANUL_INSTANCE_NAME='$instance'
+        export MANUL_RUNTIME_DIR=\"\$HOME/.$instance\"
+        export MANUL_DIR=\"\$HOME/.$instance\"
+        manul \"\$@\"
+        local _manul_status=\$?
+        export MANUL_INSTANCE_NAME=\"\$_manul_previous_instance\"
+        export MANUL_RUNTIME_DIR=\"\$_manul_previous_runtime\"
+        export MANUL_DIR=\"\$_manul_previous_dir\"
+        return \$_manul_status
     }"
 }
 

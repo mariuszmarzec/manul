@@ -18,8 +18,11 @@ manul_env_instance_name() {
   local runtime_dir="${1:-${MANUL_DIR:-$HOME/.manul}}"
   local name="${MANUL_INSTANCE_NAME:-}"
   if [[ ! "$name" =~ ^[a-z][a-z0-9_]*$ ]]; then
-    name="${runtime_dir##*/}"
-    name="${name#.}"
+    name=""
+    case "$runtime_dir" in
+      "$HOME"/.*) name="${runtime_dir#"$HOME"/.}" ;;
+    esac
+    [[ "$name" != */* ]] || name=""
   fi
   [[ "$name" =~ ^[a-z][a-z0-9_]*$ ]] || name="manul"
   printf '%s' "$name"
@@ -77,8 +80,9 @@ manul_env_file() {
 
 manul_env_load() {
   local runtime_dir="${1:-${MANUL_DIR:-$HOME/.manul}}"
-  local env_file
+  local env_file instance_upper
   manul_env_isolate_instance "$runtime_dir"
+  instance_upper="$(manul_env_instance_upper "$runtime_dir")"
   env_file="$(manul_env_file "$runtime_dir")"
 
   [ -f "$env_file" ] || return 0
@@ -93,7 +97,7 @@ manul_env_load() {
   # The Manul file supplies only values absent from the inherited environment;
   # it can never replace PATH, even if an older version wrote one here.
   # shellcheck disable=SC1090
-  . <(awk '
+  . <(awk -v instance_upper="$instance_upper" '
     BEGIN {
       for (name in ENVIRON) inherited[name] = 1
       # These are host/provider-owned settings. They must come from the
@@ -109,6 +113,9 @@ manul_env_load() {
       if (match(candidate, /^[A-Za-z_][A-Za-z0-9_]*=/)) {
         name = substr(candidate, 1, index(candidate, "=") - 1)
       }
+      if (name ~ /^FITEO_[A-Z][A-Z0-9_]*_(USERNAME|PASSWORD|PAT|SHARE_USER_ID)$/ &&
+          name !~ ("^FITEO_" instance_upper "_(USERNAME|PASSWORD|PAT|SHARE_USER_ID)$")) next
+      if (name ~ /^[A-Z][A-Z0-9_]*_USER_ID$/ && name != instance_upper "_USER_ID") next
       if (name == "PATH" || (name != "" && name in shell_owned) ||
           (name != "" && name in inherited)) next
       if ($0 ~ /^[[:space:]]*(export[[:space:]]+)?TODO_LOCAL_MCP_TOKEN=/) next

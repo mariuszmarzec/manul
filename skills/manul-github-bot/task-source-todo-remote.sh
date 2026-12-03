@@ -43,7 +43,7 @@ todo_source_remote_config() {
     return 2
   }
 
-  manul_user_id_env="$(jq -r '.manulUserIdEnv // empty' <<<"$source_json")"
+  manul_user_id_env="$(jq -r '.manulUserIdEnv // .userIdEnv // empty' <<<"$source_json")"
   if [ -n "$manul_user_id_env" ]; then
     [[ "$manul_user_id_env" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || {
       echo "task-source: manulUserIdEnv must be a valid environment variable name" >&2

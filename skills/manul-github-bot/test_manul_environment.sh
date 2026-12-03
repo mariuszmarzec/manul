@@ -56,7 +56,7 @@ grep -q 'manul_env_load' "$SCRIPT_DIR/repair-manul-runtime.sh"   && ok "Repair r
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 
-RUNTIME="$TMP/runtime"
+RUNTIME="$TMP/.manul"
 mkdir -p "$RUNTIME"
 OPENCLAW_STATE_DIR="$TMP/openclaw state"
 OPENCLAW_CONFIG_PATH="$TMP/openclaw/config with spaces.json"
@@ -82,6 +82,7 @@ cat > "$RUNTIME/config.json" <<'EOF'
 {"taskSources":[{"type":"jira_tasks","enabled":true,"userEnv":"CUSTOM_JIRA_USER","passwordEnv":"CUSTOM_JIRA_PASSWORD"},{"type":"todo_remote_mcp","enabled":true,"tokenEnv":"FITEO_MANUL_PAT","shareUserIdEnv":"FITEO_MANUL_SHARE_USER_ID"}]}
 EOF
 
+export MANUL_INSTANCE_NAME=manul
 export OPENCLAW_STATE_DIR OPENCLAW_CONFIG_PATH OPENCLAW_BIN OPENCODE_BIN OPENCODE_CONFIG CODEX_HOME CODEX_BIN CODEX_MODEL CLAUDE_CONFIG_DIR CLAUDE_BIN CLAUDE_MODEL FITEO_BASE_URL FITEO_MANUL_PAT FITEO_MANUL_SHARE_USER_ID FITEO_PAT UNSAFE_SECRET CUSTOM_JIRA_USER CUSTOM_JIRA_PASSWORD MANUL_HOST_SKILLS_DIR
 
 ENV_FILE="$(bash -c 'source "$1/manul-env.sh"; manul_env_bootstrap "$2"' _ "$SCRIPT_DIR" "$RUNTIME")"

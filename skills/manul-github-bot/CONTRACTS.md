@@ -22,6 +22,44 @@ Supported commands parsed from a `/manul` command are:
 
 Every task uses automation.agentRuntime (default openclaw), whether or not a canonical role is explicit.
 
+## Multi-instance runtime contract
+
+The default `manul` installation remains at `~/.manul`; the canonical
+source remains a single shared checkout at `~/.manul-repo`. Named instances
+are full installations at `~/.<instance>` and are registered by an ownership
+marker. They reuse the shared source checkout but must never share runtime
+state.
+
+The following are instance-local and must remain isolated:
+- configuration and `.env` credentials;
+- SQLite databases, task queues, leases, heartbeats, PID files and locks;
+- daemon, poller, workers, watchdog and cron entry;
+- logs, task artifacts, repository locks and workspaces.
+
+Creating or removing an instance must not modify another runtime or the shared
+source. `manul` is the protected default instance. Removing a named instance
+must stop only that instance and remove only its owned runtime and watchdog.
+
+Every instance listens only for its own command trigger: `manul` listens for
+`/manul`, `serval` for `/serval`, and `lion` for `/lion`. This applies
+to GitHub Issue/PR comments and PR reviews, plus local and remote Todo task
+trees (including nested subtasks). A poller must ignore every other instance's
+trigger even when both instances monitor the same repositories or Todo source.
+
+Fiteo variables are namespaced by the uppercase instance name:
+`FITEO_<INSTANCE>_USERNAME`, `FITEO_<INSTANCE>_PASSWORD`,
+`FITEO_<INSTANCE>_PAT`, `FITEO_<INSTANCE>_SHARE_USER_ID`, and
+`<INSTANCE>_USER_ID`. The shared endpoint variable is `FITEO_BASE_URL`.
+Environment loading must discard foreign instance namespaces from both the
+inherited shell and the runtime `.env`; one instance must never fall back to
+another instance's token or user ID. Any adapter that retains a legacy internal
+variable name must map the current instance's credential only inside that
+instance's isolated child process.
+
+`manul --update` and `<instance> --update` update the shared source once and
+redeploy all registered runtimes. They preserve runtime data and do not
+automatically restart running daemons.
+
 ### Poll-cycle comment batching
 
 Newly discovered `/manul` comments on the same top-level Issue/PR conversation are grouped during one poll cycle when their task action, explicit agent selection, and `--auto` policy match. The earliest unprocessed comment anchors one queued task. The combined prompt includes every request's comment ID, author, URL, and request text; each original comment is independently persisted in `conversation_messages`.

@@ -22,8 +22,11 @@
 
 if [ -z "${MANUL_INSTANCE_NAME:-}" ]; then
     _instance_path="${MANUL_RUNTIME_DIR:-${MANUL_DIR:-$HOME/.manul}}"
-    _instance_name="${_instance_path##*/}"
-    _instance_name="${_instance_name#.}"
+    _instance_name=""
+    case "$_instance_path" in
+        "$HOME"/.*) _instance_name="${_instance_path#"$HOME"/.}" ;;
+    esac
+    [[ "$_instance_name" != */* ]] || _instance_name=""
     if [[ "$_instance_name" =~ ^[a-z][a-z0-9_]*$ ]]; then
         MANUL_INSTANCE_NAME="$_instance_name"
     else

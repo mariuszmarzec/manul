@@ -165,11 +165,13 @@ if [ "$CONFIG_CREATED" = true ] && [ "$MANUL_INSTANCE_NAME" != "manul" ]; then
       --arg shareUserIdEnv "FITEO_${INSTANCE_UPPER}_SHARE_USER_ID" '
         .trigger = $trigger
         | .taskSources |= map(
-            if .type == "todo_remote_mcp" then
-              .tokenEnv = $tokenEnv
-              | .manulUserIdEnv = $userIdEnv
-              | .shareUserIdEnv = $shareUserIdEnv
-            else . end
+            .trigger = $trigger
+            | if .type == "todo_remote_mcp" then
+                .tokenEnv = $tokenEnv
+                | .userIdEnv = $userIdEnv
+                | .manulUserIdEnv = $userIdEnv
+                | .shareUserIdEnv = $shareUserIdEnv
+              else . end
           )
       ' "$RUNTIME_DIR/config.json" > "$config_tmp"; then
         rm -f -- "$config_tmp"
