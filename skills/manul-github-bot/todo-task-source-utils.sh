@@ -666,7 +666,7 @@ todo_task_is_answer_request() {
   # Explicit repository identifiers keep a question repository-scoped. This
   # prevents the answer fast path from bypassing the global allowlist when a
   # user names a GitHub URL, owner/repo, or a configured short repo name.
-  if grep -Eiq 'https?://github\\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+|(^|[^[:alnum:]_.-])[A-Za-z][A-Za-z0-9_.-]*/[A-Za-z0-9_.-]+([^[:alnum:]_.-]|$)' <<<"$description"; then
+  if grep -Eiq 'https?://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+|(^|[^[:alnum:]_.-])[A-Za-z][A-Za-z0-9_.-]*/[A-Za-z0-9_.-]+([^[:alnum:]_.-]|$)' <<<"$description"; then
     return 1
   fi
   local requested_repo
