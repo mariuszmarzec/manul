@@ -40,6 +40,13 @@ ENV_FILE="$(
     [ -z "${FITEO_MANUL_SHARE_USER_ID:-}" ]
     [ -z "${MANUL_USER_ID:-}" ]
     [ -z "${LION_USER_ID:-}" ]
+    manul_env_export_fiteo_mcp_aliases "$HOME/.serval"
+    [ "$FITEO_MANUL_USERNAME" = company-serval ]
+    [ "$FITEO_MANUL_PASSWORD" = company-serval-password ]
+    [ "$FITEO_MANUL_PAT" = company-serval-token ]
+    [ "$FITEO_MANUL_SHARE_USER_ID" = 21 ]
+    [ "$MANUL_USER_ID" = 22 ]
+    [ "$SERVAL_USER_ID" = 22 ]
     printf "%s" "$env_file"
   ' _ "$SCRIPT_DIR"
 )"

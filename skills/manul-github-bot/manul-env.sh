@@ -115,6 +115,71 @@ manul_env_load() {
   set +a
 }
 
+manul_env_export_fiteo_mcp_aliases() {
+  local runtime_dir="${1:-${MANUL_DIR:-$HOME/.manul}}"
+  local upper env_file username_var password_var pat_var share_var user_id_var values
+  local base_url username password pat share_user_id user_id
+  local -a file_values=()
+
+  manul_env_isolate_instance "$runtime_dir"
+  upper="$(manul_env_instance_upper "$runtime_dir")"
+  username_var="FITEO_${upper}_USERNAME"
+  password_var="FITEO_${upper}_PASSWORD"
+  pat_var="FITEO_${upper}_PAT"
+  share_var="FITEO_${upper}_SHARE_USER_ID"
+  user_id_var="${upper}_USER_ID"
+  env_file="$(manul_env_file "$runtime_dir")"
+
+  if [ -f "$env_file" ]; then
+    values="$(env -i HOME="${HOME:-/}" PATH="${PATH:-/usr/bin:/bin}" bash -c '
+      set -e
+      . "$1" >/dev/null 2>&1
+      shift
+      printf "%s\n" "${FITEO_BASE_URL:-}"
+      for name in "$@"; do printf "%s\n" "${!name:-}"; done
+    ' _ "$env_file" "$username_var" "$password_var" "$pat_var" "$share_var" "$user_id_var" 2>/dev/null)" || values=""
+    mapfile -t file_values <<<"$values"
+  fi
+
+  base_url="${file_values[0]:-}"
+  [ -n "$base_url" ] || base_url="${FITEO_BASE_URL:-}"
+  username="${file_values[1]:-}"
+  [ -n "$username" ] || username="${!username_var:-}"
+  password="${file_values[2]:-}"
+  [ -n "$password" ] || password="${!password_var:-}"
+  pat="${file_values[3]:-}"
+  [ -n "$pat" ] || pat="${!pat_var:-}"
+  share_user_id="${file_values[4]:-}"
+  [ -n "$share_user_id" ] || share_user_id="${!share_var:-}"
+  user_id="${file_values[5]:-}"
+  [ -n "$user_id" ] || user_id="${!user_id_var:-}"
+
+  if [ -n "$base_url" ]; then FITEO_BASE_URL="$base_url"; export FITEO_BASE_URL
+  else unset FITEO_BASE_URL 2>/dev/null || true
+  fi
+  if [ -n "$username" ]; then FITEO_MANUL_USERNAME="$username"; export FITEO_MANUL_USERNAME
+  else unset FITEO_MANUL_USERNAME 2>/dev/null || true
+  fi
+  if [ -n "$password" ]; then FITEO_MANUL_PASSWORD="$password"; export FITEO_MANUL_PASSWORD
+  else unset FITEO_MANUL_PASSWORD 2>/dev/null || true
+  fi
+  if [ -n "$pat" ]; then FITEO_MANUL_PAT="$pat"; export FITEO_MANUL_PAT
+  else unset FITEO_MANUL_PAT 2>/dev/null || true
+  fi
+  if [[ "$share_user_id" =~ ^[1-9][0-9]*$ ]]; then
+    FITEO_MANUL_SHARE_USER_ID="$share_user_id"
+    export FITEO_MANUL_SHARE_USER_ID
+  else
+    unset FITEO_MANUL_SHARE_USER_ID 2>/dev/null || true
+  fi
+  if [[ "$user_id" =~ ^[1-9][0-9]*$ ]]; then
+    MANUL_USER_ID="$user_id"
+    export MANUL_USER_ID
+  else
+    unset MANUL_USER_ID 2>/dev/null || true
+  fi
+}
+
 manul_env_persist_integration_values() {
   local runtime_dir="${1:?runtime directory required}"
   local env_file="${2:?environment file required}"

@@ -577,33 +577,13 @@ PY_CARACAL_CONFIG
 fi
 
 # Refresh the current instance's Fiteo identity for each task. The source
-# variable names are instance-scoped; the MCP server still receives its
-# established internal FITEO_MANUL_* names inside this isolated agent process.
+# variable names are instance-scoped; the shared MCP configuration still uses
+# the established FITEO_MANUL_* / MANUL_USER_ID names inside this isolated process.
 source "$SCRIPT_DIR/manul-env.sh"
-manul_env_isolate_instance "$MANUL_DIR"
-_FITEO_RUNTIME_ENV_FILE="$MANUL_DIR/.env"
-if [ -f "$_FITEO_RUNTIME_ENV_FILE" ]; then
-    _INSTANCE_UPPER="$(printf '%s' "${MANUL_INSTANCE_NAME:-manul}" | tr '[:lower:]' '[:upper:]')"
-    _INSTANCE_PAT_VAR="FITEO_${_INSTANCE_UPPER}_PAT"
-    _INSTANCE_SHARE_VAR="FITEO_${_INSTANCE_UPPER}_SHARE_USER_ID"
-    _fiteo_runtime_values="$(bash -c '
-        set -e
-        . "$1" >/dev/null 2>&1
-        printf "%s|%s|%s" "${FITEO_BASE_URL:-}" "${!2:-}" "${!3:-}"
-    ' _ "$_FITEO_RUNTIME_ENV_FILE" "$_INSTANCE_PAT_VAR" "$_INSTANCE_SHARE_VAR" 2>/dev/null)" || _fiteo_runtime_values=""
-    IFS="|" read -r _fiteo_runtime_base_url _fiteo_runtime_pat _fiteo_runtime_share_user_id <<< "$_fiteo_runtime_values"
-    if [ -n "$_fiteo_runtime_base_url" ] && [ -n "$_fiteo_runtime_pat" ]; then
-        FITEO_BASE_URL="$_fiteo_runtime_base_url"
-        FITEO_MANUL_PAT="$_fiteo_runtime_pat"
-        export FITEO_BASE_URL FITEO_MANUL_PAT
-        if [[ "$_fiteo_runtime_share_user_id" =~ ^[1-9][0-9]*$ ]]; then
-            FITEO_MANUL_SHARE_USER_ID="$_fiteo_runtime_share_user_id"
-            export FITEO_MANUL_SHARE_USER_ID
-        fi
-    else
-        unset FITEO_BASE_URL FITEO_MANUL_PAT FITEO_MANUL_SHARE_USER_ID 2>/dev/null || true
-    fi
-fi
+manul_env_export_fiteo_mcp_aliases "$MANUL_DIR" || {
+    echo "ERROR: could not load instance-scoped Fiteo credentials" >&2
+    exit 1
+}
 
 TODO_LOCAL_MCP_AVAILABLE=0
 TODO_LOCAL_MCP_CONNECTED=0
