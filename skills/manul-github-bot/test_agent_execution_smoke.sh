@@ -408,28 +408,7 @@ if [ "$(grep -c '^called$' "$PROOF_FILE")" -ne 1 ]; then
   exit 1
 fi
 # Two ordinary OpenCode roles (coder-cheap and SDD orchestrator) plus the explicit --auto task.
-if [ "$(grep -c '^called
-  cat "$OPENCODE_PROOF_FILE" >&2
-  exit 1
-fi
-grep -q '^args=.*--auto' "$OPENCODE_PROOF_FILE" || {
-  echo "FAIL: --auto was not forwarded to OpenCode for the auto task" >&2
-  cat "$OPENCODE_PROOF_FILE" >&2
-  exit 1
-}
-if [ "$(grep -c '^args=.*--auto' "$OPENCODE_PROOF_FILE")" -ne 1 ]; then
-  echo "FAIL: --auto must reach exactly the task that requested it" >&2
-  cat "$OPENCODE_PROOF_FILE" >&2
-  exit 1
-fi
-grep -q '^args=.*--agent coder-cheap' "$OPENCODE_PROOF_FILE" || {
-  echo "FAIL: selected coder role did not reach OpenCode CLI" >&2
-  cat "$OPENCODE_PROOF_FILE" >&2
-  exit 1
-}
-
-echo "PASS: --auto overrides OpenClaw routing and reaches OpenCode's native CLI flag"
- "$OPENCODE_PROOF_FILE")" -ne 3 ]; then
+if [ "$(grep -c '^called$' "$OPENCODE_PROOF_FILE")" -ne 3 ]; then
   echo "FAIL: expected the ordinary role, SDD orchestrator, and --auto task to use OpenCode once each" >&2
   cat "$OPENCODE_PROOF_FILE" >&2
   exit 1
