@@ -27,7 +27,7 @@ mkdir -p "$MANUL_DIR/state/tasks" "$MANUL_DIR/state/locks" "$MANUL_DIR/logs"
 
 cat >"$MANUL_DIR/config.json" <<'JSON'
 {
-  "agents": ["coder", "coder-cheap"],
+  "agents": ["coder", "coder-cheap", "orchestrator", "sdd"],
   "automation": {
     "agentRuntime": "openclaw"
   }
@@ -223,7 +223,7 @@ set -euo pipefail
 if [ "${1:-}" = "debug" ] && [ "${2:-}" = "agents" ]; then
   # OpenCode V2 role discovery is authoritative; expose the explicit roles
   # this smoke test later asks the adapter to pass to "opencode run".
-  printf '%s\n' '[{"id":"coder"},{"id":"coder-cheap"}]'
+  printf '%s\n' '[{"id":"orchestrator"},{"id":"sdd"},{"id":"coder"},{"id":"coder-cheap"}]'
   exit 0
 fi
 [ "${1:-}" = "run" ] || { echo "unexpected OpenCode invocation" >&2; exit 91; }
@@ -289,6 +289,68 @@ grep -q '^args=.*--agent coder-cheap' "$OPENCODE_PROOF_FILE" || {
   cat "$OPENCODE_PROOF_FILE" >&2
   exit 1
 }
+
+# SDD through OpenCode must use native role discovery, not a hard-coded
+# ~/.agents/agents location. The SDD skill remains an explicit prerequisite.
+SDD_SKILLS_DIR="$TEST_ROOT/sdd-skills"
+mkdir -p "$SDD_SKILLS_DIR/specification-driven-development"
+printf '# SDD skill\n' >"$SDD_SKILLS_DIR/specification-driven-development/SKILL.md"
+export MANUL_AGENT_DEFINITIONS_DIR="$TEST_ROOT/no-canonical-agent-files"
+export MANUL_AGENT_SKILLS_DIR="$SDD_SKILLS_DIR"
+
+OPENCODE_SDD_CTX_FILE="$MANUL_DIR/state/tasks/opencode-sdd.ctx.json"
+OPENCODE_SDD_RESULT_FILE="$MANUL_DIR/state/tasks/opencode-sdd.executor-result"
+OPENCODE_SDD_STDOUT_FILE="$MANUL_DIR/state/tasks/opencode-sdd.stdout"
+OPENCODE_SDD_STDERR_FILE="$MANUL_DIR/state/tasks/opencode-sdd.stderr"
+OPENCODE_SDD_PID_FILE="$MANUL_DIR/opencode-sdd.executor.pid"
+jq -n \
+  --arg taskId "smoke-opencode-sdd" \
+  --arg prompt "$PROMPT_FILE" \
+  --arg workspace "$WORKSPACE" \
+  --arg workspaceRoot "$WORKSPACE" \
+  --arg workdir "$WORKDIR" \
+  --arg stdoutFile "$OPENCODE_SDD_STDOUT_FILE" \
+  --arg stderrFile "$OPENCODE_SDD_STDERR_FILE" \
+  '{
+    taskId: $taskId,
+    prompt: $prompt,
+    workspace: $workspace,
+    workspaceRoot: $workspaceRoot,
+    workdir: $workdir,
+    agent: "orchestrator",
+    sddPolicy: true,
+    attempt: 1,
+    timeout: 30,
+    session_id: "",
+    stdout_file: $stdoutFile,
+    stderr_file: $stderrFile
+  }' >"$OPENCODE_SDD_CTX_FILE"
+
+set +e
+setsid --wait "$SCRIPT_DIR/agent-task-runner.sh" \
+  "$OPENCODE_SDD_CTX_FILE" "$OPENCODE_SDD_PID_FILE" 210>&- \
+  >"$OPENCODE_SDD_RESULT_FILE" 2>"$TEST_ROOT/opencode-sdd-launcher.stderr"
+OPENCODE_SDD_RC=$?
+set -e
+if [ "$OPENCODE_SDD_RC" -ne 0 ]; then
+  echo "FAIL: OpenCode SDD execution depended on canonical agent files (rc=$OPENCODE_SDD_RC)" >&2
+  cat "$TEST_ROOT/opencode-sdd-launcher.stderr" "$OPENCODE_SDD_STDERR_FILE" "$OPENCODE_SDD_RESULT_FILE" >&2 || true
+  exit 1
+fi
+jq -e --arg taskId "smoke-opencode-sdd" \
+  '.status == "COMPLETED" and .task_id == $taskId and (.summary | contains("opencode-role-routing"))' \
+  "$OPENCODE_SDD_RESULT_FILE" >/dev/null || {
+    echo "FAIL: OpenCode SDD task did not complete without a canonical agent directory:" >&2
+    cat "$OPENCODE_SDD_RESULT_FILE" >&2
+    exit 1
+  }
+grep -q '^args=.*--agent orchestrator' "$OPENCODE_PROOF_FILE" || {
+  echo "FAIL: OpenCode SDD task did not use the native orchestrator agent" >&2
+  cat "$OPENCODE_PROOF_FILE" >&2
+  exit 1
+}
+
+unset MANUL_AGENT_DEFINITIONS_DIR MANUL_AGENT_SKILLS_DIR
 
 # --auto is a task-level OpenCode override, not a second runtime setting.
 export AGENT_RUNTIME=openclaw
