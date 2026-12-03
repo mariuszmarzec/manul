@@ -302,11 +302,14 @@ def require_role(role, role_dir, runtime, root, discovery=None):
     probe decides per role) or ``error`` (diagnostic failure after retries).
     When it is ``None`` the legacy per-role probe is used directly.
     """
-    role_file=role_dir/(role+".md")
-    if role_file.is_symlink() or not role_file.is_file() or not os.access(role_file,os.R_OK):
-        return f"required canonical agent definition is missing: {role_file}"
     if runtime!="opencode":
+        role_file=role_dir/(role+".md")
+        if role_file.is_symlink() or not role_file.is_file() or not os.access(role_file,os.R_OK):
+            return f"required canonical agent definition is missing: {role_file}"
         return None
+
+    # OpenCode resolves native agents from its effective runtime configuration.
+    # Do not infer their source-file path or require a duplicate canonical copy.
     binary=opencode_binary()
     if not binary:
         return "OpenCode runtime is selected but its CLI cannot be resolved"

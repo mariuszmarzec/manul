@@ -160,6 +160,9 @@ run_case "SDD agent without config fails instead of bootstrapping" expect_blocke
 PROMPT="bootstrap"
 RUNTIME="opencode"
 run_case "OpenCode V2 debug agents JSON discovers SDD and orchestrator" expect_bootstrap
+ROLE_DIR="$TEST_DIR/no-canonical-agent-files"
+run_case "OpenCode SDD discovery does not depend on the canonical agent file location" expect_bootstrap
+ROLE_DIR="$TEST_DIR/agents"
 
 expect_noisy_agent_listing() {
   MOCK_OPENCODE_MODE="v2-noisy"
@@ -244,9 +247,11 @@ ACTION=IMPLEMENT; AGENT=coder; PROMPT="Implement a feature"
 run_case "direct Coder bypass is blocked" expect_blocked
 AGENT=sdd; PROMPT="bootstrap"
 run_case "bootstrap cannot overwrite initialized baseline" expect_blocked
+RUNTIME="openclaw"
 rm -f "$ROLE_DIR/sdd.md"; AGENT=""; PROMPT=""
-run_case "missing SDD agent fails closed" expect_blocked
+run_case "non-OpenCode SDD fails closed when its canonical role definition is missing" expect_blocked
 printf '# SDD agent\n' > "$ROLE_DIR/sdd.md"
+RUNTIME="opencode"
 printf '{"agents":["sdd","coder"]}\n' > "$MANUL_CONFIG"
 run_case "missing orchestrator allow-list entry fails closed" expect_blocked
 printf '{"agents":["orchestrator","sdd","coder"]}\n' > "$MANUL_CONFIG"

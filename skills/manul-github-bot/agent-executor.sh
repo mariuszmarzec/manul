@@ -105,6 +105,11 @@ AgentExecutor.execute() {
     # Every task uses the same configured backend. A selected role changes the
     # adapter's role handling, never the runtime chosen for execution.
     local execution_runtime="$AGENT_RUNTIME"
+    # --auto is an explicit task-level OpenCode override. Resolve it before
+    # runtime-specific prerequisite checks so they follow the actual adapter.
+    if [ "$auto_accept" = "true" ]; then
+        execution_runtime="opencode"
+    fi
     if [ "$execution_kind" = "slack_intake" ]; then
         if [ "$agent" != "manul-slack-intake" ]; then
             jq -cn --arg taskId "$task_id" \
@@ -161,14 +166,19 @@ AgentExecutor.execute() {
         local role_dir skill_dir required_role
         role_dir="${MANUL_AGENT_DEFINITIONS_DIR:-$HOME/.agents/agents}"
         skill_dir="${MANUL_AGENT_SKILLS_DIR:-$HOME/.agents/skills}"
-        for required_role in sdd orchestrator; do
-            if [ ! -r "$role_dir/$required_role.md" ]; then
-                jq -cn --arg taskId "$task_id" --arg path "$role_dir/$required_role.md" \
-                  '{status:"FAILED",task_id:$taskId,exit_code:66,summary:("Required SDD agent definition missing: " + $path),failure_code:"SDD_PREREQUISITE_MISSING",diagnostics:{stage:"sdd_prerequisite"}}'
-                AgentExecutor_ExitCode=66
-                return 1
-            fi
-        done
+        # OpenCode owns native agent discovery and may load agents from any
+        # supported config/project location. Its adapter verifies the selected
+        # native role; do not make a shared ~/.agents path a prerequisite.
+        if [ "$execution_runtime" != "opencode" ]; then
+            for required_role in sdd orchestrator; do
+                if [ ! -r "$role_dir/$required_role.md" ]; then
+                    jq -cn --arg taskId "$task_id" --arg path "$role_dir/$required_role.md" \
+                      '{status:"FAILED",task_id:$taskId,exit_code:66,summary:("Required SDD agent definition missing: " + $path),failure_code:"SDD_PREREQUISITE_MISSING",diagnostics:{stage:"sdd_prerequisite"}}'
+                    AgentExecutor_ExitCode=66
+                    return 1
+                fi
+            done
+        fi
         if [ ! -r "$skill_dir/specification-driven-development/SKILL.md" ]; then
             jq -cn --arg taskId "$task_id" --arg path "$skill_dir/specification-driven-development/SKILL.md" \
               '{status:"FAILED",task_id:$taskId,exit_code:66,summary:("Required SDD skill missing: " + $path),failure_code:"SDD_PREREQUISITE_MISSING",diagnostics:{stage:"sdd_prerequisite"}}'
@@ -181,12 +191,6 @@ AgentExecutor.execute() {
             AgentExecutor_ExitCode=65
             return 1
         fi
-    fi
-
-    # --auto is an explicit per-task OpenCode override. It does not introduce
-    # another configured runtime and is never passed to the OpenClaw adapter.
-    if [ "$auto_accept" = "true" ]; then
-        execution_runtime="opencode"
     fi
 
     # Codex does not yet have a verified restricted read-only operator-query profile.
