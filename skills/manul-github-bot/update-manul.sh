@@ -53,9 +53,9 @@ add_runtime() {
 
 if [ -n "$EXPLICIT_RUNTIME_DIR" ]; then
     add_runtime "$EXPLICIT_RUNTIME_DIR" "${MANUL_INSTANCE_NAME:-manul}"
-else
-    add_runtime "$HOME/.manul" "manul"
 fi
+# The original installation may predate instance registration markers.
+add_runtime "$HOME/.manul" "manul"
 for marker in "$HOME"/.*"/.manul-instance"; do
     [ -f "$marker" ] || continue
     runtime_dir="${marker%/.manul-instance}"

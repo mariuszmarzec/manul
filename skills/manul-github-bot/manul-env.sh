@@ -32,7 +32,7 @@ manul_env_instance_upper() {
 manul_env_instance_variables() {
   local upper
   upper="$(manul_env_instance_upper "${1:-}")"
-  printf '%s\\n' \
+  printf '%s\n' \
     "FITEO_${upper}_USERNAME" \
     "FITEO_${upper}_PASSWORD" \
     "FITEO_${upper}_PAT" \

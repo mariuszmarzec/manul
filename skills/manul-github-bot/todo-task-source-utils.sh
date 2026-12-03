@@ -843,11 +843,11 @@ todo_task_has_local_trigger() {
   local task_json="$1" trigger="${2:-/manul}"
   jq -e --arg trigger "$trigger" '
     def triggered:
-      ((.description // "") | split("\\n") | any(.[];
-        (sub("^[ \\t]*"; "") as $line
+      ((.description // "") | split("\n") | any(.[];
+        (sub("^[ \t]*"; "") as $line
          | ($line == $trigger)
            or ($line | startswith($trigger + " "))
-           or ($line | startswith($trigger + "\\t")))))
+           or ($line | startswith($trigger + "\t")))))
       or any(.subTasks[]?; triggered);
     triggered
   ' <<<"$task_json" >/dev/null 2>&1
@@ -859,11 +859,11 @@ todo_task_has_remote_trigger() {
   local task_json="$1" trigger="${2:-/manul}"
   jq -e --arg trigger "$trigger" '
     def triggered:
-      ((.description // "") | split("\\n") | any(.[];
-        (sub("^[ \\t]*"; "") as $line
+      ((.description // "") | split("\n") | any(.[];
+        (sub("^[ \t]*"; "") as $line
          | ($line == $trigger)
            or ($line | startswith($trigger + " "))
-           or ($line | startswith($trigger + "\\t")))))
+           or ($line | startswith($trigger + "\t")))))
       or any(.subTasks[]?; triggered);
     triggered
   ' <<<"$task_json" >/dev/null 2>&1

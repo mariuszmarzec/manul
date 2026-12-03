@@ -36,7 +36,7 @@ write_instance_config() {
     rm -f -- "$config_tmp"
     return 1
   fi
-  chmod --reference="$runtime_dir/config.json" "$config_tmp" 2>/dev/null || chmod 600 "$config_tmp"
+  chmod 600 "$config_tmp"
   mv -f -- "$config_tmp" "$runtime_dir/config.json"
 }
 
@@ -86,7 +86,7 @@ remove_instance() {
   [ -f "$marker" ] || fail "refusing to remove an unregistered directory: $runtime_dir"
   [ "$(cat "$marker")" = "$name" ] || fail "instance marker does not match '$name'; refusing removal"
 
-  if [ "${3:-}" != "--yes" ]; then
+  if [ "${2:-}" != "--yes" ]; then
     [ -t 0 ] || fail "removal is destructive; rerun with --yes to confirm"
     printf "Remove instance '%s' and all runtime data at %s? [y/N] " "$name" "$runtime_dir"
     read -r confirmation
@@ -107,6 +107,6 @@ remove_instance() {
 
 case "$ACTION" in
   new) [ "$#" -eq 2 ] || fail "Usage: manul --new=<name>"; create_instance "$NAME" ;;
-  remove) [ "$#" -ge 2 ] && [ "$#" -le 3 ] || fail "Usage: manul --remove=<name> [--yes]"; remove_instance "$NAME" ;;
+  remove) [ "$#" -ge 2 ] && [ "$#" -le 3 ] || fail "Usage: manul --remove=<name> [--yes]"; remove_instance "$NAME" "${3:-}" ;;
   *) fail "Usage: manul-instance-manager.sh {new|remove} <name> [--yes]" ;;
 esac

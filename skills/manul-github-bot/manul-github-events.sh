@@ -315,7 +315,14 @@ cmd_parse_review() {
   # Check if review contains a command (anchored at line start)
   local has_command=false
   local command
-  if echo "$BODY" | grep -Eiq "^[[:space:]]*${MANUL_TRIGGER//\//\\/}([[:space:]]|$)" ; then
+  if printf '%s\n' "$BODY" | awk -v trigger="$MANUL_TRIGGER" '
+    {
+      line=$0
+      sub(/^[[:space:]]*/, "", line)
+      if (line == trigger || index(line, trigger " ") == 1 || index(line, trigger "\t") == 1) found=1
+    }
+    END { exit !found }
+  '; then
     has_command=true
     command="$(parse_command "$BODY")" || true
   else

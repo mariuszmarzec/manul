@@ -576,12 +576,21 @@ PY_CARACAL_CONFIG
     esac
 fi
 
-# A daemon can outlive the aicode launcher. Refresh Manul's dedicated Fiteo
-# identity from the runtime-owned environment file for each task. This is
-# independent of the operator's own Fiteo MCP and PAT.
+# Refresh the current instance's Fiteo identity for each task. The source
+# variable names are instance-scoped; the MCP server still receives its
+# established internal FITEO_MANUL_* names inside this isolated agent process.
+source "$SCRIPT_DIR/manul-env.sh"
+manul_env_isolate_instance "$MANUL_DIR"
 _FITEO_RUNTIME_ENV_FILE="$MANUL_DIR/.env"
 if [ -f "$_FITEO_RUNTIME_ENV_FILE" ]; then
-    _fiteo_runtime_values="$(bash -c 'set -e; . "$1" >/dev/null 2>&1; printf "%s|%s|%s" "${FITEO_BASE_URL:-}" "${FITEO_MANUL_PAT:-}" "${FITEO_MANUL_SHARE_USER_ID:-}"' _ "$_FITEO_RUNTIME_ENV_FILE" 2>/dev/null)" || _fiteo_runtime_values=""
+    _INSTANCE_UPPER="$(printf '%s' "${MANUL_INSTANCE_NAME:-manul}" | tr '[:lower:]' '[:upper:]')"
+    _INSTANCE_PAT_VAR="FITEO_${_INSTANCE_UPPER}_PAT"
+    _INSTANCE_SHARE_VAR="FITEO_${_INSTANCE_UPPER}_SHARE_USER_ID"
+    _fiteo_runtime_values="$(bash -c '
+        set -e
+        . "$1" >/dev/null 2>&1
+        printf "%s|%s|%s" "${FITEO_BASE_URL:-}" "${!2:-}" "${!3:-}"
+    ' _ "$_FITEO_RUNTIME_ENV_FILE" "$_INSTANCE_PAT_VAR" "$_INSTANCE_SHARE_VAR" 2>/dev/null)" || _fiteo_runtime_values=""
     IFS="|" read -r _fiteo_runtime_base_url _fiteo_runtime_pat _fiteo_runtime_share_user_id <<< "$_fiteo_runtime_values"
     if [ -n "$_fiteo_runtime_base_url" ] && [ -n "$_fiteo_runtime_pat" ]; then
         FITEO_BASE_URL="$_fiteo_runtime_base_url"
@@ -592,7 +601,7 @@ if [ -f "$_FITEO_RUNTIME_ENV_FILE" ]; then
             export FITEO_MANUL_SHARE_USER_ID
         fi
     else
-        unset FITEO_BASE_URL FITEO_MANUL_PAT 2>/dev/null || true
+        unset FITEO_BASE_URL FITEO_MANUL_PAT FITEO_MANUL_SHARE_USER_ID 2>/dev/null || true
     fi
 fi
 
