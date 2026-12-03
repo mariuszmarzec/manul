@@ -1050,9 +1050,12 @@ workflow. Manul never creates the file implicitly.
   through the Orchestrator and SDD agent. Direct Coder/Architect role commands
   cannot bypass the specification gate.
 - Before model invocation, Manul validates the config, the `agents[]`
-  allow-list, canonical `sdd` and `orchestrator` definitions, and the shared
-  SDD skill. Native OpenCode roles are verified as well. Missing prerequisites
-  fail closed; the default runtime agent is never substituted.
+  allow-list, and the shared SDD skill. OpenCode verifies `sdd` and
+  `orchestrator` through its native agent discovery (`debug agents`, with the
+  V1 fallback when needed); Manul must not infer or hard-code their source-file
+  locations. Other runtimes that consume canonical role prompts validate the
+  definitions under `MANUL_AGENT_DEFINITIONS_DIR` (default `~/.agents/agents`).
+  Missing prerequisites fail closed; the default runtime agent is never substituted.
 - Specification PR and Implementation PR are separate. The implementation
   task is pinned to the approved specification commit and requirement IDs.
 - Review-fix work must remain within the approved requirements. A new or
