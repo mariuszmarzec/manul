@@ -840,23 +840,33 @@ todo_task_tree_is_done() {
 }
 
 todo_task_has_local_trigger() {
-  jq -e '
+  local task_json="$1" trigger="${2:-/manul}"
+  jq -e --arg trigger "$trigger" '
     def triggered:
-      ((.description // "") | test("(^|\\n)[[:space:]]*/manul([[:space:]]|$)"))
+      ((.description // "") | split("\\n") | any(.[];
+        (sub("^[ \\t]*"; "") as $line
+         | ($line == $trigger)
+           or ($line | startswith($trigger + " "))
+           or ($line | startswith($trigger + "\\t")))))
       or any(.subTasks[]?; triggered);
     triggered
-  ' <<<"$1" >/dev/null 2>&1
+  ' <<<"$task_json" >/dev/null 2>&1
 }
 
 # A remote task is only actionable when the command is present anywhere in
 # its task tree. Sharing alone grants visibility, never execution permission.
 todo_task_has_remote_trigger() {
-  jq -e '
+  local task_json="$1" trigger="${2:-/manul}"
+  jq -e --arg trigger "$trigger" '
     def triggered:
-      ((.description // "") | test("(^|\\n)[[:space:]]*/manul([[:space:]]|$)"))
+      ((.description // "") | split("\\n") | any(.[];
+        (sub("^[ \\t]*"; "") as $line
+         | ($line == $trigger)
+           or ($line | startswith($trigger + " "))
+           or ($line | startswith($trigger + "\\t")))))
       or any(.subTasks[]?; triggered);
     triggered
-  ' <<<"$1" >/dev/null 2>&1
+  ' <<<"$task_json" >/dev/null 2>&1
 }
 
 todo_task_has_remote_share() {
@@ -879,12 +889,12 @@ todo_task_still_current() {
   task_json="$(todo_task_find_root "$tasks_json" "$task_id")" || return 1
   case "$source_type" in
     todo_local_mcp)
-      todo_task_has_local_trigger "$task_json" || return 1 ;;
+      todo_task_has_local_trigger "$task_json" "$(jq -r '.trigger // "/manul"' <<<"$source_json")" || return 1 ;;
     todo_remote_mcp)
       local manul_user_id
       manul_user_id="$(jq -r '.manulUserId // empty' <<<"$source_json")"
       todo_task_has_remote_share "$task_json" "$manul_user_id" || return 1
-      todo_task_has_remote_trigger "$task_json" || return 1 ;;
+      todo_task_has_remote_trigger "$task_json" "$(jq -r '.trigger // "/manul"' <<<"$source_json")" || return 1 ;;
     *)
       return 2 ;;
   esac

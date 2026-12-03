@@ -41,6 +41,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
 source "$SCRIPT_DIR/manul-paths.sh"
 DB="${DB:-$MANUL_DB}"
 CONFIG="${MANUL_DIR}/config.json"
+MANUL_TRIGGER="${MANUL_TRIGGER:-$(jq -r '.trigger // "/manul"' "$CONFIG" 2>/dev/null || printf '/manul')}"
 
 # JSON output flag
 JSON_OUTPUT=false
@@ -101,7 +102,7 @@ error_exit() {
 # Returns JSON with action, prompt, agent, and metadata
 parse_command() {
   local body="$1"
-  local trigger="/manul"
+  local trigger="${MANUL_TRIGGER:-$(jq -r '.trigger // "/manul"' "$CONFIG" 2>/dev/null || printf '/manul')}"
 
   # Find the trigger line (anchored at line start, optional leading whitespace)
   local command_line=""
@@ -314,7 +315,7 @@ cmd_parse_review() {
   # Check if review contains a command (anchored at line start)
   local has_command=false
   local command
-  if echo "$BODY" | grep -qE '^[[:space:]]*/manul([[:space:]]|$)'; then
+  if echo "$BODY" | grep -Eiq "^[[:space:]]*${MANUL_TRIGGER//\//\\/}([[:space:]]|$)" ; then
     has_command=true
     command="$(parse_command "$BODY")" || true
   else

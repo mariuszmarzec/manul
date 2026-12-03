@@ -9,6 +9,7 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd -P)"
 CANONICAL_DIR="${MANUL_CANONICAL_DIR:-$SCRIPT_DIR}"
+EXPLICIT_RUNTIME_DIR="${MANUL_RUNTIME_DIR:-}"
 RUNTIME_DIR="${MANUL_RUNTIME_DIR:-$HOME/.manul}"
 BRANCH=""
 EXPECTED_ORIGIN="${MANUL_UPDATE_EXPECTED_ORIGIN:-https://github.com/mariuszmarzec/manul.git}"
@@ -34,9 +35,37 @@ REPO_ROOT="$(cd "$REPO_ROOT" && pwd -P)"
 EXPECTED_CANONICAL_DIR="$REPO_ROOT/skills/manul-github-bot"
 [ "$CANONICAL_DIR" = "$EXPECTED_CANONICAL_DIR" ] ||     fail "MANUL_CANONICAL_DIR must point to <checkout>/skills/manul-github-bot"
 
-[ -d "$RUNTIME_DIR/state" ] || fail "Manul runtime state directory is missing: $RUNTIME_DIR/state"
-DB_FILE="$RUNTIME_DIR/state/manul.db"
-[ -s "$DB_FILE" ] || fail "Manul database is missing or empty at $DB_FILE; updater never creates a fresh database"
+
+# Discover and validate every installed runtime before moving the shared source.
+declare -a RUNTIME_DIRS=()
+declare -a INSTANCE_NAMES=()
+add_runtime() {
+    local runtime_dir="$1" instance_name="$2" existing
+    [ -d "$runtime_dir" ] || return 0
+    for existing in "${RUNTIME_DIRS[@]}"; do
+        [ "$existing" = "$runtime_dir" ] && return 0
+    done
+    [ -d "$runtime_dir/state" ] || fail "runtime state directory is missing: $runtime_dir/state"
+    [ -s "$runtime_dir/state/manul.db" ] || fail "database is missing or empty at $runtime_dir/state/manul.db; updater never initializes task state"
+    RUNTIME_DIRS+=("$runtime_dir")
+    INSTANCE_NAMES+=("$instance_name")
+}
+
+if [ -n "$EXPLICIT_RUNTIME_DIR" ]; then
+    add_runtime "$EXPLICIT_RUNTIME_DIR" "${MANUL_INSTANCE_NAME:-manul}"
+else
+    add_runtime "$HOME/.manul" "manul"
+fi
+for marker in "$HOME"/.*"/.manul-instance"; do
+    [ -f "$marker" ] || continue
+    runtime_dir="${marker%/.manul-instance}"
+    instance_name="${runtime_dir##*/}"
+    instance_name="${instance_name#.}"
+    [[ "$instance_name" =~ ^[a-z][a-z0-9_]{0,30}$ ]] || continue
+    [ "$(cat "$marker" 2>/dev/null || true)" = "$instance_name" ] || continue
+    add_runtime "$runtime_dir" "$instance_name"
+done
+[ "${#RUNTIME_DIRS[@]}" -gt 0 ] || fail "no installed Manul instances were found"
 
 normalize_origin() {
     local value="$1"
@@ -109,16 +138,31 @@ fi
 INSTALLER="$CANONICAL_DIR/install-manul.sh"
 [ -f "$INSTALLER" ] || fail "updated installer is missing: $INSTALLER"
 echo
-echo "=== Deploying runtime ==="
-if ! MANUL_PREVIOUS_SOURCE_SHA="$LOCAL_HEAD" MANUL_CANONICAL_DIR="$CANONICAL_DIR" MANUL_RUNTIME_DIR="$RUNTIME_DIR" bash "$INSTALLER"; then
-    fail "source checkout was updated, but runtime deployment failed; fix the installer error and run 'manul --update' again"
-fi
+echo "=== Deploying all registered runtimes ==="
+DEPLOY_FAILURES=0
+for index in "${!RUNTIME_DIRS[@]}"; do
+    runtime_dir="${RUNTIME_DIRS[$index]}"
+    instance_name="${INSTANCE_NAMES[$index]}"
+    echo
+    echo "--- Instance: $instance_name ($runtime_dir) ---"
+    if MANUL_INSTANCE_NAME="$instance_name" MANUL_DIR="$runtime_dir" MANUL_RUNTIME_DIR="$runtime_dir" \
+       MANUL_PREVIOUS_SOURCE_SHA="$LOCAL_HEAD" MANUL_CANONICAL_DIR="$CANONICAL_DIR" \
+       bash "$INSTALLER"; then
+        echo "OK: $instance_name deployed"
+    else
+        echo "ERROR: deployment failed for instance '$instance_name' ($runtime_dir)" >&2
+        DEPLOY_FAILURES=$((DEPLOY_FAILURES + 1))
+    fi
+done
+
 
 echo
 echo "=== Manul update complete ==="
+echo "Updated instances: ${#RUNTIME_DIRS[@]}"
 echo "Runtime data and task state were not reset."
-echo "The daemon was not stopped or restarted; no tasks, workers, leases, or locks were modified."
-if [ -f "$RUNTIME_DIR/.enabled" ]; then
-    echo "Automation remains enabled. A running daemon may retain code loaded before this update."
-    echo "Only restart it after verifying that no active task or lease depends on the current process."
+echo "Daemons, pollers, logs, databases, locks, workers and watchdogs remain instance-local."
+echo "No daemon was stopped or restarted; active workers and leases were not modified."
+if [ "$DEPLOY_FAILURES" -gt 0 ]; then
+    echo "ERROR: $DEPLOY_FAILURES instance deployment(s) failed. Re-run 'manul --update' after fixing the reported issue." >&2
+    exit 1
 fi

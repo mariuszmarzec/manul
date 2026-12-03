@@ -29,7 +29,17 @@ source "$SCRIPT_DIR/manul-platform.sh"
 manul_platform_prepare || exit 1
 manul_platform_reexec_if_needed "$SCRIPT_DIR/install-manul.sh" "$@"
 CANONICAL_DIR="${MANUL_CANONICAL_DIR:-$SCRIPT_DIR}"
-RUNTIME_DIR="${MANUL_RUNTIME_DIR:-$HOME/.manul}"
+MANUL_INSTANCE_NAME="${MANUL_INSTANCE_NAME:-}"
+RUNTIME_DIR="${MANUL_RUNTIME_DIR:-${MANUL_DIR:-$HOME/.manul}}"
+if [ -z "$MANUL_INSTANCE_NAME" ]; then
+    runtime_name="${RUNTIME_DIR##*/}"
+    runtime_name="${runtime_name#.}"
+    if [[ "$RUNTIME_DIR" == "$HOME/."* && "$runtime_name" =~ ^[a-z][a-z0-9_]{0,30}$ ]]; then
+        MANUL_INSTANCE_NAME="$runtime_name"
+    else
+        MANUL_INSTANCE_NAME="manul"
+    fi
+fi
 INIT_STATE=false
 
 fail() {
@@ -60,6 +70,9 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
+MANUL_RUNTIME_DIR="$RUNTIME_DIR"
+MANUL_DIR="$RUNTIME_DIR"
+export MANUL_INSTANCE_NAME MANUL_RUNTIME_DIR MANUL_DIR
 STATE_DIR="$RUNTIME_DIR/state"
 
 # 1. Self-detect / validate canonical source
@@ -71,7 +84,7 @@ export MANUL_CANONICAL_DIR="$CANONICAL_DIR"
 
 for required in install-manul-symlinks.sh config.json.example migrate-repository-config.sh migrate-sdd-agent-config.sh sdd-policy.py opencode_agent_list.py team-policy.py team-coordinator.py workflow-state.py manul-env.sh manul-zsh-bootstrap.sh \
              manul-conversation.sh workspace-manager.sh watchdog.sh \
-             manul-shell.zsh update-manul.sh normalize-script-line-endings.py opencode-permissions.sh manul-daemon.sh task-process-control.sh task-event-store.sh manul-status.sh manul-doctor.py manul-feedback.py manul-query.sh manul-slack-intake.sh manul-operator-context.py; do
+             manul-shell.zsh manul-instance-manager.sh update-manul.sh normalize-script-line-endings.py opencode-permissions.sh manul-daemon.sh task-process-control.sh task-event-store.sh manul-status.sh manul-doctor.py manul-feedback.py manul-query.sh manul-slack-intake.sh manul-operator-context.py; do
     if [ ! -f "$CANONICAL_DIR/$required" ]; then
         fail "Missing required canonical file: $CANONICAL_DIR/$required"
     fi
@@ -124,11 +137,14 @@ echo "[2/7] Deploying symlinks..."
     --canonical-dir "$CANONICAL_DIR" || \
     fail "Symlink deployment failed"
 
-# 4. Restore config.json from example if missing
+# 4. Restore config.json from example if missing. The first config for a named
+# instance receives its own trigger and Fiteo environment variable names.
 echo
+CONFIG_CREATED=false
 if [ ! -f "$RUNTIME_DIR/config.json" ]; then
     echo "[3/7] Config not found, restoring template..."
     cp "$CANONICAL_DIR/config.json.example" "$RUNTIME_DIR/config.json"
+    CONFIG_CREATED=true
     echo "  Copied config.json.example -> config.json"
     echo "  WARNING: Edit $RUNTIME_DIR/config.json before starting the daemon"
 else
@@ -137,6 +153,32 @@ fi
 
 if ! jq empty "$RUNTIME_DIR/config.json" >/dev/null 2>&1; then
     fail "Invalid JSON in $RUNTIME_DIR/config.json"
+fi
+
+if [ "$CONFIG_CREATED" = true ] && [ "$MANUL_INSTANCE_NAME" != "manul" ]; then
+    INSTANCE_UPPER="$(printf '%s' "$MANUL_INSTANCE_NAME" | tr '[:lower:]' '[:upper:]')"
+    config_tmp="$(mktemp "$RUNTIME_DIR/.config.json.XXXXXX")" || fail "Could not create instance config temp file"
+    if ! jq \
+      --arg trigger "/$MANUL_INSTANCE_NAME" \
+      --arg tokenEnv "FITEO_${INSTANCE_UPPER}_PAT" \
+      --arg userIdEnv "${INSTANCE_UPPER}_USER_ID" \
+      --arg shareUserIdEnv "FITEO_${INSTANCE_UPPER}_SHARE_USER_ID" '
+        .trigger = $trigger
+        | .taskSources |= map(
+            if .type == "todo_remote_mcp" then
+              .tokenEnv = $tokenEnv
+              | .manulUserIdEnv = $userIdEnv
+              | .shareUserIdEnv = $shareUserIdEnv
+            else . end
+          )
+      ' "$RUNTIME_DIR/config.json" > "$config_tmp"; then
+        rm -f -- "$config_tmp"
+        fail "Could not configure instance-specific trigger/Fiteo names"
+    fi
+    chmod 600 "$config_tmp"
+    mv -f "$config_tmp" "$RUNTIME_DIR/config.json"
+    echo "  Instance trigger: /$MANUL_INSTANCE_NAME"
+    echo "  Fiteo environment: FITEO_${INSTANCE_UPPER}_* and ${INSTANCE_UPPER}_USER_ID"
 fi
 
 # Add SDD and Orchestrator entrypoints to existing role allow-lists. Preserve
@@ -398,7 +440,12 @@ SQL
 # 7. Install watchdog cron + zsh shell integration.
 #    Neither operation starts the daemon. The watchdog is dormant until .enabled
 #    is created by an intentional start.
-WATCHDOG_CRON="*/5 * * * * $RUNTIME_DIR/watchdog.sh"
+shell_quote() {
+    local value="$1"
+    printf "'%s'" "$(printf '%s' "$value" | sed "s/'/'\\\\''/g")"
+}
+WATCHDOG_COMMAND="MANUL_INSTANCE_NAME=$(shell_quote "$MANUL_INSTANCE_NAME") MANUL_RUNTIME_DIR=$(shell_quote "$RUNTIME_DIR") MANUL_DIR=$(shell_quote "$RUNTIME_DIR") MANUL_CANONICAL_DIR=$(shell_quote "$CANONICAL_DIR") $(shell_quote "$RUNTIME_DIR/watchdog.sh")"
+WATCHDOG_CRON="*/5 * * * * $WATCHDOG_COMMAND"
 if crontab -l 2>/dev/null | grep -qF "$WATCHDOG_CRON"; then
     echo
     echo "[5/7] Watchdog cron already installed"

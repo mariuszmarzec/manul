@@ -7,12 +7,68 @@
 # supplied by Zsh always take precedence. PATH is never loaded from this file.
 #
 # Runtime-owned integration environment file:
-#   ~/.manul/.env
+#   ~/.<instance>/.env
 #
 # Bootstrap creates/validates this private fallback file and removes retired
 # credentials. It persists only the allowlisted Manul-owned Fiteo integration
 # values; the operator's own FITEO_PAT and host/provider credentials are never
 # copied into this file.
+
+manul_env_instance_name() {
+  local runtime_dir="${1:-${MANUL_DIR:-$HOME/.manul}}"
+  local name="${MANUL_INSTANCE_NAME:-}"
+  if [[ ! "$name" =~ ^[a-z][a-z0-9_]*$ ]]; then
+    name="${runtime_dir##*/}"
+    name="${name#.}"
+  fi
+  [[ "$name" =~ ^[a-z][a-z0-9_]*$ ]] || name="manul"
+  printf '%s' "$name"
+}
+
+manul_env_instance_upper() {
+  printf '%s' "$(manul_env_instance_name "${1:-}")" | tr '[:lower:]' '[:upper:]'
+}
+
+manul_env_instance_variables() {
+  local upper
+  upper="$(manul_env_instance_upper "${1:-}")"
+  printf '%s\\n' \
+    "FITEO_${upper}_USERNAME" \
+    "FITEO_${upper}_PASSWORD" \
+    "FITEO_${upper}_PAT" \
+    "FITEO_${upper}_SHARE_USER_ID" \
+    "${upper}_USER_ID"
+}
+
+# Do not let a process inherit another registered instance's Fiteo identity.
+# This is especially important when several instances are launched from one
+# interactive shell whose ~/.zshrc exports credentials for more than one.
+manul_env_isolate_instance() {
+  local runtime_dir="${1:-${MANUL_DIR:-$HOME/.manul}}"
+  local current_upper marker instance upper var_name
+  current_upper="$(manul_env_instance_upper "$runtime_dir")"
+  local -a known_instances=("MANUL" "$current_upper")
+  for marker in "$HOME"/.*/.manul-instance; do
+    [ -f "$marker" ] || continue
+    instance="${marker%/.manul-instance}"
+    instance="${instance##*/}"
+    instance="${instance#.}"
+    [[ "$instance" =~ ^[a-z][a-z0-9_]*$ ]] || continue
+    upper="$(printf '%s' "$instance" | tr '[:lower:]' '[:upper:]')"
+    known_instances+=("$upper")
+  done
+  local -A keep=()
+  for upper in "${known_instances[@]}"; do keep["$upper"]=1; done
+  for var_name in $(compgen -e); do
+    if [[ "$var_name" =~ ^FITEO_([A-Z][A-Z0-9_]*)_(USERNAME|PASSWORD|PAT|SHARE_USER_ID)$ ]]; then
+      upper="${BASH_REMATCH[1]}"
+      if [[ "$upper" != "$current_upper" ]]; then unset "$var_name"; fi
+    elif [[ "$var_name" =~ ^([A-Z][A-Z0-9_]*)_USER_ID$ ]]; then
+      upper="${BASH_REMATCH[1]}"
+      if [[ "$upper" != "$current_upper" && -n "${keep[$upper]:-}" ]]; then unset "$var_name"; fi
+    fi
+  done
+}
 
 manul_env_file() {
   local runtime_dir="${1:-${MANUL_DIR:-$HOME/.manul}}"
@@ -22,6 +78,7 @@ manul_env_file() {
 manul_env_load() {
   local runtime_dir="${1:-${MANUL_DIR:-$HOME/.manul}}"
   local env_file
+  manul_env_isolate_instance "$runtime_dir"
   env_file="$(manul_env_file "$runtime_dir")"
 
   [ -f "$env_file" ] || return 0
@@ -68,15 +125,12 @@ manul_env_persist_integration_values() {
   local env_file="${2:?environment file required}"
   local values_file refreshed_file refresh_names=""
   local var_name var_value
+  local -a instance_vars=()
+  mapfile -t instance_vars < <(manul_env_instance_variables "$runtime_dir")
 
   values_file="$(mktemp "$runtime_dir/.env-values.XXXXXX")" || return 1
-  for var_name in FITEO_BASE_URL FITEO_MANUL_PAT MANUL_USER_ID FITEO_MANUL_SHARE_USER_ID; do
-    case "$var_name" in
-      FITEO_BASE_URL) var_value="${FITEO_BASE_URL:-}" ;;
-      FITEO_MANUL_PAT) var_value="${FITEO_MANUL_PAT:-}" ;;
-      MANUL_USER_ID) var_value="${MANUL_USER_ID:-}" ;;
-      FITEO_MANUL_SHARE_USER_ID) var_value="${FITEO_MANUL_SHARE_USER_ID:-}" ;;
-    esac
+  for var_name in FITEO_BASE_URL "${instance_vars[@]}"; do
+    var_value="${!var_name:-}"
     [ -n "$var_value" ] || continue
 
     # Persist only values valid for the remote Fiteo integration. Never write
@@ -85,7 +139,7 @@ manul_env_persist_integration_values() {
       FITEO_BASE_URL)
         [[ "$var_value" =~ ^https?://[^[:space:][:cntrl:]]+$ ]] || continue
         ;;
-      MANUL_USER_ID|FITEO_MANUL_SHARE_USER_ID)
+      *_USER_ID|*_SHARE_USER_ID)
         [[ "$var_value" =~ ^[1-9][0-9]*$ ]] || continue
         ;;
     esac
@@ -139,6 +193,7 @@ manul_env_persist_integration_values() {
 manul_env_bootstrap() {
   local runtime_dir="${1:?runtime directory required}"
   local env_file
+  manul_env_isolate_instance "$runtime_dir"
   env_file="$(manul_env_file "$runtime_dir")"
 
   mkdir -p "$runtime_dir" || return 1
