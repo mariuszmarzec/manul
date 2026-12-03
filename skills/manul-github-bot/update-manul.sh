@@ -51,10 +51,11 @@ add_runtime() {
     INSTANCE_NAMES+=("$instance_name")
 }
 
+# The original ~/.manul runtime predates ownership markers, so always
+# include it even when the update was invoked from a named instance.
+add_runtime "$HOME/.manul" "manul"
 if [ -n "$EXPLICIT_RUNTIME_DIR" ]; then
     add_runtime "$EXPLICIT_RUNTIME_DIR" "${MANUL_INSTANCE_NAME:-manul}"
-else
-    add_runtime "$HOME/.manul" "manul"
 fi
 for marker in "$HOME"/.*"/.manul-instance"; do
     [ -f "$marker" ] || continue
