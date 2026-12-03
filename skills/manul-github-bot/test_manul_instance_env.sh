@@ -26,17 +26,20 @@ ENV_FILE="$(
   FITEO_SERVAL_PAT=company-serval-token \
   FITEO_SERVAL_SHARE_USER_ID=21 \
   SERVAL_USER_ID=22 \
+  LION_USER_ID=33 \
   bash -c '
     set -e
     source "$1/manul-env.sh"
     [ "$FITEO_MANUL_PAT" = private-manul-token ]
     [ "$MANUL_USER_ID" = 12 ]
-    env_file="$(manul_env_bootstrap "$HOME/.serval")"
+    env_file="$(manul_env_file "$HOME/.serval")"
+    manul_env_bootstrap "$HOME/.serval" >/dev/null
     [ -z "${FITEO_MANUL_USERNAME:-}" ]
     [ -z "${FITEO_MANUL_PASSWORD:-}" ]
     [ -z "${FITEO_MANUL_PAT:-}" ]
     [ -z "${FITEO_MANUL_SHARE_USER_ID:-}" ]
     [ -z "${MANUL_USER_ID:-}" ]
+    [ -z "${LION_USER_ID:-}" ]
     printf "%s" "$env_file"
   ' _ "$SCRIPT_DIR"
 )"

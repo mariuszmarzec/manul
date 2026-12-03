@@ -10,7 +10,7 @@
 #   ~/.<instance>/.env
 #
 # Bootstrap creates/validates this private fallback file and removes retired
-# credentials. It persists only the allowlisted Manul-owned Fiteo integration
+# credentials. It persists only the current instance's allowlisted Fiteo
 # values; the operator's own FITEO_PAT and host/provider credentials are never
 # copied into this file.
 
@@ -48,27 +48,15 @@ manul_env_instance_variables() {
 # interactive shell whose ~/.zshrc exports credentials for more than one.
 manul_env_isolate_instance() {
   local runtime_dir="${1:-${MANUL_DIR:-$HOME/.manul}}"
-  local current_upper marker instance upper var_name
+  local current_upper upper var_name
   current_upper="$(manul_env_instance_upper "$runtime_dir")"
-  local -a known_instances=("MANUL" "$current_upper")
-  for marker in "$HOME"/.*/.manul-instance; do
-    [ -f "$marker" ] || continue
-    instance="${marker%/.manul-instance}"
-    instance="${instance##*/}"
-    instance="${instance#.}"
-    [[ "$instance" =~ ^[a-z][a-z0-9_]*$ ]] || continue
-    upper="$(printf '%s' "$instance" | tr '[:lower:]' '[:upper:]')"
-    known_instances+=("$upper")
-  done
-  local -A keep=()
-  for upper in "${known_instances[@]}"; do keep["$upper"]=1; done
   for var_name in $(compgen -e); do
     if [[ "$var_name" =~ ^FITEO_([A-Z][A-Z0-9_]*)_(USERNAME|PASSWORD|PAT|SHARE_USER_ID)$ ]]; then
       upper="${BASH_REMATCH[1]}"
       if [[ "$upper" != "$current_upper" ]]; then unset "$var_name"; fi
     elif [[ "$var_name" =~ ^([A-Z][A-Z0-9_]*)_USER_ID$ ]]; then
       upper="${BASH_REMATCH[1]}"
-      if [[ "$upper" != "$current_upper" && -n "${keep[$upper]:-}" ]]; then unset "$var_name"; fi
+      if [[ "$upper" != "$current_upper" ]]; then unset "$var_name"; fi
     fi
   done
 }
@@ -224,7 +212,7 @@ EOF
   fi
 
   # Remove retired operator/local credentials and obsolete host/provider
-  # config/API-key entries. Preserve Manul-specific integration fallbacks.
+  # config/API-key entries. Preserve this instance's integration fallbacks.
   local refreshed_file
   if grep -qE '^[[:space:]]*(export[[:space:]]+)?(FITEO_PAT|TODO_LOCAL_MCP_TOKEN|CARACAL_MCP_URL|CARACAL_ACCESS_TOKEN|OPENCLAW_STATE_DIR|OPENCLAW_CONFIG_PATH|OPENCLAW_HOME|OPENCLAW_GATEWAY_PORT|OPENCLAW_BIN|OPENCODE_BIN|OPENCODE_API_KEY|OPENCODE_CONSOLE_TOKEN|CODEX_HOME|CODEX_BIN|CODEX_MODEL|CLAUDE_CONFIG_DIR|CLAUDE_BIN|CLAUDE_MODEL|OPENAI_API_KEY|OPENAI_API_BASE|OPENAI_BASE_URL|ANTHROPIC_API_KEY|OPENROUTER_API_KEY|GOOGLE_API_KEY|MISTRAL_API_KEY|LITELLM_API_KEY|LITELLM_MASTER_KEY|LITELLM_API_BASE|FREELLMAPI_API_KEY|FREELLMAPI_BASE_URL|OLLAMA_API_KEY|OLLAMA_HOST)=' "$env_file"; then
     refreshed_file="$(mktemp "$runtime_dir/.env.XXXXXX")" || return 1
