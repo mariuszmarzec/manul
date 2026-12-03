@@ -25,6 +25,7 @@ jobs:
           while IFS= read -r script; do
             bash -n "$script"
           done < <(find skills/manul-github-bot -maxdepth 1 -type f -name '*.sh' -print | sort)
+          zsh -n skills/manul-github-bot/manul-shell.zsh
       - name: Test Team workflow coordinator and policy
         run: |
           python3 skills/manul-github-bot/test_team_coordinator.py
@@ -34,6 +35,8 @@ jobs:
         run: python3 skills/manul-github-bot/test_todo_mcp_client.py
       - name: Test post-update feedback reports
         run: python3 skills/manul-github-bot/test_manul_feedback.py
+      - name: Test read-only Manul doctor
+        run: python3 skills/manul-github-bot/test_manul_doctor.py
       - name: Test Manul monitor registry and runtime
         run: python3 skills/manul-github-bot/test_manul_monitor.py
       - name: Test read-only operator context snapshot

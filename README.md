@@ -93,6 +93,33 @@ credentials from `~/.zshrc`; `~/.manul/.env` is reserved for Manul-specific
 integration fallbacks. Never commit credentials or a real operator-specific
 `config.json`.
 
+## Diagnostics
+
+### Current health: `manul doctor`
+
+Run the Doctor when investigating whether the installed Manul runtime is
+currently healthy:
+
+```bash
+manul doctor
+manul doctor --json
+```
+
+The check reports the state of required host commands, runtime entrypoint
+symlinks, configuration, daemon/poller/worker PID ownership and liveness,
+SQLite integrity and schema (including the task lifecycle event store),
+workspace-pool state, and active-task heartbeat/lease health. The JSON form
+returns the same checks in a machine-readable structure.
+
+Doctor is deliberately read-only. It does not invoke runtime self-repair,
+create or normalize files, start/restart/stop/signal processes, or change
+tasks, leases, configuration, or SQLite data. The configured agent runtime
+value is validated, but Doctor does not launch the agent or prove that its
+external CLI/provider is usable.
+
+Exit codes: `0` means all checks are clean, `1` means the report contains
+warnings, and `2` means at least one failure was detected.
+
 ## Generic monitors
 
 Manul supports independent, scheduled monitors. They are separate from the
@@ -264,47 +291,69 @@ order. Use `--repo`, `--event-type`, `--event-since`, `--event-until` and
 may include an explicit timezone offset. The query is read-only and continues
 to work after a terminal task row is removed by retention cleanup.
 
-## Post-update feedback
+## Post-update feedback: `manul-status --feedback`
 
-Every successful installer deployment records its version, Git commit, previous
-commit, timestamp and deployment type in the system_updates table inside
-~/.manul/state/manul.db. The task database and deployment ledger are preserved
-across updates.
+Use the feedback report to investigate what happened after a Manul deployment.
+Unlike `manul doctor`, which checks current runtime health, feedback is a
+retrospective report for a deployment and time window.
 
-Generate a diagnostic report from the most recent deployment:
-
+```bash
+# Report for the latest recorded deployment
 manul-status --feedback
+
+# Save to an explicit path (otherwise a timestamped file is created in the current directory)
 manul-status --feedback --out=./report.md
+
+# Skip the optional model-assisted investigation
 manul-status --feedback --no-llm
-manul-status --feedback --update-id=12 --out=./report.md
 
-The feedback report includes the current task snapshot, retained runtime-log
-evidence and (after the event-store migration) the SQLite task lifecycle
-timeline. Lifecycle events are captured by database triggers so retry,
-recovery and administrative status changes use the same history path. Existing
-tasks receive a baseline snapshot when the event store is installed; earlier
-transitions cannot be reconstructed. Terminal task rows keep the configured
-`retention.historyDays` window (14 days by default), while lifecycle events
-are retained independently for `retention.eventDays` (90 days by default).
-Events belonging to active tasks are preserved while those tasks remain active.
+# Select a deployment by its system_updates ID
+manul-status --feedback --update-id=12
+
+# Override the report window
 manul-status --feedback --since=2026-12-01T09:00:00Z --until=2026-12-02T18:00:00Z
+```
 
-When --out is omitted, the report is created in the current directory as a
-unique timestamped manul-feedback-YYYYMMDD-HHMMSS.md file. By default Manul
-also asks the configured OpenCode runtime for an evidence-based investigation
-through a dedicated analysis-only invocation. Its task-scoped overlay disables
-all tools and MCP servers; normal operator queries retain their full configured
-toolset. If analysis is unavailable, the deterministic report is still saved. Use --no-llm to skip model analysis.
+The report combines the current `processed_comments` task snapshot, retained
+SQLite `task_events` lifecycle history, and classified evidence from runtime
+logs. It summarizes task outcomes, retries, pre-execution failures, heartbeat
+and lease problems, and relevant log samples. Log excerpts are redacted for
+common credential/token patterns. The report notes when log scanning is
+incomplete because of file, byte, truncation, or read limits.
 
-The report scans structured lifecycle markers as well as classified log lines,
-uses bounded streaming reads (including logs larger than 4 MiB), and reports
-when byte/file limits or read errors make evidence incomplete. --since and
---until define an inclusive UTC report window; a date-only value starts at
-00:00:00 UTC. When --update-id selects an older deployment and --since is not
-overridden, the report ends at the next recorded deployment by default.
-An explicit --until overrides that boundary.
+By default, the report selects the latest recorded installer deployment and
+starts the analysis window at that deployment; the end is the current time.
+Use `--update-id` to select an older deployment. For an older deployment,
+the default end is the next recorded deployment, so separate deployment
+windows are not accidentally combined. `--since` overrides the start and
+`--until` overrides the end. Date-only values (for example
+`2026-12-01`) mean 00:00 UTC; date-time values accept ISO-8601 timestamps
+with an explicit timezone offset.
 
-Feedback collection opens the task database read-only and does not restart
-workers, alter task status, clear leases, or modify configuration. Active task
-rows represent their current state; historical state transitions require
-immutable event history and are not inferred from a bounded report window.
+The supported options are:
+
+- `--update-id=ID`: inspect a specific row from `system_updates` instead of
+  the latest deployment.
+- `--since=DATE_OR_TIMESTAMP`: set the inclusive start of the report window.
+- `--until=DATE_OR_TIMESTAMP`: set the inclusive end of the report window.
+- `--out=PATH`: write the Markdown report to this path. Without it, a unique
+  `manul-feedback-YYYYMMDD-HHMMSS.md` file is created in the current directory.
+- `--no-llm`: skip optional model analysis; deterministic database and log
+  evidence is still collected and saved.
+
+By default, Manul also runs an evidence-based investigation through a
+dedicated analysis-only OpenCode invocation. Its task-scoped overlay disables
+all tools and MCP servers; this does not change the normal operator toolset.
+If model analysis is unavailable, the deterministic report is still saved.
+Use `--no-llm` to omit this step.
+
+Feedback reads the task database in SQLite read-only mode and does not restart
+workers, alter task status, clear leases, or modify configuration. It does
+write the requested Markdown report. The task snapshot represents current
+database rows, not a reconstruction of every task's status at the historical
+end of the selected window; use the retained lifecycle timeline for recorded
+status transitions. Existing tasks receive a baseline event when the event
+store is installed, so transitions from before that migration cannot be
+reconstructed. Terminal task rows are retained for 14 days by default, while
+lifecycle events are retained independently for 90 days by default; active-task
+events are preserved while those tasks remain active.

@@ -71,7 +71,7 @@ export MANUL_CANONICAL_DIR="$CANONICAL_DIR"
 
 for required in install-manul-symlinks.sh config.json.example migrate-repository-config.sh migrate-sdd-agent-config.sh sdd-policy.py opencode_agent_list.py team-policy.py team-coordinator.py workflow-state.py manul-env.sh manul-zsh-bootstrap.sh \
              manul-conversation.sh workspace-manager.sh watchdog.sh \
-             manul-shell.zsh update-manul.sh normalize-script-line-endings.py opencode-permissions.sh manul-daemon.sh task-process-control.sh task-event-store.sh manul-status.sh manul-feedback.py manul-query.sh manul-slack-intake.sh manul-operator-context.py; do
+             manul-shell.zsh update-manul.sh normalize-script-line-endings.py opencode-permissions.sh manul-daemon.sh task-process-control.sh task-event-store.sh manul-status.sh manul-doctor.py manul-feedback.py manul-query.sh manul-slack-intake.sh manul-operator-context.py; do
     if [ ! -f "$CANONICAL_DIR/$required" ]; then
         fail "Missing required canonical file: $CANONICAL_DIR/$required"
     fi
@@ -449,7 +449,7 @@ echo "  Watchdog cron: installed but dormant until an intentional start"
 echo
 echo "=== Verification ==="
 VERIFY_OK=true
-for entry in manul-daemon.sh manul-status.sh manul-comments-remove.sh \
+for entry in manul-daemon.sh manul-status.sh manul-doctor.py manul-comments-remove.sh \
              start-manul-automation.sh watchdog.sh; do
     if [ -L "$RUNTIME_DIR/$entry" ] && [ -f "$(readlink -f "$RUNTIME_DIR/$entry")" ]; then
         echo "OK $entry -> $(readlink "$RUNTIME_DIR/$entry")"
