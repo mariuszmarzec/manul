@@ -189,12 +189,12 @@ manul-run-instance-status() {
     export MANUL_RUNTIME_DIR="$HOME/.$instance"
     export MANUL_DIR="$HOME/.$instance"
     manul-status "$@"
-    local status=$?
+    local status_rc=$?
 
     export MANUL_INSTANCE_NAME="$previous_instance"
     export MANUL_RUNTIME_DIR="$previous_runtime"
     export MANUL_DIR="$previous_dir"
-    return "$status"
+    return "$status_rc"
 }
 
 # Named instances expose <name>-status (for example serval-status) so all
