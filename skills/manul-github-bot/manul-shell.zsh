@@ -121,12 +121,14 @@ manul() {
             local new_name="${action#--new=}"
             "$MANUL_CANONICAL_DIR/manul-instance-manager.sh" new "$new_name" || return $?
             manul-register-instance-command "$new_name"
+            manul-register-instance-status-command "$new_name"
             return $?
             ;;
         --remove=*)
             local remove_name="${action#--remove=}"
             "$MANUL_CANONICAL_DIR/manul-instance-manager.sh" remove "$remove_name" "$@" || return $?
             unfunction "$remove_name" 2>/dev/null || true
+            unfunction "${remove_name}-status" 2>/dev/null || true
             return 0
             ;;
         --start) action="start" ;;
@@ -173,6 +175,39 @@ manul-status() {
     "$MANUL_CANONICAL_DIR/manul-status.sh" "$@"
 }
 
+# Route a named instance's diagnostics through the regular status CLI while
+# temporarily switching only the runtime context. Restore the caller context
+# even when the status command returns a non-zero exit code.
+manul-run-instance-status() {
+    local instance="$1"
+    shift
+    local previous_instance="${MANUL_INSTANCE_NAME:-}"
+    local previous_runtime="${MANUL_RUNTIME_DIR:-}"
+    local previous_dir="${MANUL_DIR:-}"
+
+    export MANUL_INSTANCE_NAME="$instance"
+    export MANUL_RUNTIME_DIR="$HOME/.$instance"
+    export MANUL_DIR="$HOME/.$instance"
+    manul-status "$@"
+    local status=$?
+
+    export MANUL_INSTANCE_NAME="$previous_instance"
+    export MANUL_RUNTIME_DIR="$previous_runtime"
+    export MANUL_DIR="$previous_dir"
+    return "$status"
+}
+
+# Named instances expose <name>-status (for example serval-status) so all
+# existing status options work against that instance's independent database
+# and logs without manually exporting MANUL_* variables.
+manul-register-instance-status-command() {
+    local instance="$1"
+    [[ "$instance" =~ ^[a-z][a-z0-9_]{0,30}$ ]] || return 1
+    [[ "$instance" == "manul" ]] && return 0
+    unalias "${instance}-status" 2>/dev/null || true
+    eval "${instance}-status() { manul-run-instance-status '$instance' \"\\$@\"; }"
+}
+
 manul-comments-remove() {
     manul-ensure-runtime || return $?
     "$MANUL_CANONICAL_DIR/manul-comments-remove.sh" "$@"
@@ -212,6 +247,7 @@ for _manul_marker in "$HOME"/.*"/.manul-instance"(N); do
     _manul_instance="${_manul_instance#.}"
     if [[ -f "$_manul_marker" ]] && [[ "$(<"$_manul_marker")" == "$_manul_instance" ]]; then
         manul-register-instance-command "$_manul_instance"
+        manul-register-instance-status-command "$_manul_instance"
     fi
 done
 unset _manul_marker _manul_instance
