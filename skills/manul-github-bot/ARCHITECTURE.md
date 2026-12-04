@@ -42,17 +42,31 @@ Canonical source:
 
 `~/.manul-repo/skills/manul-github-bot/`
 
-Current default runtime:
+Default runtime:
 
 `~/.manul/`
 
-The installer deploys the runtime scripts as symlinks from the canonical skill directory and keeps runtime data such as the SQLite DB, logs, locks and task files in the runtime directory.
+Named runtimes:
 
-Path and runtime selection are centralized in manul-paths.sh, which resolves MANUL_DIR to $HOME/.manul and validates the single AGENT_RUNTIME selection against the known adapter set. Its config key is automation.agentRuntime. The installer removes the obsolete automation.roleRuntime key from existing configurations. There is no OPENCLAW_MANUL_DIR alias and no fallback to ~/.openclaw/manul.
+`~/.<instance>/` (for example `~/.serval/` and `~/.lion/`)
+
+The installer deploys runtime scripts as symlinks from the one canonical skill
+directory. Each runtime owns its own config, environment file, SQLite state,
+logs, locks, tasks, repository locks, workspaces and watchdog entry. Named
+runtimes are registered by a `.manul-instance` ownership marker. The shared
+source is never copied or cloned per instance.
+
+The runtime path is selected through `MANUL_RUNTIME_DIR`/`MANUL_DIR`, while
+`MANUL_INSTANCE_NAME` determines the default instance namespace. The normal
+`manul` entrypoint selects `~/.manul`; generated `<instance>` shell
+entrypoints select their corresponding runtime. The config key
+`automation.agentRuntime` still selects the one agent backend within each
+instance. There is no OPENCLAW_MANUL_DIR alias and no fallback to
+~/.openclaw/manul.
 
 ### Current runtime ownership
 
-The runtime effectively treats these as Manul runtime data under `MANUL_DIR`:
+Each instance independently treats these as its runtime data under `MANUL_DIR`:
 
 - `config.json`
 - `manul.db`
@@ -72,7 +86,7 @@ OpenClaw configuration/state remains outside that ownership boundary.
 
 Manul separates the root task source from development artifacts such as pull requests and review threads.
 
-Provider connections and enablement live in `.taskSources[]`; disabled entries are ignored and enabled entries are polled independently. The top-level `.repositories` array is the sole configured repository inventory used by GitHub Issues discovery and Todo repository routing. Provider entries cannot override it:
+Provider connections and enablement live in `.taskSources[]`; disabled entries are ignored and enabled entries are polled independently. Each registered instance projects its own trigger (for example `/serval`) into GitHub Issues and Todo providers, so pollers sharing the same repositories do not consume one another's commands. The top-level `.repositories` array is the sole configured repository inventory used by GitHub Issues discovery and Todo repository routing. Provider entries cannot override it:
 
 ```text
 Task sources

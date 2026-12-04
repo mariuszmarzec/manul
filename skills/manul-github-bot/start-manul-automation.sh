@@ -16,7 +16,10 @@
 
 set -uo pipefail
 
-MANUL_DIR="${MANUL_DIR:-$HOME/.manul}"
+MANUL_INSTANCE_NAME="${MANUL_INSTANCE_NAME:-manul}"
+MANUL_DIR="${MANUL_DIR:-${MANUL_RUNTIME_DIR:-$HOME/.$MANUL_INSTANCE_NAME}}"
+MANUL_RUNTIME_DIR="${MANUL_RUNTIME_DIR:-$MANUL_DIR}"
+export MANUL_INSTANCE_NAME MANUL_DIR MANUL_RUNTIME_DIR
 SCRIPT_DIR="$(cd -P "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
 
 # Direct invocations and unattended recovery must use the operator's existing
@@ -54,7 +57,12 @@ manul_platform_reexec_if_needed "$SCRIPT_DIR/start-manul-automation.sh" "$@"
 
 DAEMON="$MANUL_DIR/manul-daemon.sh"
 WATCHDOG="$MANUL_DIR/watchdog.sh"
-WATCHDOG_CRON="*/5 * * * * $WATCHDOG"
+shell_quote() {
+    local value="$1"
+    printf "'%s'" "$(printf '%s' "$value" | sed "s/'/'\\\\''/g")"
+}
+WATCHDOG_COMMAND="MANUL_INSTANCE_NAME=$(shell_quote "$MANUL_INSTANCE_NAME") MANUL_RUNTIME_DIR=$(shell_quote "$MANUL_RUNTIME_DIR") MANUL_DIR=$(shell_quote "$MANUL_DIR") MANUL_CANONICAL_DIR=$(shell_quote "${MANUL_CANONICAL_DIR:-$HOME/.manul-repo/skills/manul-github-bot}") $(shell_quote "$WATCHDOG")"
+WATCHDOG_CRON="*/5 * * * * $WATCHDOG_COMMAND"
 
 log() { echo "[$(date -Is)] $*"; }
 

@@ -24,7 +24,10 @@ if [ "${MANUL_ZSH_ENV_READY:-}" != "1" ]; then
     exec bash "$BOOTSTRAP" "$SCRIPT_DIR/watchdog.sh" "$@"
 fi
 
-MANUL_DIR="${MANUL_DIR:-$HOME/.manul}"
+MANUL_INSTANCE_NAME="${MANUL_INSTANCE_NAME:-manul}"
+MANUL_DIR="${MANUL_DIR:-${MANUL_RUNTIME_DIR:-$HOME/.$MANUL_INSTANCE_NAME}}"
+MANUL_RUNTIME_DIR="${MANUL_RUNTIME_DIR:-$MANUL_DIR}"
+export MANUL_INSTANCE_NAME MANUL_DIR MANUL_RUNTIME_DIR
 # Platform preparation may add package-manager paths when required. The Zsh
 # bootstrap supplies the operator's PATH unchanged for normal WSL/Linux use.
 source "$SCRIPT_DIR/manul-platform.sh"

@@ -20,7 +20,28 @@
 #   OPENCLAW_MANUL_DIR  — legacy alias, removed
 #   Any OpenClaw/OpenCode-specific paths (those live in their adapters)
 
-MANUL_DIR="${MANUL_DIR:-$HOME/.manul}"
+if [ -z "${MANUL_INSTANCE_NAME:-}" ]; then
+    _instance_path="${MANUL_RUNTIME_DIR:-${MANUL_DIR:-$HOME/.manul}}"
+    _instance_name=""
+    case "$_instance_path" in
+        "$HOME"/.*) _instance_name="${_instance_path#"$HOME"/.}" ;;
+    esac
+    [[ "$_instance_name" != */* ]] || _instance_name=""
+    if [[ "$_instance_name" =~ ^[a-z][a-z0-9_]*$ ]]; then
+        MANUL_INSTANCE_NAME="$_instance_name"
+    else
+        MANUL_INSTANCE_NAME="manul"
+    fi
+fi
+if [ -n "${MANUL_RUNTIME_DIR:-}" ]; then
+    MANUL_DIR="${MANUL_DIR:-$MANUL_RUNTIME_DIR}"
+elif [ -n "${MANUL_DIR:-}" ]; then
+    MANUL_RUNTIME_DIR="$MANUL_DIR"
+else
+    MANUL_RUNTIME_DIR="$HOME/.$MANUL_INSTANCE_NAME"
+    MANUL_DIR="$MANUL_RUNTIME_DIR"
+fi
+export MANUL_INSTANCE_NAME MANUL_RUNTIME_DIR MANUL_DIR
 MANUL_CONFIG="${MANUL_CONFIG:-$MANUL_DIR/config.json}"
 MANUL_STATE_DIR="${MANUL_STATE_DIR:-$MANUL_DIR/state}"
 MANUL_DB="${MANUL_DB:-$MANUL_STATE_DIR/manul.db}"

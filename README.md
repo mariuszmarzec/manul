@@ -71,10 +71,40 @@ manul --update
 ```
 
 For an existing installation, `manul --update` fetches `origin/master` using
-fast-forward-only semantics and then runs the canonical installer to redeploy
-runtime symlinks. It refuses a dirty/diverged checkout and never initializes a
-missing database. It preserves runtime data and deliberately does not restart
-a running daemon; inspect active tasks and leases before any later restart.
+fast-forward-only semantics, then deploys the shared source to every registered
+runtime. It refuses a dirty/diverged checkout and never initializes a missing
+database. Runtime state is preserved and running daemons are not restarted.
+
+### Named instances
+
+Create additional full runtime installations from the same source checkout:
+
+```bash
+manul --new=serval
+serval status
+serval start
+serval --update
+manul --new=lion
+lion status
+manul --remove=serval
+```
+
+An instance named `serval` lives in `~/.serval` and has its own config,
+`.env`, SQLite database, logs, locks, workspaces, poller/daemon and watchdog.
+It uses the shared `~/.manul-repo` source checkout; it is not an alias or a
+second source clone. Every poller uses its instance trigger (`/manul`,
+`/serval`, `/lion`, etc.). Updating from any instance updates the shared
+checkout once and redeploys every registered runtime. Removing a named
+instance deletes only that runtime; the default `.manul` and shared
+`.manul-repo` are protected.
+
+Fiteo credentials are namespaced by the lowercase instance name converted to
+uppercase. For Serval, use `FITEO_SERVAL_USERNAME`,
+`FITEO_SERVAL_PASSWORD`, `FITEO_SERVAL_PAT`,
+`FITEO_SERVAL_SHARE_USER_ID`, and `SERVAL_USER_ID`. Manul retains the
+existing `FITEO_MANUL_*` and `MANUL_USER_ID` names. Each runtime persists
+only its own Fiteo namespace in its mode-600 `.env`; the common
+`FITEO_BASE_URL` remains shared.
 
 For a non-default checkout location, keep `MANUL_CANONICAL_DIR` exported in
 the interactive environment. Project skill context and the curated repository
@@ -89,9 +119,9 @@ The installer initializes `~/.manul/config.json` from
 [config.json.example](skills/manul-github-bot/config.json.example) when no
 runtime configuration exists. Edit the runtime copy, not a repository-local
 operator configuration. Export the operator's tool/provider configuration and
-credentials from `~/.zshrc`; `~/.manul/.env` is reserved for Manul-specific
-integration fallbacks. Never commit credentials or a real operator-specific
-`config.json`.
+credentials from `~/.zshrc`; each instance's `.env` is reserved for that
+instance's Fiteo integration fallbacks. Never commit credentials or a real
+operator-specific `config.json`.
 
 ## Diagnostics
 

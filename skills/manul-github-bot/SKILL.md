@@ -40,6 +40,22 @@ The current implementation uses:
 MANUL_DIR=${MANUL_DIR:-$HOME/.manul}
 ```
 
+The default `manul` installation uses `~/.manul`. Additional independent
+installations can be created with `manul --new=<name>`; for example,
+`manul --new=serval` creates the full `~/.serval` runtime and registers a
+`serval` Zsh command. Run `serval status`, `serval start`, or
+`serval stop` to control it. All instances share the canonical
+`~/.manul-repo` checkout, but never share databases, queues, logs, pollers,
+locks, workspaces, watchdogs, configuration or credentials.
+
+Each instance listens to `/<name>` in GitHub and Todo tasks. Fiteo credentials
+use the instance's uppercase namespace (for example
+`FITEO_SERVAL_USERNAME`, `FITEO_SERVAL_PASSWORD`,
+`FITEO_SERVAL_PAT`, `FITEO_SERVAL_SHARE_USER_ID`, and
+`SERVAL_USER_ID`). `FITEO_BASE_URL` is shared. Any instance's
+`--update` updates the shared source once and redeploys all registered
+runtimes; `manul --remove=<name>` removes only a named runtime.
+
 Path resolution and runtime validation are centralized in
 `manul-paths.sh`. The single `AGENT_RUNTIME` setting (default: `openclaw`)
 selects the backend for every task, whether or not a canonical role is

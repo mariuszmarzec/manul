@@ -232,6 +232,18 @@ source "$SCRIPT_DIR/todo-task-source-utils.sh"
 source "$SCRIPT_DIR/task-source.sh"
 source "$SCRIPT_DIR/task-source-todo-local.sh"
 
+# Every Todo poller must accept only its own instance command.
+TRIGGER_TASK='{"description":"\n  /serval run implement the service","subTasks":[]}'
+TRIGGER_NESTED_TASK='{"description":"parent task","subTasks":[{"description":"/lion run update the client","subTasks":[]}]}'
+rc=0; todo_task_has_local_trigger "$TRIGGER_TASK" "/serval" || rc=$?
+assert_rc "local Todo task accepts its configured /serval trigger" 0 "$rc"
+rc=0; todo_task_has_local_trigger "$TRIGGER_TASK" "/manul" || rc=$?
+assert_rc "local Todo task ignores another instance's /manul trigger" 1 "$rc"
+rc=0; todo_task_has_remote_trigger "$TRIGGER_NESTED_TASK" "/lion" || rc=$?
+assert_rc "remote Todo task accepts an instance trigger in a nested subtask" 0 "$rc"
+rc=0; todo_task_has_remote_trigger "$TRIGGER_NESTED_TASK" "/serval" || rc=$?
+assert_rc "remote Todo task ignores another instance's trigger" 1 "$rc"
+
 # Verify a standalone installation works with no Globalskills/aicode paths.
 SAVED_TODO_MCP_CLIENT="${TODO_MCP_CLIENT:-}"
 SAVED_TODO_LOCAL_MCP_URL_HELPER="${TODO_LOCAL_MCP_URL_HELPER:-}"

@@ -43,7 +43,7 @@ todo_source_remote_config() {
     return 2
   }
 
-  manul_user_id_env="$(jq -r '.manulUserIdEnv // empty' <<<"$source_json")"
+  manul_user_id_env="$(jq -r '.manulUserIdEnv // .userIdEnv // empty' <<<"$source_json")"
   if [ -n "$manul_user_id_env" ]; then
     [[ "$manul_user_id_env" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || {
       echo "task-source: manulUserIdEnv must be a valid environment variable name" >&2
@@ -64,12 +64,22 @@ todo_source_remote_config() {
     return 2
   }
 
-  jq -c --arg url "$url" --argjson manulUserId "$manul_user_id" '
-    .url = $url
-    | .manulUserId = $manulUserId
-    | .tokenEnv = "FITEO_MANUL_PAT"
-    | .shareUserIdEnv = (.shareUserIdEnv // "FITEO_MANUL_SHARE_USER_ID")
-  ' <<<"$source_json"
+  local upper="$(printf '%s' "${MANUL_INSTANCE_NAME:-manul}" | tr '[:lower:]' '[:upper:]')"
+  local default_token_env="FITEO_${upper}_PAT"
+  local default_share_env="FITEO_${upper}_SHARE_USER_ID"
+  local default_user_env="${upper}_USER_ID"
+  jq -c \
+    --arg url "$url" \
+    --argjson manulUserId "$manul_user_id" \
+    --arg defaultTokenEnv "$default_token_env" \
+    --arg defaultShareEnv "$default_share_env" \
+    --arg defaultUserEnv "$default_user_env" '
+      .url = $url
+      | .manulUserId = $manulUserId
+      | .tokenEnv = (.tokenEnv // $defaultTokenEnv)
+      | .shareUserIdEnv = (.shareUserIdEnv // $defaultShareEnv)
+      | .manulUserIdEnv = (.manulUserIdEnv // $defaultUserEnv)
+    ' <<<"$source_json"
 }
 
 task_source_todo_remote_poll() {
@@ -89,9 +99,9 @@ task_source_todo_remote_poll() {
     [ -n "$shared_task_json" ] || continue
     todo_task_is_active "$shared_task_json" || continue
     todo_task_has_remote_share "$shared_task_json" "$manul_user_id" || continue
-    # Sharing grants visibility; execution requires an explicit /manul command
-    # in the root description or any nested subtask. Queue the root tree once.
-    todo_task_has_remote_trigger "$shared_task_json" || continue
+    # Sharing grants visibility; execution requires this instance's configured
+    # trigger in the root description or any nested subtask. Queue the root tree once.
+    todo_task_has_remote_trigger "$shared_task_json" "$(jq -r '.trigger // "/manul"' <<<"$source_json")" || continue
     task_id="$(jq -r '.id // "unknown"' <<<"$shared_task_json")"
     local resolution_output resolution_rc task_fingerprint source_id update_status update_summary update_receipt
     task_fingerprint="$(todo_task_fingerprint "$shared_task_json")" || continue

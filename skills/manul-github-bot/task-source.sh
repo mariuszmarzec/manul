@@ -144,7 +144,8 @@ task_source_configured_sources() {
              | .allowedUsers = (.allowedUsers // $allowedUsers)
              | .repositories = $repositories
           elif (.type == "todo_local_mcp" or .type == "todo_remote_mcp")
-          then (if .type == "todo_local_mcp" then del(.tokenEnv) else . end)
+          then .trigger = (.trigger // $trigger)
+             | (if .type == "todo_local_mcp" then del(.tokenEnv) else . end)
              | .repositories = $repositories
              | del(.repositoryAllowlist, .repositoryAllowlistEnforced)
           elif .type == "jira_tasks"
