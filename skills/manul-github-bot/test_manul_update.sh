@@ -155,6 +155,7 @@ HOME="$CLI_HOME" MANUL_CANONICAL_DIR="$CLI_CANONICAL" MANUL_RUNTIME_DIR="$CLI_HO
     [[ "$MANUL_DIR" == "$HOME/.manul" ]]
 
     manul --new=lynx
+    (( $+functions[lynx-status] )) || { print -u2 "lynx-status was not registered immediately"; exit 1; }
     lynx-status --log --tail=23
     [[ "$MANUL_INSTANCE_NAME" == "manul" ]]
     [[ "$MANUL_RUNTIME_DIR" == "$HOME/.manul" ]]
