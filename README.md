@@ -84,6 +84,8 @@ manul --new=serval
 serval status
 serval start
 serval --update
+serval-status --list --wide
+serval-status --log --tail=200
 manul --new=lion
 lion status
 manul --remove=serval
@@ -96,7 +98,11 @@ second source clone. Every poller uses its instance trigger (`/manul`,
 `/serval`, `/lion`, etc.). Updating from any instance updates the shared
 checkout once and redeploys every registered runtime. Removing a named
 instance deletes only that runtime; the default `.manul` and shared
-`.manul-repo` are protected.
+`.manul-repo` are protected. Every named instance also gets a matching
+`<name>-status` command (for example, `serval-status`) with the full
+`manul-status` option set, including `--list --wide`, `--log --tail=200`,
+`--events` and `--feedback`. The command runs against that instance's
+database and log directory and restores the caller's runtime context afterward.
 
 Fiteo credentials are namespaced by the lowercase instance name converted to
 uppercase. For Serval, use `FITEO_SERVAL_USERNAME`,
