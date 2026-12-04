@@ -119,7 +119,7 @@ STUB
 chmod +x "$CLI_CANONICAL/start-manul-automation.sh"
 cat > "$CLI_CANONICAL/manul-status.sh" <<'STATUS'
 #!/usr/bin/env bash
-printf '%s|%s|%s|%s\n' "$MANUL_INSTANCE_NAME" "$MANUL_RUNTIME_DIR" "$MANUL_DIR" "$*" > "$MANUL_STATUS_TEST_CAPTURE"
+printf '%s|%s|%s|%s\n' "$MANUL_INSTANCE_NAME" "$MANUL_RUNTIME_DIR" "$MANUL_DIR" "$*" >> "$MANUL_STATUS_TEST_CAPTURE"
 STATUS
 chmod +x "$CLI_CANONICAL/manul-status.sh"
 cat > "$CLI_CANONICAL/manul-instance-manager.sh" <<'MANAGER'
@@ -161,8 +161,8 @@ HOME="$CLI_HOME" MANUL_CANONICAL_DIR="$CLI_CANONICAL" MANUL_RUNTIME_DIR="$CLI_HO
     [[ "$MANUL_DIR" == "$HOME/.manul" ]]
 '
 assert_eq "named instance lifecycle command uses its isolated runtime and restores the caller context" "serval|$CLI_RUNTIME|$CLI_RUNTIME|status" "$(cat "$CLI_INSTANCE_TEST_CAPTURE")"
-assert_eq "named status command forwards list options to the Serval runtime and restores context" "serval|$CLI_RUNTIME|$CLI_RUNTIME|--list --wide" "$(cat "$MANUL_STATUS_TEST_CAPTURE")"
-manul --new=lynx
+assert_eq "named status command forwards list options to the Serval runtime and restores context" "serval|$CLI_RUNTIME|$CLI_RUNTIME|--list --wide" "$(sed -n '1p' "$MANUL_STATUS_TEST_CAPTURE")"
+assert_eq "new instance registers its status command immediately in the current shell" "lynx|$CLI_HOME/.lynx|$CLI_HOME/.lynx|--log --tail=23" "$(sed -n '2p' "$MANUL_STATUS_TEST_CAPTURE")"
 
 echo
 echo "=== fast-forward update and deployment ==="
