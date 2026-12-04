@@ -205,7 +205,7 @@ manul-register-instance-status-command() {
     [[ "$instance" =~ ^[a-z][a-z0-9_]{0,30}$ ]] || return 1
     [[ "$instance" == "manul" ]] && return 0
     unalias "${instance}-status" 2>/dev/null || true
-    eval "${instance}-status() { manul-run-instance-status '$instance' \"\\$@\"; }"
+    eval "${instance}-status() { manul-run-instance-status '$instance' \"\$@\"; }"
 }
 
 manul-comments-remove() {
