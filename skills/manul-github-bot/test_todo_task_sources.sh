@@ -1237,5 +1237,52 @@ else
 fi
 TODO_MCP_CLIENT="$SAVED_TODO_MCP_CLIENT"
 TODO_LOCAL_MCP_URL_HELPER="$SAVED_TODO_LOCAL_MCP_URL_HELPER"
+
+# Per-instance triggers must also be honored by post-execution persistence.
+# Polling and revalidation already use source.trigger; these assertions protect
+# both the update-child and completion paths from falling back to /manul.
+REMOTE_SERVAL_SOURCE='{"type":"todo_remote_mcp","repositories":["owner/remote"],"manulUserId":77,"trigger":"/serval","url":"https://fiteo.example.test/mcp","tokenEnv":"FITEO_MANUL_PAT"}'
+REMOTE_SERVAL_UPDATE_SOURCE="$(todo_source_remote_config "$REMOTE_SERVAL_SOURCE")"
+
+cat > "$TEST_DIR/remote-serval-update.json" <<'JSON'
+[
+  {"id":603,"ownerId":4,"description":"/serval Implement the remote service change","addedTime":"2026-10-01T10:00:00","modifiedTime":"2026-10-01T10:00:00","parentTaskId":null,"subTasks":[],"isToDo":true,"priority":1,"scheduler":null,"shares":[{"userId":"77","permission":"EDITOR_AND_VIEWER"}]}
+]
+JSON
+export TODO_MCP_FIXTURE="$TEST_DIR/remote-serval-update.json"
+remote_serval_update_root="$(jq -c '.[0]' "$TODO_MCP_FIXTURE")"
+remote_serval_update_id="603@$(todo_task_fingerprint "$remote_serval_update_root")"
+remote_serval_update_rc=0
+remote_serval_update_receipt="$(todo_task_publish_update "$REMOTE_SERVAL_UPDATE_SOURCE" todo_remote_mcp "$remote_serval_update_id" failed "Serval execution completed.")" || remote_serval_update_rc=$?
+assert_rc "remote status persistence accepts its configured /serval trigger" "0" "$remote_serval_update_rc"
+assert_contains "remote /serval status update is persisted as a child" "$(jq -r '.[0].subTasks[0].description // ""' "$TODO_MCP_FIXTURE")" "Serval execution completed."
+
+cat > "$TEST_DIR/remote-serval-complete.json" <<'JSON'
+[
+  {"id":604,"ownerId":4,"description":"/serval Complete the remote service change","addedTime":"2026-10-01T10:00:00","modifiedTime":"2026-10-01T10:00:00","parentTaskId":null,"subTasks":[{"id":605,"ownerId":4,"description":"Implementation step","addedTime":"2026-10-01T10:01:00","modifiedTime":"2026-10-01T10:01:00","parentTaskId":604,"subTasks":[],"isToDo":true,"priority":1,"scheduler":null,"shares":[]}],"isToDo":true,"priority":1,"scheduler":null,"shares":[{"userId":"77","permission":"EDITOR_AND_VIEWER"}]}
+]
+JSON
+export TODO_MCP_FIXTURE="$TEST_DIR/remote-serval-complete.json"
+remote_serval_complete_root="$(jq -c '.[0]' "$TODO_MCP_FIXTURE")"
+remote_serval_complete_id="604@$(todo_task_fingerprint "$remote_serval_complete_root")"
+remote_serval_complete_rc=0
+todo_task_mark_done "$REMOTE_SERVAL_UPDATE_SOURCE" todo_remote_mcp "$remote_serval_complete_id" || remote_serval_complete_rc=$?
+assert_rc "remote completion accepts its configured /serval trigger" "0" "$remote_serval_complete_rc"
+assert_eq "remote /serval completion marks the descendant done" "false" "$(jq -r '.[0].subTasks[0].isToDo' "$TODO_MCP_FIXTURE")"
+assert_eq "remote /serval completion marks the root done last" "false" "$(jq -r '.[0].isToDo' "$TODO_MCP_FIXTURE")"
+
+cat > "$TEST_DIR/remote-serval-wrong-trigger.json" <<'JSON'
+[
+  {"id":606,"ownerId":4,"description":"/manul This task belongs to another instance","addedTime":"2026-10-01T10:00:00","modifiedTime":"2026-10-01T10:00:00","parentTaskId":null,"subTasks":[],"isToDo":true,"priority":1,"scheduler":null,"shares":[{"userId":"77","permission":"EDITOR_AND_VIEWER"}]}
+]
+JSON
+export TODO_MCP_FIXTURE="$TEST_DIR/remote-serval-wrong-trigger.json"
+remote_serval_wrong_root="$(jq -c '.[0]' "$TODO_MCP_FIXTURE")"
+remote_serval_wrong_id="606@$(todo_task_fingerprint "$remote_serval_wrong_root")"
+remote_serval_wrong_rc=0
+todo_task_publish_update "$REMOTE_SERVAL_UPDATE_SOURCE" todo_remote_mcp "$remote_serval_wrong_id" failed "Must not be written." >/dev/null 2>&1 || remote_serval_wrong_rc=$?
+assert_rc "remote persistence rejects /manul when the source is configured for /serval" "1" "$remote_serval_wrong_rc"
+assert_eq "wrong-instance trigger creates no remote status child" "0" "$(jq '.[0].subTasks | length' "$TODO_MCP_FIXTURE")"
+
 echo "Results: $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]
