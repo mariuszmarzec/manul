@@ -130,6 +130,7 @@ If workspace acquisition, checkout preparation, lifecycle-comment publication, o
 - requeue with `nextAttemptAt`, or fail only when the configured bounded `maxPreExecutionFailures` budget is exhausted.
 
 Pre-agent failures therefore cannot exhaust `maxAttemptsBeforeFail`. Infrastructure retries remain finite and respect backoff. A stale claim with a non-empty `agentStartedAt` follows the normal agent execution retry budget. A normal running-to-queued recovery never increments `attempts` by itself.
+The daemon and cron watchdog must implement the same split budget. Watchdog recovery must include the observed `agentStartedAt`, `attempts`, and `preExecutionFailures` values in its compare-and-swap predicate; otherwise a concurrent transition across the agent-start boundary could refund a real execution attempt or exhaust the wrong budget.
 
 ## 4. Worker ownership and leases
 
