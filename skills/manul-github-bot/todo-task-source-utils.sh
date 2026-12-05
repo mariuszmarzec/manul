@@ -935,12 +935,12 @@ todo_task_mark_done() {
   task_json="$(todo_task_find_root "$tasks_json" "$task_id")" || return 1
   case "$source_type" in
     todo_local_mcp)
-      todo_task_has_local_trigger "$task_json" || return 1 ;;
+      todo_task_has_local_trigger "$task_json" "$(jq -r '.trigger // "/manul"' <<<"$source_json")" || return 1 ;;
     todo_remote_mcp)
       local manul_user_id
       manul_user_id="$(jq -r '.manulUserId // empty' <<<"$source_json")"
       todo_task_has_remote_share "$task_json" "$manul_user_id" || return 1
-      todo_task_has_remote_trigger "$task_json" || return 1 ;;
+      todo_task_has_remote_trigger "$task_json" "$(jq -r '.trigger // "/manul"' <<<"$source_json")" || return 1 ;;
     *)
       return 2 ;;
   esac
@@ -1021,11 +1021,11 @@ todo_task_publish_update() {
   root_json="$(todo_task_find_root "$tasks_json" "$task_id")" || return 1
   case "$source_type" in
     todo_local_mcp)
-      todo_task_has_local_trigger "$root_json" || return 1 ;;
+      todo_task_has_local_trigger "$root_json" "$(jq -r '.trigger // "/manul"' <<<"$source_json")" || return 1 ;;
     todo_remote_mcp)
       manul_user_id="$(jq -r '.manulUserId // empty' <<<"$source_json")"
       todo_task_has_remote_share "$root_json" "$manul_user_id" || return 1
-      todo_task_has_remote_trigger "$root_json" || return 1 ;;
+      todo_task_has_remote_trigger "$root_json" "$(jq -r '.trigger // "/manul"' <<<"$source_json")" || return 1 ;;
     *) return 2 ;;
   esac
   actual_version="$(todo_task_fingerprint "$root_json")" || return 1
