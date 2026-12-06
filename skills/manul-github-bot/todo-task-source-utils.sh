@@ -4,6 +4,26 @@
 
 TODO_TASK_SOURCE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
 
+# Standalone Todo source tests and helper invocations still need the same
+# instance identity functions as the daemon. Production already loaded this
+# canonical path library before entering the Todo adapter.
+if ! declare -F manul_instance_display_name >/dev/null 2>&1 ||
+   ! declare -F manul_instance_signature >/dev/null 2>&1; then
+  source "$TODO_TASK_SOURCE_DIR/manul-paths.sh"
+fi
+
+todo_instance_trigger() {
+  local name="${MANUL_INSTANCE_NAME:-manul}"
+  [[ "$name" =~ ^[a-z][a-z0-9_]*$ ]] || name="manul"
+  printf '/%s' "$name"
+}
+
+todo_source_trigger() {
+  local source_json="$1" fallback
+  fallback="$(todo_instance_trigger)"
+  jq -r --arg fallback "$fallback" '.trigger // $fallback' <<<"$source_json"
+}
+
 todo_mcp_source_url() {
   jq -r '.url // empty' <<<"$1"
 }
@@ -47,9 +67,9 @@ todo_task_resolve_repository_static() {
 
   # Inspect the complete Todo tree: the repository may be named in any
   # root/child/grandchild description, not necessarily on the root.
-  description="$(jq -r '
+  description="$(jq -r --arg trigger "$(todo_instance_trigger)" '
     def strip_trigger:
-      gsub("(?m)^[[:space:]]*/manul([[:space:]]+report)?([[:space:]]+|$)"; "");
+      gsub("(?m)^[[:space:]]*" + $trigger + "([[:space:]]+report)?([[:space:]]+|$)"; "");
     def task_descriptions:
       ((.description // "") | strip_trigger),
       (.subTasks[]? | task_descriptions);
@@ -617,26 +637,35 @@ todo_task_steps_json() {
   if [ -n "$source_id" ]; then
     task_json="$(todo_task_strip_verified_generated_update "$task_json")" || return 1
   fi
-  jq -c '
+  jq -c --arg trigger "$(todo_instance_trigger)" '
     def descendants($depth):
       . as $task
-      | [{id:$task.id, description:(($task.description // "") | sub("^[[:space:]]*/manul([[:space:]]+report)?([[:space:]]+|$)"; "") | gsub("\\n[[:space:]]*/manul([[:space:]]+report)?([[:space:]]+|$)"; "\n")), isToDo:(if ($task | has("isToDo")) then $task.isToDo else true end), depth:$depth}]
+      | [{id:$task.id, description:(($task.description // "") | sub("^[[:space:]]*" + $trigger + "([[:space:]]+report)?([[:space:]]+|$)"; "") | gsub("\\n[[:space:]]*" + $trigger + "([[:space:]]+report)?([[:space:]]+|$)"; "\n")), isToDo:(if ($task | has("isToDo")) then $task.isToDo else true end), depth:$depth}]
         + ([ $task.subTasks[]? | descendants($depth + 1) ] | add // []);
     [.subTasks[]? | descendants(0)] | add // []
   ' <<<"$task_json"
 }
 
 todo_strip_manul_trigger() {
-  awk '
+  local trigger
+  trigger="$(todo_instance_trigger)"
+  awk -v trigger="$trigger" '
+    BEGIN {
+      command = "^[[:space:]]*" trigger
+      report = command "[[:space:]]+report([[:space:]]|$)"
+      team = command "[[:space:]]+team([[:space:]]|$)"
+      plain = command "([[:space:]]|$)"
+      strip = "^[[:space:]]*/[^[:space:]]+[[:space:]]+[^[:space:]]+([[:space:]]+|$)"
+    }
     {
-      if (!found && $0 ~ /^[[:space:]]*\/manul[[:space:]]+report([[:space:]]|$)/) {
-        sub(/^[[:space:]]*\/manul[[:space:]]+report([[:space:]]+|$)/, "")
+      if (!found && $0 ~ report) {
+        sub(command "[[:space:]]+report([[:space:]]+|$)", "")
         found = 1
-      } else if (!found && tolower($0) ~ /^[[:space:]]*\/manul[[:space:]]+team([[:space:]]|$)/) {
-        sub(/^[[:space:]]*\/[^[:space:]]+[[:space:]]+[^[:space:]]+([[:space:]]+|$)/, "")
+      } else if (!found && tolower($0) ~ team) {
+        sub(strip, "")
         found = 1
-      } else if (!found && $0 ~ /^[[:space:]]*\/manul([[:space:]]|$)/) {
-        sub(/^[[:space:]]*\/manul([[:space:]]+|$)/, "")
+      } else if (!found && $0 ~ plain) {
+        sub(plain, "")
         found = 1
       }
       print
@@ -652,16 +681,16 @@ todo_task_is_answer_request() {
   local task_json="$1" description
   # /manul team is an explicit repository-backed orchestration request, never
   # an informational answer, even when its goal is phrased as a question.
-  if jq -e '
+  if jq -e --arg trigger "$(todo_instance_trigger)" '
     def nodes: ., (.subTasks[]? | nodes);
     any([nodes | (.description // "")][];
-      test("(?m)^[[:space:]]*/manul[[:space:]]+team([[:space:]]|$)"; "i"))
+      test("(?m)^[[:space:]]*" + $trigger + "[[:space:]]+team([[:space:]]|$)"; "i"))
   ' <<<"$task_json" >/dev/null 2>&1; then
     return 1
   fi
-  description="$(jq -r '
+  description="$(jq -r --arg trigger "$(todo_instance_trigger)" '
     def strip_trigger:
-      gsub("(?m)^[[:space:]]*/manul([[:space:]]+report)?([[:space:]]+|$)"; "");
+      gsub("(?m)^[[:space:]]*" + $trigger + "([[:space:]]+report)?([[:space:]]+|$)"; "");
     def task_descriptions:
       ((.description // "") | strip_trigger),
       (.subTasks[]? | task_descriptions);
@@ -771,10 +800,10 @@ todo_task_to_source_json() {
   prompt="$(todo_task_prompt "$task_json" "$source_id" "$execution_kind")"
   action="IMPLEMENT"
   local trigger_action
-  trigger_action="$(jq -r '
+  trigger_action="$(jq -r --arg trigger "$(todo_instance_trigger)" '
     def nodes: ., (.subTasks[]? | nodes);
     [nodes | (.description // "") | split("\n")[]
-      | select(test("^[[:space:]]*/manul[[:space:]]+team([[:space:]]|$)"; "i"))][0] // ""
+      | select(test("^[[:space:]]*" + $trigger + "[[:space:]]+team([[:space:]]|$)"; "i"))][0] // ""
   ' <<<"$task_json" | awk '{print tolower($2)}')"
   if [ "$trigger_action" = "team" ]; then action="TEAM"; fi
   target_repositories_json="$(jq -c --arg repository "$repository" '
@@ -798,7 +827,7 @@ todo_task_to_source_json() {
         [ -n "$target_repository" ] && prompt+=$'\n- '"$target_repository"
       done < <(jq -r '.[]' <<<"$target_repositories_json")
       prompt+=$'\n\n'
-      prompt+="**Mandatory multi-repository execution:** Manul has automatically selected its existing TEAM workflow. The first target ($repository) is owned by this parent task: implement it in the assigned primary checkout and deliver a verified PR for that repository. Do not create a duplicate child task for the primary target. For every remaining target, create exactly one independent TOP-LEVEL tracker task, each with its exact owner/repo, a bounded implementation request, acceptance criteria, stable work-item marker, and a /manul run trigger. Each additional child must receive its own workspace and deliver a separate verified branch and PR. Do not put these tasks under the parent as nested Todo subtasks: they must be independent root tasks. Preserve dependencies and coordinate cross-repository API contracts. Wait for all additional children, independently verify every child PR and its CI/review evidence, and include the parent's own primary-repository PR plus all child PR links in the final report. Do not silently omit or combine targets. Use the canonical team-workflow skill."
+      prompt+="**Mandatory multi-repository execution:** Manul has automatically selected its existing TEAM workflow. The first target ($repository) is owned by this parent task: implement it in the assigned primary checkout and deliver a verified PR for that repository. Do not create a duplicate child task for the primary target. For every remaining target, create exactly one independent TOP-LEVEL tracker task, each with its exact owner/repo, a bounded implementation request, acceptance criteria, stable work-item marker, and a " + "$(todo_instance_trigger)" + " run trigger. Each additional child must receive its own workspace and deliver a separate verified branch and PR. Do not put these tasks under the parent as nested Todo subtasks: they must be independent root tasks. Preserve dependencies and coordinate cross-repository API contracts. Wait for all additional children, independently verify every child PR and its CI/review evidence, and include the parent's own primary-repository PR plus all child PR links in the final report. Do not silently omit or combine targets. Use the canonical team-workflow skill."
     fi
     prompt+=$'\nResolution method: '
     prompt+="$resolution_method"
@@ -919,12 +948,12 @@ todo_task_still_current() {
   task_json="$(todo_task_find_root "$tasks_json" "$task_id")" || return 1
   case "$source_type" in
     todo_local_mcp)
-      todo_task_has_local_trigger "$task_json" "$(jq -r '.trigger // "/manul"' <<<"$source_json")" || return 1 ;;
+      todo_task_has_local_trigger "$task_json" "$(todo_source_trigger "$source_json")" || return 1 ;;
     todo_remote_mcp)
       local manul_user_id
       manul_user_id="$(jq -r '.manulUserId // empty' <<<"$source_json")"
       todo_task_has_remote_share "$task_json" "$manul_user_id" || return 1
-      todo_task_has_remote_trigger "$task_json" "$(jq -r '.trigger // "/manul"' <<<"$source_json")" || return 1 ;;
+      todo_task_has_remote_trigger "$task_json" "$(todo_source_trigger "$source_json")" || return 1 ;;
     *)
       return 2 ;;
   esac
@@ -942,12 +971,12 @@ todo_task_mark_done() {
   task_json="$(todo_task_find_root "$tasks_json" "$task_id")" || return 1
   case "$source_type" in
     todo_local_mcp)
-      todo_task_has_local_trigger "$task_json" "$(jq -r '.trigger // "/manul"' <<<"$source_json")" || return 1 ;;
+      todo_task_has_local_trigger "$task_json" "$(todo_source_trigger "$source_json")" || return 1 ;;
     todo_remote_mcp)
       local manul_user_id
       manul_user_id="$(jq -r '.manulUserId // empty' <<<"$source_json")"
       todo_task_has_remote_share "$task_json" "$manul_user_id" || return 1
-      todo_task_has_remote_trigger "$task_json" "$(jq -r '.trigger // "/manul"' <<<"$source_json")" || return 1 ;;
+      todo_task_has_remote_trigger "$task_json" "$(todo_source_trigger "$source_json")" || return 1 ;;
     *)
       return 2 ;;
   esac
@@ -1028,11 +1057,11 @@ todo_task_publish_update() {
   root_json="$(todo_task_find_root "$tasks_json" "$task_id")" || return 1
   case "$source_type" in
     todo_local_mcp)
-      todo_task_has_local_trigger "$root_json" "$(jq -r '.trigger // "/manul"' <<<"$source_json")" || return 1 ;;
+      todo_task_has_local_trigger "$root_json" "$(todo_source_trigger "$source_json")" || return 1 ;;
     todo_remote_mcp)
       manul_user_id="$(jq -r '.manulUserId // empty' <<<"$source_json")"
       todo_task_has_remote_share "$root_json" "$manul_user_id" || return 1
-      todo_task_has_remote_trigger "$root_json" "$(jq -r '.trigger // "/manul"' <<<"$source_json")" || return 1 ;;
+      todo_task_has_remote_trigger "$root_json" "$(todo_source_trigger "$source_json")" || return 1 ;;
     *) return 2 ;;
   esac
   actual_version="$(todo_task_fingerprint "$root_json")" || return 1
