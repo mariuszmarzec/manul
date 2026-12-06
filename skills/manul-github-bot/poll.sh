@@ -142,7 +142,7 @@ TRIGGER="$(jq -r '.trigger // "/manul"' "$CONFIG")"
 # (feedback.sh signs every comment). Skip them so manul never re-triggers
 # itself — e.g. a Done comment mentioning a path like docs/manul-… would
 # otherwise match the trigger substring.
-SIG="— manul 🐈"
+SIG="$(manul_instance_signature)"
 
 # Known role agents (from config.json `.agents`, fallback = skill's role set).
 # The parser sets `.agent` only when the first token after the trigger on the
