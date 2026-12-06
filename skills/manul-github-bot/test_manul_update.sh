@@ -171,7 +171,9 @@ ORIGIN="$TEST_DIR/origin.git"
 SEED="$TEST_DIR/seed"
 CHECKOUT="$TEST_DIR/checkout"
 RUNTIME="$TEST_DIR/runtime"
+UPDATE_HOME="$TEST_DIR/home"
 INSTALL_LOG="$TEST_DIR/installer.log"
+mkdir -p "$UPDATE_HOME"
 
 # Git 2.25 predates --initial-branch; set the unborn branch explicitly.
 git init -q --bare "$ORIGIN"
@@ -203,11 +205,16 @@ git -C "$SEED" push -qu origin master
 mkdir -p "$RUNTIME/state"
 printf 'sqlite-test-placeholder\n' > "$RUNTIME/state/manul.db"
 touch "$RUNTIME/.enabled"
-MANUL_CANONICAL_DIR="$CHECKOUT/skills/manul-github-bot" \
-MANUL_RUNTIME_DIR="$RUNTIME" \
-MANUL_UPDATE_EXPECTED_ORIGIN="$ORIGIN" \
-MANUL_UPDATE_TEST_INSTALL_LOG="$INSTALL_LOG" \
-bash "$CHECKOUT/skills/manul-github-bot/update-manul.sh" > "$TEST_DIR/update.log" 2>&1
+if ! HOME="$UPDATE_HOME" \
+    MANUL_CANONICAL_DIR="$CHECKOUT/skills/manul-github-bot" \
+    MANUL_RUNTIME_DIR="$RUNTIME" \
+    MANUL_UPDATE_EXPECTED_ORIGIN="$ORIGIN" \
+    MANUL_UPDATE_TEST_INSTALL_LOG="$INSTALL_LOG" \
+    bash "$CHECKOUT/skills/manul-github-bot/update-manul.sh" > "$TEST_DIR/update.log" 2>&1; then
+    echo "FAIL: updater fast-forward/deployment command failed:" >&2
+    cat "$TEST_DIR/update.log" >&2
+    exit 1
+fi
 
 assert_eq "updater fast-forwards the canonical checkout" "$(git -C "$SEED" rev-parse HEAD)" "$(git -C "$CHECKOUT" rev-parse HEAD)"
 assert_eq "updater fetches the latest source content" "version-2" "$(cat "$CHECKOUT/version.txt")"
@@ -223,7 +230,7 @@ echo "=== fail-closed update guards ==="
 BEFORE_DIRTY_HEAD="$(git -C "$CHECKOUT" rev-parse HEAD)"
 printf 'local edit\n' > "$CHECKOUT/untracked-local-file"
 dirty_rc=0
-dirty_output="$(MANUL_CANONICAL_DIR="$CHECKOUT/skills/manul-github-bot" MANUL_RUNTIME_DIR="$RUNTIME" MANUL_UPDATE_EXPECTED_ORIGIN="$ORIGIN" MANUL_UPDATE_TEST_INSTALL_LOG="$INSTALL_LOG" bash "$CHECKOUT/skills/manul-github-bot/update-manul.sh" 2>&1)" || dirty_rc=$?
+dirty_output="$(HOME="$UPDATE_HOME" MANUL_CANONICAL_DIR="$CHECKOUT/skills/manul-github-bot" MANUL_RUNTIME_DIR="$RUNTIME" MANUL_UPDATE_EXPECTED_ORIGIN="$ORIGIN" MANUL_UPDATE_TEST_INSTALL_LOG="$INSTALL_LOG" bash "$CHECKOUT/skills/manul-github-bot/update-manul.sh" 2>&1)" || dirty_rc=$?
 assert_eq "updater refuses dirty checkouts" "1" "$dirty_rc"
 assert_contains "dirty checkout failure explains the reason" "$dirty_output" "local changes"
 assert_eq "dirty checkout is not advanced" "$BEFORE_DIRTY_HEAD" "$(git -C "$CHECKOUT" rev-parse HEAD)"
@@ -231,7 +238,7 @@ rm -f "$CHECKOUT/untracked-local-file"
 
 git -C "$CHECKOUT" checkout -qb feature/test-update
 branch_rc=0
-branch_output="$(MANUL_CANONICAL_DIR="$CHECKOUT/skills/manul-github-bot" MANUL_RUNTIME_DIR="$RUNTIME" MANUL_UPDATE_EXPECTED_ORIGIN="$ORIGIN" MANUL_UPDATE_TEST_INSTALL_LOG="$INSTALL_LOG" bash "$CHECKOUT/skills/manul-github-bot/update-manul.sh" 2>&1)" || branch_rc=$?
+branch_output="$(HOME="$UPDATE_HOME" MANUL_CANONICAL_DIR="$CHECKOUT/skills/manul-github-bot" MANUL_RUNTIME_DIR="$RUNTIME" MANUL_UPDATE_EXPECTED_ORIGIN="$ORIGIN" MANUL_UPDATE_TEST_INSTALL_LOG="$INSTALL_LOG" bash "$CHECKOUT/skills/manul-github-bot/update-manul.sh" 2>&1)" || branch_rc=$?
 assert_eq "updater refuses to update from a non-default branch" "1" "$branch_rc"
 assert_contains "non-default branch failure explains the required branch" "$branch_output" "default branch 'master' only"
 
