@@ -28,7 +28,7 @@ if [ "$MANUL_MODE" = "human" ]; then
   exit 0
 fi
 
-SIG="— manul 🐈"
+SIG="$(manul_instance_signature)"
 if [[ "$MSG" == *"$SIG" ]]; then
   SIGNED="$MSG"
 else
