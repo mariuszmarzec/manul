@@ -1290,6 +1290,18 @@ todo_task_publish_update "$REMOTE_SERVAL_UPDATE_SOURCE" todo_remote_mcp "$remote
 assert_rc "remote persistence rejects /manul when the source is configured for /serval" "1" "$remote_serval_wrong_rc"
 assert_eq "wrong-instance trigger creates no remote status child" "0" "$(jq '.[0].subTasks | length' "$TODO_MCP_FIXTURE")"
 
+# The active /serval trigger is stripped from the prompt and nested steps.
+MANUL_INSTANCE_NAME="serval"
+export MANUL_INSTANCE_NAME
+serval_identity_task='{"id":609,"description":"/serval Who are you?","subTasks":[{"id":610,"description":"/serval Answer in one sentence","parentTaskId":609,"subTasks":[],"isToDo":true}]}'
+serval_identity_prompt="$(todo_task_prompt "$serval_identity_task" "" answer)"
+assert_not_contains "Serval prompt strips its own /serval trigger" "$serval_identity_prompt" "/serval"
+assert_contains "Serval prompt preserves the user's actual question" "$serval_identity_prompt" "Who are you?"
+serval_steps="$(todo_task_steps_json "$serval_identity_task")"
+assert_not_contains "Serval nested step strips its own trigger" "$serval_steps" "/serval"
+assert_contains "Serval nested step preserves its actual instruction" "$serval_steps" "Answer in one sentence"
+assert_contains "Serval Todo prompt identifies the active instance in workflow guidance" "$(todo_task_prompt '{"id":611,"description":"/serval Implement owner/remote"}' "" repository)" "Serval will mark the root task"
+
 MANUL_INSTANCE_NAME="persiancat"
 export MANUL_INSTANCE_NAME
 PERSIANCAT_SOURCE="$(jq -c '.trigger = "/persiancat"' <<<"$LOCAL_SOURCE")"
