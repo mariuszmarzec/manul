@@ -5164,6 +5164,7 @@ REPORT_ONLY_PROMPT
       prompt_content="${prompt_content//__INSTANCE_NAME__/$INSTANCE_NAME}"
       prompt_content="${prompt_content//__INSTANCE_DISPLAY_NAME__/$INSTANCE_DISPLAY_NAME}"
       prompt_content="${prompt_content//__INSTANCE_SIGNATURE__/$INSTANCE_SIGNATURE}"
+prompt_content="${prompt_content//__INSTANCE_NAME__/$INSTANCE_NAME}"
       prompt_content="${prompt_content//__HUMAN_COMMENT_MAX_LINES__/$CFG_HUMAN_COMMENT_MAX_LINES}"
       prompt_content="${prompt_content//__CURRENT_ATTEMPT__/$current_attempt}"
       prompt_content="${prompt_content//__WORKDIR__/$WORKDIR}"
@@ -5331,7 +5332,7 @@ REPORT_ONLY_PROMPT
       log "dispatch: preparing PR head branch $PR_HEAD_BRANCH in workspace $WORKDIR"
       if ! workspace_prepare_pr_branch "$WORKDIR" "$PR_HEAD_BRANCH" "$workspace_path" "$REPO" 2>>"$LOG"; then
         log "dispatch: failed to prepare PR head branch $PR_HEAD_BRANCH; see Git recovery diagnostics"
-        handle_pre_execution_failure "$COMMENT_ID" "$CLAIM_TOKEN" "$REPO" "$ISSUE_NUM" "$WORKSPACE_ID" "$REPLY_TO" "Could not prepare PR head branch '$PR_HEAD_BRANCH' from remote state. Manul attempted branch-specific checkout recovery where possible; see daemon diagnostics for the exact blocker." "${PR_NUM_FROM_URL:-}" "$current_attempt"
+        handle_pre_execution_failure "$COMMENT_ID" "$CLAIM_TOKEN" "$REPO" "$ISSUE_NUM" "$WORKSPACE_ID" "$REPLY_TO" "Could not prepare PR head branch '$PR_HEAD_BRANCH' from remote state. $(manul_instance_display_name) attempted branch-specific checkout recovery where possible; see daemon diagnostics for the exact blocker." "${PR_NUM_FROM_URL:-}" "$current_attempt"
         return 0
       fi
       local verify_branch
@@ -5402,7 +5403,7 @@ REPORT_ONLY_PROMPT
              return 0
            fi
          elif [ "$existing_team_pr_rc" -gt 1 ]; then
-           handle_pre_execution_failure "$COMMENT_ID" "$CLAIM_TOKEN" "$REPO" "$ISSUE_NUM" "$WORKSPACE_ID" "$REPLY_TO" "An existing Team PR or its remote head could not be verified unambiguously. Manul will not create or switch branches until the existing delivery can be checked." "$PR_NUM_FROM_URL" "$current_attempt" "team_task_pr_recovery"
+           handle_pre_execution_failure "$COMMENT_ID" "$CLAIM_TOKEN" "$REPO" "$ISSUE_NUM" "$WORKSPACE_ID" "$REPLY_TO" "An existing Team PR or its remote head could not be verified unambiguously. $(manul_instance_display_name) will not create or switch branches until the existing delivery can be checked." "$PR_NUM_FROM_URL" "$current_attempt" "team_task_pr_recovery"
            return 0
          else
            if ! workspace_prepare_team_task_branch "$WORKDIR" "$TEAM_TASK_BRANCH" "$base_branch" "$workspace_path" "$REPO" 2>>"$LOG"; then
@@ -5436,7 +5437,7 @@ REPORT_ONLY_PROMPT
            base_branch="$(determine_task_base_branch "$WORKDIR" "$default_branch")"
            if ! workspace_prepare_task_base_branch "$WORKDIR" "$base_branch" "$workspace_path" "$REPO" 2>>"$LOG"; then
              log "ERROR: failed to prepare checkout for selected base branch '$base_branch' in task $COMMENT_ID"
-             handle_pre_execution_failure "$COMMENT_ID" "$CLAIM_TOKEN" "$REPO" "$ISSUE_NUM" "$WORKSPACE_ID" "$REPLY_TO" "Could not prepare the selected base branch '$base_branch'. Manul attempted a fresh clone at that same branch; see daemon diagnostics for the exact Git/recovery blocker. The prior checkout was preserved whenever possible." "$PR_NUM_FROM_URL" "$current_attempt"
+             handle_pre_execution_failure "$COMMENT_ID" "$CLAIM_TOKEN" "$REPO" "$ISSUE_NUM" "$WORKSPACE_ID" "$REPLY_TO" "Could not prepare the selected base branch '$base_branch'. $(manul_instance_display_name) attempted a fresh clone at that same branch; see daemon diagnostics for the exact Git/recovery blocker. The prior checkout was preserved whenever possible." "$PR_NUM_FROM_URL" "$current_attempt"
              return 0
            fi
          fi
@@ -5454,7 +5455,7 @@ REPORT_ONLY_PROMPT
              fi
              log "dispatch: resuming existing task PR #$TASK_PR_NUMBER on branch $PR_HEAD_BRANCH for task $COMMENT_ID"
              if ! workspace_prepare_pr_branch "$WORKDIR" "$PR_HEAD_BRANCH" "$workspace_path" "$REPO" 2>>"$LOG"; then
-               handle_pre_execution_failure "$COMMENT_ID" "$CLAIM_TOKEN" "$REPO" "$ISSUE_NUM" "$WORKSPACE_ID" "$REPLY_TO" "A prior task PR exists, but its head branch '$PR_HEAD_BRANCH' could not be prepared safely. Manul will not create another branch/PR." "$PR_NUM_FROM_URL" "$current_attempt" "task_pr_recovery"
+               handle_pre_execution_failure "$COMMENT_ID" "$CLAIM_TOKEN" "$REPO" "$ISSUE_NUM" "$WORKSPACE_ID" "$REPLY_TO" "A prior task PR exists, but its head branch '$PR_HEAD_BRANCH' could not be prepared safely. $(manul_instance_display_name) will not create another branch/PR." "$PR_NUM_FROM_URL" "$current_attempt" "task_pr_recovery"
                return 0
              fi
              local recovered_task_branch
@@ -5464,7 +5465,7 @@ REPORT_ONLY_PROMPT
                return 0
              fi
            elif [ "$existing_task_pr_rc" -gt 1 ]; then
-             handle_pre_execution_failure "$COMMENT_ID" "$CLAIM_TOKEN" "$REPO" "$ISSUE_NUM" "$WORKSPACE_ID" "$REPLY_TO" "A PR related to this task exists or GitHub could not be queried, but it could not be resumed unambiguously. Manul will not create another branch/PR until the existing delivery can be verified." "$PR_NUM_FROM_URL" "$current_attempt" "task_pr_recovery"
+             handle_pre_execution_failure "$COMMENT_ID" "$CLAIM_TOKEN" "$REPO" "$ISSUE_NUM" "$WORKSPACE_ID" "$REPLY_TO" "A PR related to this task exists or GitHub could not be queried, but it could not be resumed unambiguously. $(manul_instance_display_name) will not create another branch/PR until the existing delivery can be verified." "$PR_NUM_FROM_URL" "$current_attempt" "task_pr_recovery"
              return 0
            fi
          fi
@@ -5486,7 +5487,7 @@ REPORT_ONLY_PROMPT
        if [ "$live_state" != "OPEN" ] || [ -z "$live_head" ] || [ -z "$live_base" ] ||
           [ "$live_branch" != "$PR_HEAD_BRANCH" ] || [ "$current_pr_branch" != "$PR_HEAD_BRANCH" ] ||
           [ "$local_pr_head" != "$live_head" ]; then
-         FAIL_REASON="PR head or base changed while Manul prepared the task workspace; refusing to work from a stale checkout"
+         FAIL_REASON="PR head or base changed while $(manul_instance_display_name) prepared the task workspace; refusing to work from a stale checkout"
          log "dispatch: $FAIL_REASON ($REPO#$PR_NUM_FROM_URL; local=$local_pr_head remote=$live_head branch=$current_pr_branch)"
          requeue_proactive_pr_stale_head "$COMMENT_ID" "$CLAIM_TOKEN" "$safe_comment_id" "$REPO" "$PR_NUM_FROM_URL" "$PROACTIVE_PR_POLICY" "$WORKSPACE_ID" "$CONVERSATION_ID" "$WORKDIR" "$PR_GUARD_DIR" || log "ERROR: failed to requeue stale proactive PR task $COMMENT_ID"
          set_activity "$COMMENT_ID" "queued"
@@ -5592,14 +5593,14 @@ PROMPT_APPEND
       if task_source_is_todo_type "$TASK_SOURCE_TYPE"; then
         cat >> "$TASK_PROMPT_FILE" <<'PROMPT_APPEND'
 - This Todo task is resuming the existing PR #__TASK_PR_NUMBER__ created by an earlier attempt of this exact task.
-- Existing PR head branch: `__PR_HEAD_BRANCH__` (already checked out and verified by Manul)
+- Existing PR head branch: `__PR_HEAD_BRANCH__` (already checked out and verified by __INSTANCE_NAME__)
 - Continue implementation/recovery on this same branch and update the existing PR #__TASK_PR_NUMBER__.
 - Do NOT create another branch or PR. Keep the Todo task as the delivery source; do not post a GitHub issue result comment.
 PROMPT_APPEND
       else
         cat >> "$TASK_PROMPT_FILE" <<'PROMPT_APPEND'
 - This standalone issue task is resuming the existing PR #__TASK_PR_NUMBER__ created by an earlier attempt of this exact task.
-- Existing PR head branch: `__PR_HEAD_BRANCH__` (already checked out and verified by Manul)
+- Existing PR head branch: `__PR_HEAD_BRANCH__` (already checked out and verified by __INSTANCE_NAME__)
 - Continue implementation/recovery on this same branch and update the existing PR #__TASK_PR_NUMBER__.
 - Do NOT create another branch or PR. The source issue remains #__ISSUE_NUM__; post the task result on that issue.
 PROMPT_APPEND
@@ -5701,6 +5702,7 @@ PROMPT_APPEND
     prompt_content="${prompt_content//__INSTANCE_NAME__/$INSTANCE_NAME}"
     prompt_content="${prompt_content//__INSTANCE_DISPLAY_NAME__/$INSTANCE_DISPLAY_NAME}"
     prompt_content="${prompt_content//__INSTANCE_SIGNATURE__/$INSTANCE_SIGNATURE}"
+prompt_content="${prompt_content//__INSTANCE_NAME__/$INSTANCE_NAME}"
     prompt_content="${prompt_content//__HUMAN_COMMENT_MAX_LINES__/$CFG_HUMAN_COMMENT_MAX_LINES}"
     prompt_content="${prompt_content//__PR_NUMBER__/$TASK_PR_NUMBER}"
     prompt_content="${prompt_content//__TASK_PR_NUMBER__/$TASK_PR_NUMBER}"
@@ -5722,13 +5724,13 @@ PROMPT_APPEND
 
 ## Proactive PR concurrency and push safety — mandatory
 
-Manul pinned the exact PR source HEAD and target/base SHA before starting this task. A pre-push hook enforces this snapshot for normal and force pushes.
+__INSTANCE_NAME__ pinned the exact PR source HEAD and target/base SHA before starting this task. A pre-push hook enforces this snapshot for normal and force pushes.
 
 - Work only on the already checked-out PR branch. Make and commit the complete fix locally, then perform one normal push to origin for this branch.
 - Do not run git pull, rebase onto a newer PR head, merge a newer PR head, cherry-pick user commits, or otherwise integrate later source-branch updates during this task.
 - Do not use --force, --force-with-lease, --no-verify, an alternate hooks path, direct GitHub ref APIs, or any mechanism that bypasses the pre-push guard.
-- For conflict resolution, fetch and integrate only the target/base branch snapshot pinned by Manul. Stop if its SHA differs from the pinned base SHA.
-- If the push reports MANUL_PROACTIVE_PR_STALE_HEAD, a non-fast-forward rejection, fetch first, or that the remote contains work, stop immediately. Do not fetch/rebase/pull and retry the push. Report TASK_FAILED: STALE_PR_HEAD and let Manul retry after cooldown in a fresh workspace against the latest PR state.
+- For conflict resolution, fetch and integrate only the target/base branch snapshot pinned by __INSTANCE_NAME__. Stop if its SHA differs from the pinned base SHA.
+- If the push reports MANUL_PROACTIVE_PR_STALE_HEAD, a non-fast-forward rejection, fetch first, or that the remote contains work, stop immediately. Do not fetch/rebase/pull and retry the push. Report TASK_FAILED: STALE_PR_HEAD and let __INSTANCE_NAME__ retry after cooldown in a fresh workspace against the latest PR state.
 - Do not report success until the push and PR verification succeed.
 
 PROACTIVE_PR_PUSH_SAFETY
@@ -6082,7 +6084,7 @@ TEAM_CHECKPOINT_PROTOCOL
 
      local IN_PROGRESS_BODY="$start_event_marker
 
-🔄 Manul is working on this task...
+🔄 $(manul_instance_display_name) is working on this task...
 
 **Summary:** $TASK_SUMMARY
 **Triggered by:** $TRIGGERER
@@ -6328,7 +6330,7 @@ TEAM_CHECKPOINT_PROTOCOL
       if task_source_is_todo_type "$TASK_SOURCE_TYPE"; then
         todo_input_receipt="$(task_source_publish_update "$CONFIG" "$TASK_SOURCE_TYPE" "$TASK_SOURCE_ID" needs_input "$USER_QUESTION" 2>&1)" || todo_input_rc=$?
         if [ "$todo_input_rc" -ne 0 ]; then
-          FAIL_REASON="Manul potrzebował informacji od użytkownika, ale nie udało się zapisać pytania jako podzadania Todo: ${todo_input_receipt:-unknown error}"
+          FAIL_REASON="$(manul_instance_display_name) potrzebował informacji od użytkownika, ale nie udało się zapisać pytania jako podzadania Todo: ${todo_input_receipt:-unknown error}"
           FAILURE_CODE="TODO_STATUS_UPDATE_FAILED"
           log "ERROR: failed to persist missing-input subtask for Todo task $COMMENT_ID: $todo_input_receipt"
           update_task_completion "$COMMENT_ID" "failed" "$FAIL_REASON" "$CLAIM_TOKEN" || log "ERROR: could not mark Todo task $COMMENT_ID failed after question publication failed"
