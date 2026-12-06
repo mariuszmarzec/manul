@@ -1,15 +1,17 @@
 #!/usr/bin/env bash
-# manul-comments-remove.sh — Remove all manul-signed comments from a PR or issue.
+# manul-comments-remove.sh — Remove comments signed by the active runtime instance from a PR or issue.
 set -uo pipefail
 
 MANUL_DIR="${MANUL_DIR:-$HOME/.manul}"
-CONFIG="$MANUL_DIR/config.json"
-SIG="— manul 🐈"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+source "$SCRIPT_DIR/manul-paths.sh"
+CONFIG="$MANUL_CONFIG"
+SIG="$(manul_instance_signature)"
 
 arg="${1:-}"
 if [ -z "$arg" ] || [ "$arg" = "-h" ] || [ "$arg" = "--help" ]; then
   echo "Usage: $0 <pr-url-or-ref-or-issue[#discussion_rID]>"
-  echo "Removes all manul-signed comments from a GitHub PR or issue."
+  echo "Removes comments signed by the active runtime instance from a GitHub PR or issue."
   echo "For a PR review URL with #discussion_rID, removes only Manul comments from that review thread."
   echo
   echo "Arguments:"

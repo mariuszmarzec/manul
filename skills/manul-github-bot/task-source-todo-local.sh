@@ -59,17 +59,17 @@ task_source_todo_local_poll() {
   while IFS= read -r task_json; do
     [ -n "$task_json" ] || continue
     todo_task_is_active "$task_json" || continue
-    todo_task_has_local_trigger "$task_json" "$(jq -r '.trigger // "/manul"' <<<"$source_json")" || continue
+    todo_task_has_local_trigger "$task_json" "$(todo_source_trigger "$source_json")" || continue
     task_id="$(jq -r '.id // "unknown"' <<<"$task_json")"
     local resolution_output resolution_rc task_fingerprint source_id update_status update_summary update_receipt
     task_fingerprint="$(todo_task_fingerprint "$task_json")" || continue
     source_id="${task_id}@${task_fingerprint}"
     if todo_task_source_already_known todo_local_mcp "$source_id"; then
-      echo "task-source: local Todo task $task_id already has a Manul record for this task-tree version; skipping repeated routing" >&2
+      echo "task-source: local Todo task $task_id already has an instance record for this task-tree version; skipping repeated routing" >&2
       continue
     fi
     if todo_task_has_verified_generated_update "$task_json"; then
-      echo "task-source: local Todo task $task_id already has a verified Manul update for this task-tree version; waiting for user edits" >&2
+      echo "task-source: local Todo task $task_id already has a verified instance update for this task-tree version; waiting for user edits" >&2
       continue
     fi
     resolution_output="$(todo_task_resolve_repository "$source_json" "$task_json" 2>&1)"
@@ -83,7 +83,7 @@ task_source_todo_local_poll() {
       if [ "$resolution_rc" -eq 1 ] || [ "$resolution_rc" -eq 3 ]; then
         update_status="needs_input"
         update_summary="$(cat <<'TODO_ROUTING_BLOCKER'
-Manul nie uruchomił zadania, ponieważ nie może jednoznacznie ustalić repozytorium docelowego.
+Zadanie nie zostało uruchomione, ponieważ nie można jednoznacznie ustalić repozytorium docelowego.
 
 Sprawdzone zostały opis zadania, podzadania oraz skonfigurowana lista repozytoriów. Uzupełnij to podzadanie o dokładne owner/repo (lub adres repozytorium GitHub) albo jednoznaczny alias projektu z katalogu projektów. Repozytorium musi znajdować się na globalnej liście .repositories.
 

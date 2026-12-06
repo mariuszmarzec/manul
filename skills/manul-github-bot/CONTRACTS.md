@@ -66,6 +66,15 @@ to GitHub Issue/PR comments and PR reviews, plus local and remote Todo task
 trees (including nested subtasks). A poller must ignore every other instance's
 trigger even when both instances monitor the same repositories or Todo source.
 
+Public identity and attribution are also instance-local. The prompt must identify
+the agent using the exact `MANUL_INSTANCE_NAME` value (capitalized for natural
+prose), bot-mode comments must end with `— <instance-name> 🐈`, and new Todo
+status children must use the `<INSTANCE_NAME_UPPER>_TASK_UPDATE` marker. The
+default `manul` instance retains its historical `— manul 🐈` signature and
+`MANUL_TASK_UPDATE` marker. Named instances must never introduce themselves,
+sign, or generate new Todo markers as `manul`. Readers continue to accept
+legacy `MANUL_*` generated Todo markers so existing tasks remain idempotent.
+
 Fiteo variables are namespaced by the uppercase instance name:
 `FITEO_<INSTANCE>_USERNAME`, `FITEO_<INSTANCE>_PASSWORD`,
 `FITEO_<INSTANCE>_PAT`, `FITEO_<INSTANCE>_SHARE_USER_ID`, and
@@ -215,8 +224,9 @@ A `TASK_DONE` without a verified result comment is not accepted as successful co
 Recovery for a stale attempt marker is deliberately narrow: when the current
 running claim has `agentStartedAt`, the daemon may repair the marker in the
 existing comment only if exactly one non-lifecycle comment for the same task
-contains a lower numeric attempt marker, carries the required `— manul 🐈`
-signature, and its `created_at` timestamp is strictly after the current attempt's start. The daemon changes only the invisible
+contains a lower numeric attempt marker, carries the active instance's
+configured bot signature (with legacy `— manul 🐈` accepted for historical
+comments), and its `created_at` timestamp is strictly after the current attempt's start. The daemon changes only the invisible
 marker, patches the existing comment in place, and verifies the returned body
 before accepting delivery. Missing timestamps, multiple candidates, a comment
 older than the current attempt, or an API/update/read-back error remain
@@ -557,8 +567,8 @@ The following user-facing content contract applies in every mode and across all 
 
 Mode-specific attribution remains unchanged:
 
-- `bot` is the default and preserves the existing Manul signature, lifecycle/status/error comments, and AI commit attribution. The required bot result-comment signature remains exactly `— manul 🐈`.
-- `human` suppresses Manul signatures and orchestration lifecycle/status/error comments on GitHub.
+- `bot` is the default and preserves per-instance signatures, lifecycle/status/error comments, and AI commit attribution. The required bot result-comment signature is `— <MANUL_INSTANCE_NAME> 🐈`; the default `manul` instance remains `— manul 🐈`.
+- `human` suppresses instance signatures and orchestration lifecycle/status/error comments on GitHub.
 - In `human`, when `commentStyle.human.concise` is enabled, the visible result comment should be a short, natural teammate reply and stay within `commentStyle.human.maxLines`; automation-report headings and boilerplate should be avoided.
 - In `human`, the agent's actual result comment remains user-facing and is verified using the invisible deterministic task/attempt marker.
 - In `human`, commits must not contain an AI `Co-authored-by` trailer.

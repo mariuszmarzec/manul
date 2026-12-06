@@ -284,10 +284,10 @@ test_feedback_script() {
   bash -n "$CANONICAL_DIR/feedback.sh" 2>/dev/null
   assert_eq "$TEST_NAME (syntax OK)" "0" "$?"
 
-  # Verify it has the manul signature
+  # The feedback helper must derive its signature from the active instance.
   local sig_check
-  sig_check="$(grep 'manul 🐈' "$CANONICAL_DIR/feedback.sh")"
-  assert_contains "$TEST_NAME" "$sig_check" "manul"
+  sig_check="$(grep 'manul_instance_signature' "$CANONICAL_DIR/feedback.sh")"
+  assert_contains "$TEST_NAME" "$sig_check" "manul_instance_signature"
 
   # Verify poll.sh references feedback.sh
   local poll_ref

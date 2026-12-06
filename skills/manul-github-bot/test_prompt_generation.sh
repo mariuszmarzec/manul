@@ -79,12 +79,18 @@ generate_prompt() {
     local WORKSPACE_ROOT="${18:-$WORKDIR}"
     local RELATED_REPOSITORIES="${19:-}"
     local RELATED_UNAVAILABLE="${20:-}"
+    local INSTANCE_NAME="${MANUL_INSTANCE_NAME:-manul}"
+    [[ "$INSTANCE_NAME" =~ ^[a-z][a-z0-9_]*$ ]] || INSTANCE_NAME="manul"
+    local INSTANCE_DISPLAY_NAME="${INSTANCE_NAME^}"
+    local INSTANCE_SIGNATURE="— $INSTANCE_NAME 🐈"
 
     # Top of prompt (static text + placeholders for single-line runtime values)
     cat > "$out_file" <<'PROMPT_EOF'
-# Manul Task:
+# __INSTANCE_DISPLAY_NAME__ Task:
 
-You are the Manul implementation agent. Complete ONE task and then emit exactly one of the completion markers.
+You are the __INSTANCE_DISPLAY_NAME__ agent instance. The authoritative public identity is __INSTANCE_DISPLAY_NAME__ (instance name: __INSTANCE_NAME__). Identify yourself using this instance name, not as Manul unless the active name is exactly manul.
+- Bot-mode signature: __INSTANCE_SIGNATURE__
+- Human mode is unsigned.
 
 ## Task
 - Repository: __REPO__
@@ -186,7 +192,7 @@ cat >"$RESULT_FILE" <<'RESULT_EOF'
 
 [detailed result]
 
-— manul 🐈
+__INSTANCE_SIGNATURE__
 RESULT_EOF
 jq -n --rawfile body "$RESULT_FILE" '{body:$body}' |
   gh api repos/__REPO__/issues/__ISSUE_NUM__/comments --input - --jq .id
@@ -223,7 +229,7 @@ Your comment MUST:
 - Start with the task summary
 - Include the deterministic task/attempt marker: `<!-- manul-task:__COMMENT_ID__:attempt:__CURRENT_ATTEMPT__ -->`
 - Include your actual work/output
-- End with: "— manul 🐈"
+- End with: "__INSTANCE_SIGNATURE__"
 - Be posted BEFORE emitting TASK_DONE
 
 Example informational task response:
@@ -233,7 +239,7 @@ Example informational task response:
 
 [Your skill listing here]
 
-— manul 🐈
+__INSTANCE_SIGNATURE__
 ```
 
 The daemon handles lifecycle comments (🔄 working, ✅ completed, ❌ failed).
@@ -354,6 +360,9 @@ PROMPT_APPEND
     prompt_content="${prompt_content//__DEFAULT_BRANCH__/$DEFAULT_BRANCH}"
     prompt_content="${prompt_content//__PR_NUMBER__/$PR_NUMBER}"
     prompt_content="${prompt_content//__REPLY_TO__/$REPLY_TO}"
+    prompt_content="${prompt_content//__INSTANCE_NAME__/$INSTANCE_NAME}"
+    prompt_content="${prompt_content//__INSTANCE_DISPLAY_NAME__/$INSTANCE_DISPLAY_NAME}"
+    prompt_content="${prompt_content//__INSTANCE_SIGNATURE__/$INSTANCE_SIGNATURE}"
     printf '%s' "$prompt_content" > "$out_file"
 }
 
@@ -387,6 +396,9 @@ if assert_file_contains "missing context must be requested from user" "$WORK/pro
 if assert_file_contains "completion forbidden with user decision" "$WORK/prompt.md" 'Do not emit `TASK_DONE`, `TASK_COMPLETED`, or `TASK_FAILED` in the same run'; then :; else :; fi
 if assert_file_contains "generated prompt requires an explicit final completion marker" "$WORK/prompt.md" 'make the final assistant output exactly one line: `TASK_DONE` or `TASK_DONE <one-sentence summary>`'; then :; else :; fi
 if assert_file_contains "production prompt has mandatory completion-marker protocol" "$SCRIPT_DIR/manul-daemon.sh" "Completion-marker protocol (mandatory)"; then :; else :; fi
+if assert_file_contains "production prompt declares the active instance identity" "$SCRIPT_DIR/manul-daemon.sh" "Authoritative instance identity"; then :; else :; fi
+if assert_file_contains "production prompt uses dynamic bot signature" "$SCRIPT_DIR/manul-daemon.sh" "__INSTANCE_SIGNATURE__"; then :; else :; fi
+if assert_file_contains "production daemon substitutes the runtime instance name" "$SCRIPT_DIR/manul-daemon.sh" 'answer_prompt_content="${answer_prompt_content//__INSTANCE_NAME__/$INSTANCE_NAME}"'; then :; else :; fi
 if assert_file_contains "VERIFY tasks receive an explicit report-only boundary" "$SCRIPT_DIR/manul-daemon.sh" "This task was explicitly submitted as VERIFY or INVESTIGATE. It is a report-only task:"; then :; else :; fi
 if assert_file_contains "production prompt preserves VERIFY action across handoffs" "$SCRIPT_DIR/manul-daemon.sh" 'When `Task Action` is `VERIFY`:'; then :; else :; fi
 if assert_file_contains "production evaluator forces report-only mode for VERIFY" "$SCRIPT_DIR/manul-daemon.sh" 'if [ "$TASK_ACTION" = "VERIFY" ]; then DELIVERY_MODE="comment_only"; fi'; then :; else :; fi
@@ -513,6 +525,8 @@ if assert_file_contains "marker with actual values" "$WORK/prompt.md" "<!-- manu
 else
     :
 fi
+if assert_file_contains "default prompt identifies Manul instance" "$WORK/prompt.md" "You are the Manul agent instance"; then :; else :; fi
+if assert_file_contains "default prompt uses Manul signature" "$WORK/prompt.md" "— manul 🐈"; then :; else :; fi
 if assert_file_not_contains "unresolved placeholder COMMENT_ID" "$WORK/prompt.md" "<COMMENT_ID>"; then
     :
 else
@@ -523,6 +537,35 @@ if assert_file_not_contains "unresolved placeholder current_attempt" "$WORK/prom
 else
     :
 fi
+
+
+# Test C2: Named instances use their own public identity and signature.
+echo -n "Test: Named instance identity is rendered ... "
+SAVED_MANUL_INSTANCE_NAME="${MANUL_INSTANCE_NAME:-}"
+MANUL_INSTANCE_NAME="persiancat"
+export MANUL_INSTANCE_NAME
+rm -f "$WORK/prompt.md"
+generate_prompt \
+    "$WORK/prompt.md" \
+    "test-owner/test-repo" \
+    "42" \
+    "test-comment-instance" \
+    "https://github.com/test-owner/test-repo/issues/42#issuecomment-test-comment-instance" \
+    "issue" \
+    "Who are you?" \
+    "Instance identity regression." \
+    "1" \
+    "/tmp/repo" \
+    "/tmp/repo" \
+    "" \
+    "1234567890" \
+    "master" \
+    "master"
+if assert_file_contains "named prompt identifies PersianCat instance" "$WORK/prompt.md" "You are the Persiancat agent instance"; then :; else :; fi
+if assert_file_contains "named prompt uses PersianCat instance id" "$WORK/prompt.md" "instance name: persiancat"; then :; else :; fi
+if assert_file_contains "named prompt uses PersianCat signature" "$WORK/prompt.md" "— persiancat 🐈"; then :; else :; fi
+if assert_file_not_contains "named prompt does not declare Manul implementation identity" "$WORK/prompt.md" "You are the Manul implementation agent"; then :; else :; fi
+if [ -n "$SAVED_MANUL_INSTANCE_NAME" ]; then MANUL_INSTANCE_NAME="$SAVED_MANUL_INSTANCE_NAME"; export MANUL_INSTANCE_NAME; else unset MANUL_INSTANCE_NAME; fi
 
 # Test D: Multiline task/context survives unchanged
 echo -n "Test: Multiline task/context survives ... "
