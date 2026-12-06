@@ -561,7 +561,7 @@ generate_prompt \
     "1234567890" \
     "master" \
     "master"
-if assert_file_contains "named prompt identifies PersianCat instance" "$WORK/prompt.md" "You are the PersianCat agent instance"; then :; else :; fi
+if assert_file_contains "named prompt identifies PersianCat instance" "$WORK/prompt.md" "You are the Persiancat agent instance"; then :; else :; fi
 if assert_file_contains "named prompt uses PersianCat instance id" "$WORK/prompt.md" "instance name: persiancat"; then :; else :; fi
 if assert_file_contains "named prompt uses PersianCat signature" "$WORK/prompt.md" "— persiancat 🐈"; then :; else :; fi
 if assert_file_not_contains "named prompt does not declare Manul implementation identity" "$WORK/prompt.md" "You are the Manul implementation agent"; then :; else :; fi
