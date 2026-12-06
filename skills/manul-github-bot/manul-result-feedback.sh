@@ -47,7 +47,7 @@ EXPECTED_ATTEMPT=""
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$SCRIPT_DIR/manul-paths.sh"
 source "$SCRIPT_DIR/manul-failure-utils.sh"
-SIGNATURE="— manul 🐈"
+SIGNATURE="$(manul_instance_signature)"
 
 while [[ $# -gt 0 ]]; do
   case $1 in
