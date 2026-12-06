@@ -1241,11 +1241,6 @@ TODO_LOCAL_MCP_URL_HELPER="$SAVED_TODO_LOCAL_MCP_URL_HELPER"
 # Per-instance triggers must also be honored by post-execution persistence.
 # Polling and revalidation already use source.trigger; these assertions protect
 # both the update-child and completion paths from falling back to /manul.
-# Verify generated Todo markers follow the selected instance, not the shared
-# Manul source checkout. Legacy MANUL markers remain accepted by the parser.
-SAVED_MANUL_INSTANCE_NAME="$MANUL_INSTANCE_NAME"
-MANUL_INSTANCE_NAME="serval"
-export MANUL_INSTANCE_NAME
 REMOTE_SERVAL_SOURCE='{"type":"todo_remote_mcp","repositories":["owner/remote"],"manulUserId":77,"trigger":"/serval","url":"https://fiteo.example.test/mcp","tokenEnv":"FITEO_MANUL_PAT"}'
 REMOTE_SERVAL_UPDATE_SOURCE="$(todo_source_remote_config "$REMOTE_SERVAL_SOURCE")"
 MANUL_INSTANCE_NAME="serval"
