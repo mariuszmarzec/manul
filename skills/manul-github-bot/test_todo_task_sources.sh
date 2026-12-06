@@ -991,6 +991,11 @@ assert_eq "remote revalidation accepts unchanged tree" "0" "$(
   task_source_todo_remote_revalidate "$REMOTE_SOURCE" "$remote_id"; echo $?
 )"
 
+# Verify generated Todo markers follow the selected instance, not the shared
+# Manul source checkout. Legacy MANUL markers remain accepted by the parser.
+SAVED_MANUL_INSTANCE_NAME="$MANUL_INSTANCE_NAME"
+MANUL_INSTANCE_NAME="serval"
+export MANUL_INSTANCE_NAME
 # A shared remote task without a trigger is visible to the source but must not
 # enter the execution queue.
 jq '.[0].subTasks[0].subTasks[0].description = "Shared nested step without trigger"' \
@@ -1243,6 +1248,8 @@ TODO_LOCAL_MCP_URL_HELPER="$SAVED_TODO_LOCAL_MCP_URL_HELPER"
 # both the update-child and completion paths from falling back to /manul.
 REMOTE_SERVAL_SOURCE='{"type":"todo_remote_mcp","repositories":["owner/remote"],"manulUserId":77,"trigger":"/serval","url":"https://fiteo.example.test/mcp","tokenEnv":"FITEO_MANUL_PAT"}'
 REMOTE_SERVAL_UPDATE_SOURCE="$(todo_source_remote_config "$REMOTE_SERVAL_SOURCE")"
+MANUL_INSTANCE_NAME="serval"
+export MANUL_INSTANCE_NAME
 
 cat > "$TEST_DIR/remote-serval-update.json" <<'JSON'
 [
@@ -1256,6 +1263,8 @@ remote_serval_update_rc=0
 remote_serval_update_receipt="$(todo_task_publish_update "$REMOTE_SERVAL_UPDATE_SOURCE" todo_remote_mcp "$remote_serval_update_id" failed "Serval execution completed.")" || remote_serval_update_rc=$?
 assert_rc "remote status persistence accepts its configured /serval trigger" "0" "$remote_serval_update_rc"
 assert_contains "remote /serval status update is persisted as a child" "$(jq -r '.[0].subTasks[0].description // ""' "$TODO_MCP_FIXTURE")" "Serval execution completed."
+assert_contains "Serval status marker uses SERVAL_TASK_UPDATE" "$(jq -r '.[0].subTasks[0].description' "$TODO_MCP_FIXTURE")" "SERVAL_TASK_UPDATE:v1"
+assert_eq "Serval generated marker is excluded from its own source fingerprint" "0" "$(todo_task_still_current "$REMOTE_SERVAL_UPDATE_SOURCE" todo_remote_mcp "$remote_serval_update_id"; echo $?)"
 
 cat > "$TEST_DIR/remote-serval-complete.json" <<'JSON'
 [
@@ -1283,6 +1292,29 @@ remote_serval_wrong_rc=0
 todo_task_publish_update "$REMOTE_SERVAL_UPDATE_SOURCE" todo_remote_mcp "$remote_serval_wrong_id" failed "Must not be written." >/dev/null 2>&1 || remote_serval_wrong_rc=$?
 assert_rc "remote persistence rejects /manul when the source is configured for /serval" "1" "$remote_serval_wrong_rc"
 assert_eq "wrong-instance trigger creates no remote status child" "0" "$(jq '.[0].subTasks | length' "$TODO_MCP_FIXTURE")"
+
+assert_contains "Serval Todo marker carries its own uppercase instance prefix" "$(jq -r '.[0].subTasks[0].description // ""' "$TEST_DIR/remote-serval-marker.json")" "SERVAL_TASK_UPDATE:v1" || true
+
+MANUL_INSTANCE_NAME="persiancat"
+export MANUL_INSTANCE_NAME
+PERSIANCAT_SOURCE="$(jq -c '.trigger = "/persiancat"' <<<"$LOCAL_SOURCE")"
+PERSIANCAT_UPDATE_SOURCE="$(todo_source_local_config "$PERSIANCAT_SOURCE")"
+cat > "$TEST_DIR/persiancat-marker.json" <<'JSON'
+[
+  {"id":608,"description":"/persiancat Confirm your instance identity","addedTime":"2026-10-01T10:00:00","modifiedTime":"2026-10-01T10:00:00","parentTaskId":null,"subTasks":[],"isToDo":true,"priority":1,"scheduler":null,"shares":[]}
+]
+JSON
+export TODO_MCP_FIXTURE="$TEST_DIR/persiancat-marker.json"
+persiancat_marker_root="$(jq -c '.[0]' "$TODO_MCP_FIXTURE")"
+persiancat_marker_id="608@$(todo_task_fingerprint "$persiancat_marker_root")"
+persiancat_marker_receipt="$(todo_task_publish_update "$PERSIANCAT_UPDATE_SOURCE" todo_local_mcp "$persiancat_marker_id" answered "The PersianCat instance answered the question.")"
+persiancat_marker_description="$(jq -r '.[0].subTasks[0].description' "$TODO_MCP_FIXTURE")"
+assert_contains "PersianCat Todo status marker uses PERSIANCAT_TASK_UPDATE" "$persiancat_marker_description" "PERSIANCAT_TASK_UPDATE:v1"
+assert_eq "PersianCat Todo marker remains idempotent under its own instance" "0" "$(todo_task_still_current "$PERSIANCAT_UPDATE_SOURCE" todo_local_mcp "$persiancat_marker_id"; echo $?)"
+
+MANUL_INSTANCE_NAME="$SAVED_MANUL_INSTANCE_NAME"
+export MANUL_INSTANCE_NAME
+
 
 echo "Results: $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]
