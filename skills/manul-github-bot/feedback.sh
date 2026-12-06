@@ -3,7 +3,7 @@
 #
 # Usage: feedback.sh <repo> <issue> [<message>]
 #
-# Posts a top-level issue/PR comment signed with the Manul identity.
+# Posts a top-level issue/PR comment signed with the active runtime instance.
 # This script is intentionally simple: it handles the common case of
 # top-level comments. For review-thread replies, manul-daemon.sh uses
 # gh pr comment --in-reply-to directly.
