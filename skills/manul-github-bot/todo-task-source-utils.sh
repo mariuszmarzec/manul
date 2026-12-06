@@ -773,7 +773,7 @@ todo_task_prompt() {
 }
 todo_task_to_source_json() {
   local task_json="$1" source_type="$2" resolution_json="${3-}"
-  local repository execution_kind task_id fingerprint source_id source_url title body prompt ids created updated matched_alias project_skill_context resolution_method action target_repositories_json target_repository_count target_repository
+  local repository execution_kind task_id fingerprint source_id source_url title body prompt ids created updated matched_alias project_skill_context resolution_method action target_repositories_json target_repository_count target_repository instance_trigger
   [ -n "$resolution_json" ] || resolution_json='{}'
   repository="$(jq -r '.repository // empty' <<<"$resolution_json")"
   execution_kind="$(jq -r '.executionKind // "repository"' <<<"$resolution_json")"
@@ -798,6 +798,7 @@ todo_task_to_source_json() {
   title="$(jq -r '.description // "Todo task"' <<<"$task_json")"
   body="$title"
   prompt="$(todo_task_prompt "$task_json" "$source_id" "$execution_kind")"
+  instance_trigger="$(todo_instance_trigger)"
   action="IMPLEMENT"
   local trigger_action
   trigger_action="$(jq -r --arg trigger "$(todo_instance_trigger)" '
@@ -827,7 +828,7 @@ todo_task_to_source_json() {
         [ -n "$target_repository" ] && prompt+=$'\n- '"$target_repository"
       done < <(jq -r '.[]' <<<"$target_repositories_json")
       prompt+=$'\n\n'
-      prompt+="**Mandatory multi-repository execution:** Manul has automatically selected its existing TEAM workflow. The first target ($repository) is owned by this parent task: implement it in the assigned primary checkout and deliver a verified PR for that repository. Do not create a duplicate child task for the primary target. For every remaining target, create exactly one independent TOP-LEVEL tracker task, each with its exact owner/repo, a bounded implementation request, acceptance criteria, stable work-item marker, and a " + "$(todo_instance_trigger)" + " run trigger. Each additional child must receive its own workspace and deliver a separate verified branch and PR. Do not put these tasks under the parent as nested Todo subtasks: they must be independent root tasks. Preserve dependencies and coordinate cross-repository API contracts. Wait for all additional children, independently verify every child PR and its CI/review evidence, and include the parent's own primary-repository PR plus all child PR links in the final report. Do not silently omit or combine targets. Use the canonical team-workflow skill."
+      prompt+="**Mandatory multi-repository execution:** "+instance_display_name+" has automatically selected its existing TEAM workflow. The first target ($repository) is owned by this parent task: implement it in the assigned primary checkout and deliver a verified PR for that repository. Do not create a duplicate child task for the primary target. For every remaining target, create exactly one independent TOP-LEVEL tracker task, each with its exact owner/repo, a bounded implementation request, acceptance criteria, stable work-item marker, and a "+instance_trigger+" run trigger. Each additional child must receive its own workspace and deliver a separate verified branch and PR. Do not put these tasks under the parent as nested Todo subtasks: they must be independent root tasks. Preserve dependencies and coordinate cross-repository API contracts. Wait for all additional children, independently verify every child PR and its CI/review evidence, and include the primary repository PR plus all child PR links in the final report. Do not silently omit or combine targets. Use the canonical team-workflow skill."
     fi
     prompt+=$'\nResolution method: '
     prompt+="$resolution_method"
