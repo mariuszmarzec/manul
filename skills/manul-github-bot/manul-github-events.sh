@@ -59,7 +59,7 @@ REVIEW_ID=""
 REVIEW_STATE=""
 EVENT_TYPE=""
 EVENT_DATA=""
-SIGNATURE="— manul 🐈"
+SIGNATURE="$(manul_instance_signature)"
 
 while [[ $# -gt 0 ]]; do
   case $1 in
