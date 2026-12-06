@@ -20,11 +20,15 @@ It watches configured repositories, reacts to `/manul` in issue bodies, issue/PR
 - pushes repository changes and verifies a real PR when required;
 - posts lifecycle and result feedback on the original GitHub conversation.
 
-In `bot` mode, every Manul-authored comment ends with:
+In `bot` mode, every comment authored by an instance ends with that instance's signature, derived from `MANUL_INSTANCE_NAME`:
 
-`— manul 🐈`
+- `manul` signs as `— manul 🐈`;
+- `serval` signs as `— serval 🐈`;
+- `persiancat` signs as `— persiancat 🐈`.
 
-The top-level configuration key `mode` controls attribution behavior. It defaults to `bot`. In `human` mode, Manul does not append its signature, does not publish lifecycle/status/error comments, and AI-created commits must not contain a `Co-authored-by` trailer. The agent still posts its actual user-facing result comment.
+The agent's public identity, generated prompt, lifecycle/status messages, and Todo status marker prefix must all use the active instance name. A named instance must never introduce itself or sign as Manul merely because the shared source checkout is named Manul.
+
+The top-level configuration key `mode` controls attribution behavior. It defaults to `bot`. In `human` mode, the active instance does not append its signature, does not publish lifecycle/status/error comments, and AI-created commits must not contain a `Co-authored-by` trailer. The agent still posts its actual user-facing result comment.
 
 Read these files before making architectural changes:
 
