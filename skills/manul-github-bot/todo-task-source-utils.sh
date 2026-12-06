@@ -433,23 +433,28 @@ todo_task_fingerprint_raw() {
 # payload digest verify. A changed result or any user-owned subtask remains in
 # the structural fingerprint and makes the source stale.
 todo_task_strip_verified_generated_update() {
-  local task_json="$1" root_id parsed candidate_record candidate_json candidate_source expected_version
+  local task_json="$1" root_id parsed candidate_record candidate_json candidate_source expected_version instance_upper
   local verified_count=0 verified_candidate=""
+  instance_upper="$(printf '%s' "${MANUL_INSTANCE_NAME:-manul}" | tr '[:lower:]' '[:upper:]')"
+  [[ "$instance_upper" =~ ^[A-Z][A-Z0-9_]*$ ]] || instance_upper="MANUL"
   root_id="$(jq -r '.id // empty' <<<"$task_json")"
   [[ "$root_id" =~ ^[0-9]+$ ]] || { printf '%s\n' "$task_json"; return 0; }
   parsed="$(python3 -c '
 import base64, hashlib, json, re, sys
 root_id = int(sys.argv[1])
+instance_upper = sys.argv[2]
 root = json.load(sys.stdin)
 valid_positions = []
 valid_sources = []
+marker_names = sorted({instance_upper, "MANUL"})
+marker_name_pattern = "(?:" + "|".join(re.escape(name) for name in marker_names) + ")"
 report_marker_pattern = re.compile(
-    r"<!-- MANUL_REPORT_RESULT:v1;root=([0-9]+);source=([0-9]+@[0-9a-f]{16});"
+    r"<!-- " + marker_name_pattern + r"_REPORT_RESULT:v1;root=([0-9]+);source=([0-9]+@[0-9a-f]{16});"
     r"sha256=([0-9a-f]{64})(?:;answerSha256=([0-9a-f]{64});"
     r"answerBase64=([A-Za-z0-9+/]*={0,2}))? -->"
 )
 update_marker_pattern = re.compile(
-    r"<!-- MANUL_TASK_UPDATE:v1;root=([0-9]+);source=([0-9]+@[0-9a-f]{16});"
+    r"<!-- " + marker_name_pattern + r"_TASK_UPDATE:v1;root=([0-9]+);source=([0-9]+@[0-9a-f]{16});"
     r"status=(?:needs_input|failed|answered|completed);sha256=([0-9a-f]{64}) -->"
 )
 for index, child in enumerate(root.get("subTasks") or []):
@@ -459,8 +464,9 @@ for index, child in enumerate(root.get("subTasks") or []):
     lines = description.splitlines()
     marker_positions = [
         position for position, line in enumerate(lines)
-        if line.startswith("<!-- MANUL_REPORT_RESULT:v1;")
-        or line.startswith("<!-- MANUL_TASK_UPDATE:v1;")
+        if any(line.startswith(f"<!-- {name}_{kind}:v1;")
+               for name in marker_names
+               for kind in ("REPORT_RESULT", "TASK_UPDATE"))
     ]
     if len(marker_positions) != 1:
         continue
@@ -500,7 +506,7 @@ if valid_positions:
     print(json.dumps([{"task": candidate, "sourceIds": valid_sources}], separators=(",", ":")))
 else:
     print("[]")
-' "$root_id" <<<"$task_json")" || { printf '%s\n' "$task_json"; return 0; }
+' "$root_id" "$instance_upper" <<<"$task_json")" || { printf '%s\n' "$task_json"; return 0; }
 
   # Test each individually valid output record against the source tree that
   # remains when only that record is removed. This keeps historical Manul
@@ -693,7 +699,8 @@ todo_task_is_answer_request() {
 
 todo_task_prompt() {
   local task_json="$1" source_id="${2:-}" execution_kind="${3:-repository}"
-  local prompt_text steps_json steps_markdown description task_id answer_current_date
+  local prompt_text steps_json steps_markdown description task_id answer_current_date instance_display_name
+  instance_display_name="$(manul_instance_display_name)"
   description="$(jq -r '.description // ""' <<<"$task_json")"
   task_id="$(jq -r '.id // "unknown"' <<<"$task_json")"
   prompt_text="$(todo_strip_manul_trigger "$description")"
@@ -730,8 +737,8 @@ todo_task_prompt() {
       printf 'Do not create code, branches, commits, or PRs. Do not emit TASK_NEEDS_USER just because there is no repository. When the answer is complete, emit TASK_DONE on a standalone final line and put no prose after it.\n'
     else
       printf '\nTreat this as repository-backed work. Investigate the assigned repository and complete the requested change or analysis there. Create a branch and PR when repository files change; a genuinely read-only answer may finish without a PR.\n'
-      printf 'If the repository or other material input is missing, inspect the full task tree and repository context first, then emit TASK_NEEDS_USER_BEGIN/END with a concise summary of what you checked and the exact information needed. Manul will save this as an open subtask under the root task. Do not guess a repository or switch execution modes.\n'
-      printf 'After verified delivery, Manul will mark the root task and its subtasks done. Do not change Todo task completion state yourself.\n'
+      printf 'If the repository or other material input is missing, inspect the full task tree and repository context first, then emit TASK_NEEDS_USER_BEGIN/END with a concise summary of what you checked and the exact information needed. %s will save this as an open subtask under the root task. Do not guess a repository or switch execution modes.\n' "$instance_display_name"
+      printf 'After verified delivery, %s will mark the root task and its subtasks done. Do not change Todo task completion state yourself.\n' "$instance_display_name"
     fi
   }
 }
@@ -1034,13 +1041,17 @@ todo_task_publish_update() {
     return 1
   }
 
-  marker_prefix="<!-- MANUL_TASK_UPDATE:v1;root=${task_id};source=${source_id};status=${status};"
-  existing_json="$(jq -c --arg prefix "$marker_prefix" --argjson rootId "$task_id" '
-    [.subTasks[]? | select(.parentTaskId == $rootId) | select((.description // "") | contains($prefix))]
+  local instance_upper legacy_marker_prefix
+  instance_upper="$(printf '%s' "${MANUL_INSTANCE_NAME:-manul}" | tr '[:lower:]' '[:upper:]')"
+  [[ "$instance_upper" =~ ^[A-Z][A-Z0-9_]*$ ]] || instance_upper="MANUL"
+  marker_prefix="<!-- ${instance_upper}_TASK_UPDATE:v1;root=${task_id};source=${source_id};status=${status};"
+  legacy_marker_prefix="<!-- MANUL_TASK_UPDATE:v1;root=${task_id};source=${source_id};status=${status};"
+  existing_json="$(jq -c --arg prefix "$marker_prefix" --arg legacyPrefix "$legacy_marker_prefix" --argjson rootId "$task_id" '
+    [.subTasks[]? | select(.parentTaskId == $rootId) | select((.description // "") | (contains($prefix) or contains($legacyPrefix)))]
   ' <<<"$root_json")" || return 1
   existing_count="$(jq -r 'length' <<<"$existing_json")"
   if [ "$existing_count" -gt 1 ]; then
-    echo "Multiple matching Manul status subtasks exist for this Todo source version" >&2
+    echo "Multiple matching instance status subtasks exist for this Todo source version" >&2
     return 1
   fi
   if ! todo_task_is_active "$root_json"; then
