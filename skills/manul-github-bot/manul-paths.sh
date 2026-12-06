@@ -42,6 +42,21 @@ else
     MANUL_DIR="$MANUL_RUNTIME_DIR"
 fi
 export MANUL_INSTANCE_NAME MANUL_RUNTIME_DIR MANUL_DIR
+
+# Public identity and attribution belong to the selected runtime instance, not
+# to the shared Manul source checkout. Keep the default instance backwards
+# compatible while allowing named instances to speak and sign for themselves.
+manul_instance_display_name() {
+    local name="${MANUL_INSTANCE_NAME:-manul}"
+    [[ "$name" =~ ^[a-z][a-z0-9_]*$ ]] || name="manul"
+    printf '%s' "${name^}"
+}
+
+manul_instance_signature() {
+    local name="${MANUL_INSTANCE_NAME:-manul}"
+    [[ "$name" =~ ^[a-z][a-z0-9_]*$ ]] || name="manul"
+    printf '— %s 🐈' "$name"
+}
 MANUL_CONFIG="${MANUL_CONFIG:-$MANUL_DIR/config.json}"
 MANUL_STATE_DIR="${MANUL_STATE_DIR:-$MANUL_DIR/state}"
 MANUL_DB="${MANUL_DB:-$MANUL_STATE_DIR/manul.db}"
