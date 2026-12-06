@@ -3,8 +3,10 @@
 set -uo pipefail
 
 MANUL_DIR="${MANUL_DIR:-$HOME/.manul}"
-CONFIG="$MANUL_DIR/config.json"
-SIG="— manul 🐈"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+source "$SCRIPT_DIR/manul-paths.sh"
+CONFIG="$MANUL_CONFIG"
+SIG="$(manul_instance_signature)"
 
 arg="${1:-}"
 if [ -z "$arg" ] || [ "$arg" = "-h" ] || [ "$arg" = "--help" ]; then
