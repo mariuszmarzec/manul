@@ -903,7 +903,7 @@ recover_stale_tasks() {
         else
           log "recover_stale_tasks: requeued task $comment_id after pre-execution worker loss (infra_failures=$next_pre_execution_failures/$max_pre_execution_failures; agent attempts preserved)"
           lc_log "TASK_REQUEUED" "task=$comment_id repo=$repo issue=$issue_num reason=stale_pre_execution infra_failures=$next_pre_execution_failures max_infra_failures=$max_pre_execution_failures"
-          post_lifecycle_comment "$repo" "$issue_num" "⚠️ Manul recovered a worker lost before agent startup (infrastructure failure $next_pre_execution_failures/$max_pre_execution_failures). The agent execution attempt budget was not consumed." || log "WARN: failed to post pre-execution recovery comment for $comment_id"
+          post_lifecycle_comment "$repo" "$issue_num" "⚠️ $(manul_instance_display_name) recovered a worker lost before agent startup (infrastructure failure $next_pre_execution_failures/$max_pre_execution_failures). The agent execution attempt budget was not consumed." || log "WARN: failed to post pre-execution recovery comment for $comment_id"
         fi
       else
         log "WARN: recover_stale_tasks: pre-execution task $comment_id was not transitioned (changes=${changed:-unknown}); claim ownership may have changed"
@@ -1883,7 +1883,7 @@ post_github_comment() {
   if [ "$MANUL_MODE" = "human" ]; then
     signed_body="$body"
   else
-    local signature="— manul 🐈"
+    local signature="$(manul_instance_signature)"
     if [[ "$body" == *"$signature" ]]; then
       signed_body="$body"
     else
@@ -2250,7 +2250,8 @@ find_task_started_comment_id() {
   existing_id="$(printf '%s\n' "$comments_json" | jq -rs \
     --arg task_id "$task_id" \
     --argjson attempt "$attempt" \
-    --arg reply_to "$reply_to" '
+    --arg reply_to "$reply_to" \
+    --arg signature "$(manul_instance_signature)" '
       def lifecycle_event:
         (.body // "") as $body
         | ($body | split("<!-- manul:event ")) as $parts
@@ -2268,7 +2269,7 @@ find_task_started_comment_id() {
               and $event.data.taskId == $task_id
               and $event.data.attempt == $attempt
               and (($reply_to == "") or (($comment.in_reply_to_id // "") | tostring) == $reply_to)
-              and (($comment.body // "") | contains("— manul 🐈"))
+              and (($comment.body // "") | contains($signature))
             )
           | $comment.id
         )
@@ -2406,7 +2407,7 @@ post_task_failure_feedback() {
 
   if task_source_is_todo_type "$source_type"; then
     local update_summary outbox_id
-    update_summary="Manul zakończył próbę wykonania zadania błędem.
+    update_summary="$(manul_instance_display_name) zakończył próbę wykonania zadania błędem.
 
 **Etap:** $stage
 
@@ -2602,7 +2603,7 @@ handle_pre_execution_failure() {
     lc_log "TASK_FAILED" "task=$comment_id repo=$repo issue=$issue_num infra_failures=$infra_failures max_infra_failures=$max_infra_failures agent_attempts=$execution_attempts reason=$reason"
     post_task_failure_feedback "$repo" "$issue_num" "$comment_id" "Task exhausted $infra_failures/$max_infra_failures pre-execution infrastructure failures before the agent started. Agent execution attempts are tracked separately. Reason: $reason" "$pr_number" "$failure_stage" || true
   else
-    local retry_comment="⚠️ Manul could not start the agent; infrastructure preparation failure $infra_failures/$max_infra_failures. Agent execution attempt budget is unchanged. Reason: $reason"
+    local retry_comment="⚠️ $(manul_instance_display_name) could not start the agent; infrastructure preparation failure $infra_failures/$max_infra_failures. Agent execution attempt budget is unchanged. Reason: $reason"
     log "dispatch: task $comment_id requeued after pre-execution infrastructure failure ($infra_failures/$max_infra_failures); agent attempt count unchanged at $execution_attempts: $reason"
     lc_log "TASK_REQUEUED" "task=$comment_id repo=$repo issue=$issue_num infra_failures=$infra_failures max_infra_failures=$max_infra_failures agent_attempts=$execution_attempts reason=$reason"
     post_lifecycle_comment "$repo" "$issue_num" "$retry_comment" "$reply_to" || log "WARN: failed to post retry comment for $comment_id"
@@ -2621,7 +2622,8 @@ repair_result_comment_marker() {
   local marker marker_prefix result_endpoint result_filter patch_collection reply_to_id
   local tmpdir comments_file candidate response_file candidate_count
   local body created_at candidate_epoch marker_tail candidate_attempt candidate_id
-  local selected_body selected_id selected_attempt old_marker repaired_body request_file
+  local selected_body selected_id selected_attempt old_marker repaired_body request_file signature
+  signature="$(manul_instance_signature)"
 
   [[ "$attempt" =~ ^[0-9]+$ ]] || return 1
   safe_key="$(sql_escape "$safe_comment_id")"
@@ -2667,7 +2669,7 @@ repair_result_comment_marker() {
     [[ "$body" == '🔄'* || "$body" == '✅'* || "$body" == '❌'* || "$body" == '⚠️'* ]] && continue
     # Only repair a comment that follows the established Manul result-signature
     # contract; never rewrite a user's arbitrary prose even if it quotes a marker.
-    [[ "$body" == *"— manul 🐈"* ]] || continue
+    [[ "$body" == *"$signature"* || "$body" == *"— manul 🐈"* ]] || continue
     [[ "$body" == *"$marker_prefix"* ]] || continue
 
     marker_tail="${body#*"$marker_prefix"}"
@@ -2729,13 +2731,15 @@ repair_result_comment_marker() {
 # body can be the escaped single-line value returned by the comments jq filter
 # or the raw body from the marker-repair response.
 result_comment_body_has_content() {
-  local body="$1" marker="$2" clean
+  local body="$1" marker="$2" clean signature
+  signature="$(manul_instance_signature)"
   # Remove exact literal tokens rather than interpolating dynamic task markers
   # into a sed regular expression. GitHub CLI may return escaped "\\n" text
   # after the jq line-flattening filter, while callers may also pass real
   # newlines; both forms are whitespace, not report content.
   clean="$body"
   clean="${clean//"$marker"/}"
+  clean="${clean//"$signature"/}"
   clean="${clean//— manul 🐈/}"
   clean="${clean//\\n/}"
   clean="$(printf '%s' "$clean" | tr -d '[:space:]')"
@@ -2913,7 +2917,9 @@ verify_nonempty_result_comment() {
     return 1
   fi
   body="$(grep -F "$marker" "$bodies_file" | head -n 1 || true)"
-  clean="$(printf '%s\n' "$body" | sed "s|$marker||g; s/— manul 🐈//g" | sed '/^[[:space:]]*$/d')"
+  local signature
+  signature="$(manul_instance_signature)"
+  clean="$(printf '%s\n' "$body" | sed "s|$marker||g; s|$signature||g; s|— manul 🐈||g" | sed '/^[[:space:]]*$/d')"
   rm -rf "$tmpdir"
   [ -n "$clean" ]
 }
@@ -2968,7 +2974,7 @@ pr_auto_create() {
   title="${title:0:120}"
   [ -n "$title" ] || title="$branch"
 
-  body="<!-- manul-task:$comment_id -->"$'\n\n'"Automatically created by Manul for task $comment_id."
+  body="<!-- manul-task:$comment_id -->"$'\n\n'"Automatically created by $(manul_instance_display_name) for task $comment_id."
 
   local pr_create_output
   pr_create_output="$(timeout "$GH_API_TIMEOUT" gh pr create --repo "$repo" --base "$base_branch" --head "$branch" --title "$title" --body "$body" 2>>"$LOG")"
@@ -3563,6 +3569,8 @@ extract_user_decision_request() {
 
 post_task_needs_user_comment() {
   local repo="$1" issue="$2" comment_id="$3" question="$4" reply_to="${5:-}"
+  local instance_name="${MANUL_INSTANCE_NAME:-manul}" instance_display_name
+  instance_display_name="$(manul_instance_display_name)"
   local task_attempt conversation_id
   task_attempt="$(sqlite3 "$DB" "SELECT attempts FROM processed_comments WHERE commentId='$(sql_escape "$comment_id")' LIMIT 1;" 2>/dev/null || echo "1")"
   conversation_id="$(sqlite3 "$DB" "SELECT conversationId FROM processed_comments WHERE commentId='$(sql_escape "$comment_id")' LIMIT 1;" 2>/dev/null || echo "")"
@@ -3580,23 +3588,23 @@ $question
 
 Reply with:
 
-\`/manul continue <your answer>\`
+\`/$instance_name continue <your answer>\`
 
 This will resume the same task and conversation."
   else
     body="<!-- manul:event $event_json -->
 
-❓ **Manul needs your input to continue**
+❓ **$instance_display_name needs your input to continue**
 
 $question
 
 Reply with:
 
-\`/manul continue <your answer>\`
+\`/$instance_name continue <your answer>\`
 
 The answer will resume this same task and conversation.
 
-— manul 🐈"
+$(manul_instance_signature)"
   fi
 
   # The task is already marked blocked_user when this notification runs.
@@ -4158,7 +4166,7 @@ evaluate_task_completion() {
     else
       SUCCESS="false"
       FAILURE_CODE="TODO_ANSWER_DELIVERY_FAILED"
-      FAIL_REASON="Manul prepared an answer but could not save and verify it as a Todo subtask: ${answer_receipt:-unknown error}"
+      FAIL_REASON="$(manul_instance_display_name) prepared an answer but could not save and verify it as a Todo subtask: ${answer_receipt:-unknown error}"
       log "ERROR: failed to persist Todo answer child for $COMMENT_ID: ${answer_receipt:-unknown error}"
       lc_log "TODO_ANSWER_PUBLISH_FAILED" "task=$COMMENT_ID source=$TASK_SOURCE_TYPE"
     fi
@@ -4176,7 +4184,7 @@ evaluate_task_completion() {
     if [ -n "$(printf '%s' "$todo_report_body" | tr -d '[:space:]')" ]; then
       todo_report_body="$(manul_redact_failure_details "$todo_report_body")"
     else
-      todo_report_body="Agent zakończył pracę markerem TASK_DONE. Manul zweryfikował dostarczenie zadania dla repozytorium $REPO. Agent nie zwrócił osobnego podsumowania."
+      todo_report_body="Agent zakończył pracę markerem TASK_DONE. $(manul_instance_display_name) zweryfikował dostarczenie zadania dla repozytorium $REPO. Agent nie zwrócił osobnego podsumowania."
     fi
     todo_report_summary="**Status:** COMPLETED
 
@@ -4207,7 +4215,7 @@ $todo_report_body"
     else
       SUCCESS="false"
       FAILURE_CODE="TODO_RESULT_OUTBOX_FAILED"
-      FAIL_REASON="Repository work passed verification, but Manul could not persist its completion report in the local outbox."
+      FAIL_REASON="Repository work passed verification, but $(manul_instance_display_name) could not persist its completion report in the local outbox."
       log "ERROR: could not persist Todo completion report for task $COMMENT_ID"
       lc_log "TODO_TASK_COMPLETION_OUTBOX_FAILED" "task=$COMMENT_ID source=$TASK_SOURCE_TYPE"
     fi
@@ -4263,10 +4271,10 @@ $todo_report_body"
     fi
     
     if [ "$COMPLETION_SUCCESS" = "true" ]; then
-      FINAL_COMMENT="✅ Manul completed the task successfully."
+      FINAL_COMMENT="✅ $(manul_instance_display_name) completed the task successfully."
       log "dispatch: task $COMMENT_ID completed successfully"
     else
-      FINAL_COMMENT="❌ Manul completed the work but failed to update task state."
+      FINAL_COMMENT="❌ $(manul_instance_display_name) completed the work but failed to update task state."
       log "ERROR: task $COMMENT_ID finalization failed - SQLite update did not succeed"
       lc_log "TASK_ERROR" "task=$COMMENT_ID reason=finalization_failed"
     fi
@@ -4288,7 +4296,7 @@ $todo_report_body"
       local pending_status
       pending_status="$(sqlite3 "$DB" "SELECT status FROM processed_comments WHERE commentId='$safe_comment_id' LIMIT 1;" 2>/dev/null || true)"
       if [ "$pending_status" = "delivery_pending" ]; then
-        FINAL_COMMENT="⏳ Work finished; the Todo result report is queued for delivery. Manul will retry publishing it without rerunning the task."
+        FINAL_COMMENT="⏳ Work finished; the Todo result report is queued for delivery. $(manul_instance_display_name) will retry publishing it without rerunning the task."
         log "dispatch: task $COMMENT_ID remains delivery_pending while the Todo outbox retries"
         lc_log "TODO_RESULT_DELIVERY_PENDING" "task=$COMMENT_ID source=$TASK_SOURCE_TYPE"
       else
@@ -4307,13 +4315,13 @@ $todo_report_body"
       fi
       case "$FAILURE_CODE" in
         RUNTIME_PERMISSION_BLOCKED)
-          FINAL_COMMENT="⛔ Manul stopped this task because OpenCode's permission policy rejected a tool call. Automatic retries will not change that policy; fix the specific permission/path and trigger the task again.${FAIL_REASON:+ Reason: $FAIL_REASON}"
+          FINAL_COMMENT="⛔ $(manul_instance_display_name) stopped this task because OpenCode's permission policy rejected a tool call. Automatic retries will not change that policy; fix the specific permission/path and trigger the task again.${FAIL_REASON:+ Reason: $FAIL_REASON}"
           ;;
         PROVIDER_CONFIGURATION_ERROR)
-          FINAL_COMMENT="⛔ Manul stopped because the configured OpenCode provider rejected its credentials, route or model. Automatic retries will not repair static provider configuration; correct the OpenCode configuration and trigger the task again.${FAIL_REASON:+ Reason: $FAIL_REASON}"
+          FINAL_COMMENT="⛔ $(manul_instance_display_name) stopped because the configured OpenCode provider rejected its credentials, route or model. Automatic retries will not repair static provider configuration; correct the OpenCode configuration and trigger the task again.${FAIL_REASON:+ Reason: $FAIL_REASON}"
           ;;
         TASK_PREREQUISITE_FAILED)
-          FINAL_COMMENT="⛔ Manul stopped before agent execution because an explicitly required toolchain prerequisite is not satisfied. Correct the project/toolchain setup and trigger this task again.${FAIL_REASON:+ Reason: $FAIL_REASON}"
+          FINAL_COMMENT="⛔ $(manul_instance_display_name) stopped before agent execution because an explicitly required toolchain prerequisite is not satisfied. Correct the project/toolchain setup and trigger this task again.${FAIL_REASON:+ Reason: $FAIL_REASON}"
           ;;
       esac
       lc_log "TASK_FAILED" "task=$COMMENT_ID repo=$REPO issue=$ISSUE_NUM attempts=$NEW_ATTEMPTS reason=non_retryable_failure failure_code=$FAILURE_CODE"
@@ -4326,7 +4334,7 @@ $todo_report_body"
       else
         log "ERROR: task $COMMENT_ID could not transition to failed after max attempts"
       fi
-      FINAL_COMMENT="❌ Manul failed to complete the task after $NEW_ATTEMPTS attempts.${FAIL_REASON:+ Reason: $FAIL_REASON}"
+      FINAL_COMMENT="❌ $(manul_instance_display_name) failed to complete the task after $NEW_ATTEMPTS attempts.${FAIL_REASON:+ Reason: $FAIL_REASON}"
       log "dispatch: task $COMMENT_ID failed (max attempts reached)"
       lc_log "TASK_FAILED" "task=$COMMENT_ID repo=$REPO issue=$ISSUE_NUM attempts=$NEW_ATTEMPTS max=$MAX_ATTEMPTS${FAIL_REASON:+ reason=$FAIL_REASON}${FAILURE_CODE:+ failure_code=$FAILURE_CODE}"
     else
@@ -4334,14 +4342,14 @@ $todo_report_body"
       # that the task will retry. Leaving this row running strands retries and
       # makes the watchdog recover it as a stale worker later.
       if update_task_completion "$COMMENT_ID" "queued" "$FAIL_REASON" "$CLAIM_TOKEN"; then
-        FINAL_COMMENT="⚠️ Manul encountered an issue and will retry (attempt $NEW_ATTEMPTS/$MAX_ATTEMPTS)."
+        FINAL_COMMENT="⚠️ $(manul_instance_display_name) encountered an issue and will retry (attempt $NEW_ATTEMPTS/$MAX_ATTEMPTS)."
         if [ -n "$FAIL_REASON" ]; then FINAL_COMMENT+=" Reason: $FAIL_REASON"; fi
         log "dispatch: task $COMMENT_ID requeued for retry (attempt $NEW_ATTEMPTS)"
         lc_log "TASK_REQUEUED" "task=$COMMENT_ID repo=$REPO issue=$ISSUE_NUM attempt=$NEW_ATTEMPTS max=$MAX_ATTEMPTS reason=$FAIL_REASON failure_code=$FAILURE_CODE"
       else
         # Ownership may have changed; never claim it was requeued when the
         # conditional state transition did not succeed.
-        FINAL_COMMENT="⚠️ Manul could not safely schedule the retry for this task. The daemon will need to recover it before another attempt."
+        FINAL_COMMENT="⚠️ $(manul_instance_display_name) could not safely schedule the retry for this task. The daemon will need to recover it before another attempt."
         log "ERROR: task $COMMENT_ID retry transition failed; status was not confirmed as queued"
         lc_log "TASK_REQUEUE_FAILED" "task=$COMMENT_ID repo=$REPO issue=$ISSUE_NUM attempt=$NEW_ATTEMPTS reason=$FAIL_REASON failure_code=$FAILURE_CODE"
       fi
@@ -4605,7 +4613,7 @@ dispatch_once() {
       log "dispatch: task $COMMENT_ID already at max attempts ($ACTUAL_ATTEMPTS >= $MAX_ATTEMPTS), marking as failed"
       lc_log "TASK_MAX_ATTEMPTS" "task=$COMMENT_ID repo=$REPO attempts=$ACTUAL_ATTEMPTS max=$MAX_ATTEMPTS"
       sqlite3 "$DB" "UPDATE processed_comments SET status='failed', processedAt=datetime('now'), heartbeatAt=NULL, leaseExpiresAt=NULL, workerPid=NULL, claimToken=NULL, nextAttemptAt=NULL WHERE commentId='$safe_comment_id' AND status='queued' AND attempts >= $MAX_ATTEMPTS;" 2>/dev/null
-      local FINAL_COMMENT="❌ Manul failed to complete the task after $ACTUAL_ATTEMPTS attempts (max reached)."
+      local FINAL_COMMENT="❌ $(manul_instance_display_name) failed to complete the task after $ACTUAL_ATTEMPTS attempts (max reached)."
       post_lifecycle_comment "$REPO" "$ISSUE_NUM" "$FINAL_COMMENT" "$REPLY_TO" || log "WARN: failed to post lifecycle comment for $COMMENT_ID"
       release_task_lock
       set_activity "none" "idle"
@@ -4683,7 +4691,7 @@ dispatch_once() {
     fi
     if [ "$TASK_EXECUTION_KIND" = "report_only" ] && task_source_is_todo_type "$TASK_SOURCE_TYPE"; then
       local legacy_report_receipt legacy_report_summary
-      legacy_report_summary="To zadanie było zapisane w wyłączonym trybie report-only. Zadania Todo MCP muszą mieć przypisane repozytorium i używać normalnego wykonania. Uzupełnij dokładne owner/repo lub alias projektu w tym podzadaniu; po edycji Manul ponowi routing."
+      legacy_report_summary="To zadanie było zapisane w wyłączonym trybie report-only. Zadania Todo MCP muszą mieć przypisane repozytorium i używać normalnego wykonania. Uzupełnij dokładne owner/repo lub alias projektu w tym podzadaniu; po edycji $(manul_instance_display_name) ponowi routing."
       if legacy_report_receipt="$(task_source_publish_update "$CONFIG" "$TASK_SOURCE_TYPE" "$TASK_SOURCE_ID" needs_input "$legacy_report_summary" 2>&1)"; then
         log "dispatch: legacy report-only Todo task $COMMENT_ID was stopped and a repository-routing subtask was verified"
         mark_task_stale "$COMMENT_ID" "$safe_comment_id" "$CLAIM_TOKEN"
@@ -4761,6 +4769,9 @@ dispatch_once() {
     mkdir -p "$TASK_PROMPT_DIR"
     local TASK_PROMPT_FILE
     TASK_PROMPT_FILE="$(manul_task_file_path "$TASK_PROMPT_DIR" "$COMMENT_ID" "md")"
+    local INSTANCE_NAME="${MANUL_INSTANCE_NAME:-manul}" INSTANCE_DISPLAY_NAME INSTANCE_SIGNATURE
+    INSTANCE_DISPLAY_NAME="$(manul_instance_display_name)"
+    INSTANCE_SIGNATURE="$(manul_instance_signature)"
 
     # Identify proactive policy and resolve PR metadata.
     local TASK_TYPE="issue"
@@ -4804,9 +4815,16 @@ dispatch_once() {
     fi
 
     cat > "$TASK_PROMPT_FILE" <<'PROMPT_EOF'
-# Manul Task:
+# __INSTANCE_DISPLAY_NAME__ Task:
 
-You are the Manul implementation agent. Complete ONE task and then emit exactly one of the completion markers.
+You are the __INSTANCE_DISPLAY_NAME__ agent instance. Complete ONE concrete task and then emit exactly one of the completion markers.
+
+## Authoritative instance identity
+- Public identity: **__INSTANCE_DISPLAY_NAME__**
+- Canonical instance name: `__INSTANCE_NAME__`
+- Bot-mode signature: `__INSTANCE_SIGNATURE__`
+- When asked who or what you are, identify yourself as **__INSTANCE_DISPLAY_NAME__**. Do not introduce yourself as Manul unless the canonical instance name is exactly `manul`.
+- Never use another instance's name or signature. In `human` mode, do not append an instance signature.
 
 ## Task
 - Repository: __REPO__
@@ -4817,7 +4835,7 @@ You are the Manul implementation agent. Complete ONE task and then emit exactly 
 - Task Action: __TASK_ACTION__
 - PR Number: __TASK_PR_NUMBER__
 - Original Review Comment ID: __REPLY_TO__
-- Manul Mode: __MANUL_MODE__
+- Instance Mode: __MANUL_MODE__
 
 ## User Request
 PROMPT_EOF
@@ -4899,10 +4917,10 @@ When `Task Action` is `VERIFY`:
 13. A partial or malformed user-decision block is not a valid pause; do not rely on it to stop execution.
 
 ## Operating mode
-- `__MANUL_MODE__` is the configured Manul mode.
-- In `bot` mode, follow the normal Manul attribution rules below.
-- In `human` mode, behave like a human developer using GitHub: do not sign comments with "— manul 🐈", do not add any `Co-authored-by` trailer to commits, and do not post orchestration/status/error comments. Only post the actual user-facing result when the task requires a comment.
-- In `human` mode, do not add Manul/OpenCode attribution merely because an AI skill normally asks for it. The human developer remains the sole visible author of commits.
+- `__MANUL_MODE__` is the configured mode for this instance.
+- In `bot` mode, follow the instance identity and signature specified above.
+- In `human` mode, do not sign comments with `__INSTANCE_SIGNATURE__`, do not add any `Co-authored-by` trailer to commits, and do not post orchestration/status/error comments. Only post the actual user-facing result when the task requires a comment.
+- Do not claim to be the shared product name merely because the implementation is based on Manul. Your public identity is the configured instance.
 
 ## Result comment style
 - The visible result comment is a GitHub teammate reply, not an automation report.
@@ -4976,7 +4994,7 @@ cat >"$RESULT_FILE" <<'RESULT_EOF'
 
 [detailed result]
 
-— manul 🐈
+__INSTANCE_SIGNATURE__
 RESULT_EOF
 
 jq -n --rawfile body "$RESULT_FILE" '{body:$body}' |
@@ -5012,7 +5030,7 @@ Your comment MUST:
 - Start with the task summary
 - Include the deterministic task/attempt marker: `<!-- manul-task:__COMMENT_ID__:attempt:__CURRENT_ATTEMPT__ -->`
 - Include your actual work/output
-- In `bot` mode, end with: "— manul 🐈".
+- In `bot` mode, end with: "__INSTANCE_SIGNATURE__".
 - In `human` mode, do NOT add a Manul signature or AI attribution.
 - Be posted BEFORE emitting TASK_DONE
 
@@ -5023,7 +5041,7 @@ Example informational task response:
 
 [Your skill listing here]
 
-— manul 🐈
+__INSTANCE_SIGNATURE__
 ```
 
 The daemon handles lifecycle comments (🔄 working, ✅ completed, ❌ failed, ❓ needs user).
@@ -5043,7 +5061,7 @@ This task is an ordinary informational question. It is not implementation work a
 - When using OpenCode, the full configured OpenCode toolset and MCP servers remain available, including shell, filesystem, skills, GitHub and MCP tools. Use them when needed to answer accurately and consult installed skills. Keep actions relevant to the question; do not modify repositories or task state unless the user explicitly requested it.
 - Do not post a GitHub comment or modify any repository.
 - Return a useful answer and finish with TASK_DONE on its own final line. Do not put prose after the marker.
-- Manul will save the answer as a Todo child task, verify it, and then complete the task tree. Do not change Todo completion state yourself.
+- __INSTANCE_NAME__ will save the answer as a Todo child task, verify it, and then complete the task tree. Do not change Todo completion state yourself.
 
 TODO_ANSWER_SOURCE_PROMPT
       else
@@ -5052,13 +5070,13 @@ TODO_ANSWER_SOURCE_PROMPT
 ## Todo Source Delivery — repository-backed execution only
 
 This task originates from a Todo task tree. Every implementation Todo task must run in the normal repository workspace; report-only execution is disabled.
-- A repository has already been resolved and assigned by Manul. Use that exact repository; never guess another repository or silently switch execution modes.
+- A repository has already been resolved and assigned by __INSTANCE_NAME__. Use that exact repository; never guess another repository or silently switch execution modes.
 - Treat the supplied Todo root and ordered descendants as the task plan. Execute pending steps in their exact order; completed steps are context and must not be repeated.
 - Make repository changes using the normal branch/commit/push/PR workflow. A real PR and verified description are required whenever repository files change. A genuinely read-only repository investigation may finish with a clear result and no PR.
 - Do NOT post GitHub issue/PR comments for a Todo source and do NOT change Todo task completion state yourself.
-- If any material input is missing or a user decision is essential, inspect the assigned repository, original description, and all supplied subtasks first. Then emit exactly one complete TASK_NEEDS_USER_BEGIN/END block containing: what you checked, what remains unknown, why it blocks correct work, and the precise information/action needed. Manul will save this summary as an OPEN subtask under the Todo root. Do not use TASK_FAILED just to request information.
-- If implementation or execution genuinely fails, emit TASK_FAILED: <brief reason>. Manul will publish the failure and its diagnosis as an OPEN Todo subtask; the root stays open.
-- Do not mark Todo subtasks done early. Manul marks the tree complete only after delivery verification.
+- If any material input is missing or a user decision is essential, inspect the assigned repository, original description, and all supplied subtasks first. Then emit exactly one complete TASK_NEEDS_USER_BEGIN/END block containing: what you checked, what remains unknown, why it blocks correct work, and the precise information/action needed. __INSTANCE_NAME__ will save this summary as an OPEN subtask under the Todo root. Do not use TASK_FAILED just to request information.
+- If implementation or execution genuinely fails, emit TASK_FAILED: <brief reason>. __INSTANCE_NAME__ will publish the failure and its diagnosis as an OPEN Todo subtask; the root stays open.
+- Do not mark Todo subtasks done early. __INSTANCE_NAME__ marks the tree complete only after delivery verification.
 - Finish using the TASK_DONE / TASK_FAILED / TASK_NEEDS_USER protocol. Do not emit GitHub result comments.
 
 TODO_SOURCE_PROMPT
@@ -5088,6 +5106,9 @@ TODO_SOURCE_PROMPT
       answer_prompt_content="${answer_prompt_content//__TASK_PR_NUMBER__/N\/A}"
       answer_prompt_content="${answer_prompt_content//__REPLY_TO__/N\/A}"
       answer_prompt_content="${answer_prompt_content//__MANUL_MODE__/$MANUL_MODE}"
+      answer_prompt_content="${answer_prompt_content//__INSTANCE_NAME__/$INSTANCE_NAME}"
+      answer_prompt_content="${answer_prompt_content//__INSTANCE_DISPLAY_NAME__/$INSTANCE_DISPLAY_NAME}"
+      answer_prompt_content="${answer_prompt_content//__INSTANCE_SIGNATURE__/$INSTANCE_SIGNATURE}"
       answer_prompt_content="${answer_prompt_content//__HUMAN_COMMENT_MAX_LINES__/$CFG_HUMAN_COMMENT_MAX_LINES}"
       answer_prompt_content="${answer_prompt_content//__CURRENT_ATTEMPT__/$current_attempt}"
       answer_prompt_content="${answer_prompt_content//__WORKDIR__/$ANSWER_DIR}"
@@ -5140,6 +5161,9 @@ REPORT_ONLY_PROMPT
       prompt_content="${prompt_content//__PR_NUMBER__/N\/A}"
       prompt_content="${prompt_content//__REPLY_TO__/N\/A}"
       prompt_content="${prompt_content//__MANUL_MODE__/$MANUL_MODE}"
+prompt_content="${prompt_content//__INSTANCE_NAME__/$INSTANCE_NAME}"
+    prompt_content="${prompt_content//__INSTANCE_DISPLAY_NAME__/$INSTANCE_DISPLAY_NAME}"
+    prompt_content="${prompt_content//__INSTANCE_SIGNATURE__/$INSTANCE_SIGNATURE}"
       prompt_content="${prompt_content//__HUMAN_COMMENT_MAX_LINES__/$CFG_HUMAN_COMMENT_MAX_LINES}"
       prompt_content="${prompt_content//__CURRENT_ATTEMPT__/$current_attempt}"
       prompt_content="${prompt_content//__WORKDIR__/$WORKDIR}"
@@ -5654,7 +5678,7 @@ These rules apply to every task, regardless of the selected execution runtime or
 - Do not expose orchestration or execution details such as Manul, Todo as a task source, MCP transport/server names, runtime/agent/provider names, adapter names, source labels, local workspace paths, task/provider IDs, comment IDs, attempt numbers, or internal markers. Mention any of these only when it is genuinely part of the product or technical change the user asked about.
 - Keep branch names semantic and readable. Never use internal task/source/attempt metadata to identify a branch.
 - Avoid automation boilerplate and unnecessary explanations of internal mechanics.
-- This content rule does not change the separate attribution contract: bot-mode result comments must still end with exactly `— manul 🐈`; human-mode result comments remain unsigned.
+- This content rule does not change the separate attribution contract: bot-mode result comments must end with the exact `__INSTANCE_SIGNATURE__` supplied in the instance identity block; human-mode result comments remain unsigned.
 
 PROMPT_APPEND
     cat >> "$TASK_PROMPT_FILE" <<'PROMPT_APPEND'
@@ -5674,6 +5698,9 @@ PROMPT_APPEND
     prompt_content="${prompt_content//__TASK_TYPE__/$TASK_TYPE}"
     prompt_content="${prompt_content//__TASK_ACTION__/$TASK_ACTION}"
     prompt_content="${prompt_content//__MANUL_MODE__/$MANUL_MODE}"
+prompt_content="${prompt_content//__INSTANCE_NAME__/$INSTANCE_NAME}"
+    prompt_content="${prompt_content//__INSTANCE_DISPLAY_NAME__/$INSTANCE_DISPLAY_NAME}"
+    prompt_content="${prompt_content//__INSTANCE_SIGNATURE__/$INSTANCE_SIGNATURE}"
     prompt_content="${prompt_content//__HUMAN_COMMENT_MAX_LINES__/$CFG_HUMAN_COMMENT_MAX_LINES}"
     prompt_content="${prompt_content//__PR_NUMBER__/$TASK_PR_NUMBER}"
     prompt_content="${prompt_content//__TASK_PR_NUMBER__/$TASK_PR_NUMBER}"
