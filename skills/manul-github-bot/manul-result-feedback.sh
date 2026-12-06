@@ -13,7 +13,7 @@
 #   <!-- manul:event {"type":"TASK_DONE","timestamp":"...","data":{...}} -->
 #   Human-readable summary
 #   ---
-#   — manul 🐈
+#   — <instance-name> 🐈
 #
 # Usage:
 #   manul-result-feedback.sh post-done --repo REPO --issue NUMBER --comment-id ID --task-id ID --summary SUMMARY --pr-number N
