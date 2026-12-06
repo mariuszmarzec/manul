@@ -228,6 +228,7 @@ cat > "$TEST_DIR/project-repositories.json" <<'JSON'
 }
 JSON
 # Load the shared resolver before testing its default path.
+source "$SCRIPT_DIR/manul-paths.sh"
 source "$SCRIPT_DIR/todo-task-source-utils.sh"
 source "$SCRIPT_DIR/task-source.sh"
 source "$SCRIPT_DIR/task-source-todo-local.sh"
