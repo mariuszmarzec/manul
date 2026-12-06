@@ -1244,6 +1244,7 @@ TODO_LOCAL_MCP_URL_HELPER="$SAVED_TODO_LOCAL_MCP_URL_HELPER"
 # both the update-child and completion paths from falling back to /manul.
 REMOTE_SERVAL_SOURCE='{"type":"todo_remote_mcp","repositories":["owner/remote"],"manulUserId":77,"trigger":"/serval","url":"https://fiteo.example.test/mcp","tokenEnv":"FITEO_MANUL_PAT"}'
 REMOTE_SERVAL_UPDATE_SOURCE="$(todo_source_remote_config "$REMOTE_SERVAL_SOURCE")"
+SAVED_MANUL_INSTANCE_NAME="${MANUL_INSTANCE_NAME:-manul}"
 MANUL_INSTANCE_NAME="serval"
 export MANUL_INSTANCE_NAME
 
