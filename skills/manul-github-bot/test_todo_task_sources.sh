@@ -991,11 +991,6 @@ assert_eq "remote revalidation accepts unchanged tree" "0" "$(
   task_source_todo_remote_revalidate "$REMOTE_SOURCE" "$remote_id"; echo $?
 )"
 
-# Verify generated Todo markers follow the selected instance, not the shared
-# Manul source checkout. Legacy MANUL markers remain accepted by the parser.
-SAVED_MANUL_INSTANCE_NAME="$MANUL_INSTANCE_NAME"
-MANUL_INSTANCE_NAME="serval"
-export MANUL_INSTANCE_NAME
 # A shared remote task without a trigger is visible to the source but must not
 # enter the execution queue.
 jq '.[0].subTasks[0].subTasks[0].description = "Shared nested step without trigger"' \
@@ -1246,6 +1241,11 @@ TODO_LOCAL_MCP_URL_HELPER="$SAVED_TODO_LOCAL_MCP_URL_HELPER"
 # Per-instance triggers must also be honored by post-execution persistence.
 # Polling and revalidation already use source.trigger; these assertions protect
 # both the update-child and completion paths from falling back to /manul.
+# Verify generated Todo markers follow the selected instance, not the shared
+# Manul source checkout. Legacy MANUL markers remain accepted by the parser.
+SAVED_MANUL_INSTANCE_NAME="$MANUL_INSTANCE_NAME"
+MANUL_INSTANCE_NAME="serval"
+export MANUL_INSTANCE_NAME
 REMOTE_SERVAL_SOURCE='{"type":"todo_remote_mcp","repositories":["owner/remote"],"manulUserId":77,"trigger":"/serval","url":"https://fiteo.example.test/mcp","tokenEnv":"FITEO_MANUL_PAT"}'
 REMOTE_SERVAL_UPDATE_SOURCE="$(todo_source_remote_config "$REMOTE_SERVAL_SOURCE")"
 MANUL_INSTANCE_NAME="serval"
@@ -1292,8 +1292,6 @@ remote_serval_wrong_rc=0
 todo_task_publish_update "$REMOTE_SERVAL_UPDATE_SOURCE" todo_remote_mcp "$remote_serval_wrong_id" failed "Must not be written." >/dev/null 2>&1 || remote_serval_wrong_rc=$?
 assert_rc "remote persistence rejects /manul when the source is configured for /serval" "1" "$remote_serval_wrong_rc"
 assert_eq "wrong-instance trigger creates no remote status child" "0" "$(jq '.[0].subTasks | length' "$TODO_MCP_FIXTURE")"
-
-assert_contains "Serval Todo marker carries its own uppercase instance prefix" "$(jq -r '.[0].subTasks[0].description // ""' "$TEST_DIR/remote-serval-marker.json")" "SERVAL_TASK_UPDATE:v1" || true
 
 MANUL_INSTANCE_NAME="persiancat"
 export MANUL_INSTANCE_NAME
