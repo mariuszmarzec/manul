@@ -42,13 +42,14 @@ AgentExecutor.execute() {
         return 1
     fi
 
-    local task_id prompt workspace workspace_root workdir execution_kind agent attempt timeout session_id stdout_file stderr_file auto_accept preflight_only
+    local task_id prompt workspace workspace_root workdir execution_kind agent attempt timeout session_id stdout_file stderr_file auto_accept preflight_only monitor_id monitor_workspace
     task_id="$(jq -r '.taskId // ""' "$ctx_file" 2>/dev/null)"
     prompt="$(jq -r '.prompt // ""' "$ctx_file" 2>/dev/null)"
     workspace="$(jq -r '.workspace // ""' "$ctx_file" 2>/dev/null)"
     workspace_root="$(jq -r '.workspaceRoot // ""' "$ctx_file" 2>/dev/null)"
     workdir="$(jq -r '.workdir // ""' "$ctx_file" 2>/dev/null)"
     execution_kind="$(jq -r '.executionKind // "repository"' "$ctx_file" 2>/dev/null)"
+    monitor_id="$(jq -r '.monitorId // ""' "$ctx_file" 2>/dev/null)"
     agent="$(jq -r '.agent // ""' "$ctx_file" 2>/dev/null)"
     attempt="$(jq -r '.attempt // 1' "$ctx_file" 2>/dev/null)"
     timeout="$(jq -r '.timeout // 0' "$ctx_file" 2>/dev/null)"
@@ -72,7 +73,7 @@ AgentExecutor.execute() {
 
     # Validate inputs before dispatching
     case "$execution_kind" in
-        repository|report_only|operator_query|repository_resolver|slack_intake|answer) ;;
+        repository|report_only|operator_query|repository_resolver|slack_intake|answer|monitor) ;;
         *)
             printf '{"status":"FAILED","task_id":"%s","exit_code":1,"summary":"Unsupported task execution kind","session_id":"","duration_s":0}\n' "$task_id"
             AgentExecutor_ExitCode=1
@@ -93,6 +94,49 @@ AgentExecutor.execute() {
         printf '{"status":"FAILED","task_id":"%s","exit_code":1,"summary":"Prompt file not found: %s","session_id":"","duration_s":0}\n' "$task_id" "$prompt"
         AgentExecutor_ExitCode=1
         return 1
+    fi
+
+
+    monitor_workspace=""
+    if [ -n "$monitor_id" ] || [ "$execution_kind" = "monitor" ]; then
+        if ! [[ "$monitor_id" =~ ^[a-z0-9][a-z0-9-]{0,62}$ ]]; then
+            jq -cn --arg taskId "$task_id" '{status:"FAILED",task_id:$taskId,exit_code:66,summary:"Invalid or missing monitor context ID",failure_code:"MONITOR_CONTEXT_INVALID"}'
+            AgentExecutor_ExitCode=66
+            return 1
+        fi
+        local monitor_root monitor_dir monitor_config expected_workspace root_real dir_real workspace_real supplied_workspace_real supplied_root_real
+        monitor_root="${MANUL_MONITORS_DIR:-$MANUL_DIR/monitors}"
+        monitor_dir="$monitor_root/$monitor_id"
+        monitor_config="$monitor_dir/monitor.json"
+        expected_workspace="$monitor_dir/workspace"
+        if [ -L "$monitor_root" ] || [ -L "$monitor_dir" ] || [ -L "$monitor_config" ] || [ -L "$expected_workspace" ] ||
+           [ ! -f "$monitor_config" ] || [ ! -d "$expected_workspace" ] ||
+           ! jq -e --arg id "$monitor_id" '.id == $id' "$monitor_config" >/dev/null 2>&1; then
+            jq -cn --arg taskId "$task_id" '{status:"FAILED",task_id:$taskId,exit_code:66,summary:"Monitor context does not resolve to an existing Manul-owned workspace",failure_code:"MONITOR_CONTEXT_UNAVAILABLE"}'
+            AgentExecutor_ExitCode=66
+            return 1
+        fi
+        root_real="$(realpath -e -- "$monitor_root" 2>/dev/null || true)"
+        dir_real="$(realpath -e -- "$monitor_dir" 2>/dev/null || true)"
+        workspace_real="$(realpath -e -- "$expected_workspace" 2>/dev/null || true)"
+        if [ -z "$root_real" ] || [ "$dir_real" != "$root_real/$monitor_id" ] ||
+           [ "$workspace_real" != "$dir_real/workspace" ]; then
+            jq -cn --arg taskId "$task_id" '{status:"FAILED",task_id:$taskId,exit_code:66,summary:"Monitor workspace path failed canonical ownership validation",failure_code:"MONITOR_CONTEXT_INVALID"}'
+            AgentExecutor_ExitCode=66
+            return 1
+        fi
+        monitor_workspace="$workspace_real"
+        if [ "$execution_kind" = "monitor" ]; then
+            supplied_workspace_real="$(realpath -e -- "$workspace" 2>/dev/null || true)"
+            supplied_root_real="$(realpath -e -- "$workspace_root" 2>/dev/null || true)"
+            if [ "$supplied_workspace_real" != "$monitor_workspace" ] ||
+               [ "$supplied_root_real" != "$monitor_workspace" ] ||
+               [ -n "$workdir" ]; then
+                jq -cn --arg taskId "$task_id" '{status:"FAILED",task_id:$taskId,exit_code:66,summary:"Prompt monitor must execute directly inside its own persistent workspace and without a repository workdir",failure_code:"MONITOR_WORKSPACE_INVALID"}'
+                AgentExecutor_ExitCode=66
+                return 1
+            fi
+        fi
     fi
 
     # "main" is a legacy runtime entry-point label, not a canonical OpenCode role.
@@ -162,7 +206,7 @@ AgentExecutor.execute() {
 
     local sdd_policy
     sdd_policy="$(jq -r '.sddPolicy // false' "$ctx_file" 2>/dev/null || echo false)"
-    if [ "$execution_kind" != "answer" ] && { [ "$agent" = "sdd" ] || [ "$sdd_policy" = "true" ]; }; then
+    if [ "$execution_kind" != "answer" ] && [ "$execution_kind" != "monitor" ] && { [ "$agent" = "sdd" ] || [ "$sdd_policy" = "true" ]; }; then
         local role_dir skill_dir required_role
         role_dir="${MANUL_AGENT_DEFINITIONS_DIR:-$HOME/.agents/agents}"
         skill_dir="${MANUL_AGENT_SKILLS_DIR:-$HOME/.agents/skills}"
@@ -261,6 +305,8 @@ AgentExecutor.execute() {
         MANUL_WORKSPACE="$MANUL_WORKSPACE" \
         MANUL_TASK_WORKSPACE_ROOT="$workspace_root" \
         MANUL_TASK_WORKDIR="$workdir" \
+        MANUL_TASK_MONITOR_ID="$monitor_id" \
+        MANUL_TASK_MONITOR_WORKSPACE="$monitor_workspace" \
         MANUL_TASK_EXECUTION_KIND="$adapter_execution_kind" \
         bash "$adapter_script" \
         --task-id "$task_id" \

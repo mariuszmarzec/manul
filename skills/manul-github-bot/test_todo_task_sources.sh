@@ -1323,5 +1323,49 @@ MANUL_INSTANCE_NAME="$SAVED_MANUL_INSTANCE_NAME"
 export MANUL_INSTANCE_NAME
 
 
+
+# Monitor-workspace capabilities must survive Todo intake while staying
+# invisible in the agent-facing task text.
+MANUL_INSTANCE_NAME="manul"
+export MANUL_INSTANCE_NAME
+mkdir -p "$MANUL_MONITORS_DIR/monitor-context-test/workspace"
+printf '%s\n' '{"id":"monitor-context-test","name":"Context test"}' > "$MANUL_MONITORS_DIR/monitor-context-test/monitor.json"
+monitor_context_token="test-token-abcdefghijklmnopqrstuvwxyz0123456789"
+printf '%s\n' "$monitor_context_token" > "$MANUL_MONITORS_DIR/monitor-context-test/context-token"
+monitor_context_marker="<!-- MANUL_MONITOR_CONTEXT:v1:monitor-context-test:${monitor_context_token} -->"
+monitor_context_task="$(jq -cn --arg marker "$monitor_context_marker" '{
+  id:700,
+  description:"Review new PR",
+  addedTime:"2026-12-08T10:00:00",
+  modifiedTime:"2026-12-08T10:00:00",
+  parentTaskId:null,
+  isToDo:true,
+  scheduler:null,
+  subTasks:[{
+    id:701,
+    description:("/manul investigate owner/project pull/123\n" + $marker),
+    parentTaskId:700,
+    isToDo:true,
+    scheduler:null,
+    subTasks:[]
+  }]
+}')"
+monitor_context_resolution='{"repository":"owner/project","executionKind":"repository","method":"explicit_repository_name"}'
+monitor_context_source="$(todo_task_to_source_json "$monitor_context_task" todo_local_mcp "$monitor_context_resolution")" || monitor_context_source=""
+assert_eq "Todo intake propagates a validated monitor workspace ID" "monitor-context-test" "$(jq -r '.execution.monitorId // ""' <<<"$monitor_context_source")"
+assert_eq "Todo /manul investigate is routed as report-only VERIFY" "VERIFY" "$(jq -r '.action' <<<"$monitor_context_source")"
+assert_not_contains "monitor capability marker is removed from the agent-facing prompt" "$(jq -r '.prompt' <<<"$monitor_context_source")" "$monitor_context_marker"
+assert_contains "Todo task prompt retains its Manul investigation instruction" "$(jq -r '.prompt' <<<"$monitor_context_source")" "investigate owner/project"
+
+bad_monitor_context_task="$(jq -c --arg marker '<!-- MANUL_MONITOR_CONTEXT:v1:missing-monitor:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA -->' '.subTasks[0].description += "\n" + $marker' <<<"$monitor_context_task")"
+bad_monitor_context_rc=0
+todo_task_to_source_json "$bad_monitor_context_task" todo_local_mcp "$monitor_context_resolution" >/dev/null 2>&1 || bad_monitor_context_rc=$?
+assert_eq "Todo intake rejects invalid monitor workspace references" "1" "$bad_monitor_context_rc"
+assert_eq "invalid monitor markers do not create phantom monitor directories" "false" "$([ -d "$MANUL_MONITORS_DIR/missing-monitor" ] && printf true || printf false)"
+
+MANUL_INSTANCE_NAME="$SAVED_MANUL_INSTANCE_NAME"
+export MANUL_INSTANCE_NAME
+
+
 echo "Results: $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]

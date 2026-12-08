@@ -65,6 +65,8 @@ MANUL_LOCKS_DIR="${MANUL_LOCKS_DIR:-$MANUL_STATE_DIR/locks}"
 MANUL_TASKS_DIR="${MANUL_TASKS_DIR:-$MANUL_STATE_DIR/tasks}"
 MANUL_TASK_LOG_DIR="${MANUL_TASK_LOG_DIR:-$MANUL_LOG_DIR/tasks}"
 MANUL_WORKSPACE="${MANUL_WORKSPACE:-$MANUL_DIR/workspace}"
+MANUL_MONITORS_DIR="${MANUL_MONITORS_DIR:-$MANUL_DIR/monitors}"
+export MANUL_MONITORS_DIR
 
 # sqlite3 opens a new connection for every CLI invocation. Keep lock handling
 # consistent across dispatch, poller, heartbeat, recovery and helper processes.

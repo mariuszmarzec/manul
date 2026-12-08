@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Hermetic tests for the Manul monitor registry and poller."""
+"""Hermetic tests for prompt-first Manul monitors."""
 from __future__ import annotations
 
 import importlib.util
@@ -23,12 +23,7 @@ class MonitorTests(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         root = Path(self.temp.name)
         self.manul_config = root / "config.json"
-        self.manul_config.write_text(json.dumps({
-            "repositories": ["acme/app", "acme/other"],
-            "taskSources": [
-                {"type": "todo_local_mcp", "enabled": True, "url": "http://127.0.0.1:8765/mcp"}
-            ],
-        }), encoding="utf-8")
+        self.manul_config.write_text(json.dumps({"agents": ["reviewer", "researcher"]}), encoding="utf-8")
         os.environ.update({
             "MANUL_DIR": str(root / "manul"),
             "MANUL_STATE_DIR": str(root / "manul" / "state"),
@@ -40,12 +35,11 @@ class MonitorTests(unittest.TestCase):
         })
         self.paths = monitor.paths()
         self.definition = {
-            "id": "external-prs",
-            "name": "External pull requests",
-            "schedule": {"intervalSeconds": 300},
-            "source": {"type": "github_pull_requests", "repositories": "configured"},
-            "filters": {"excludeSelf": True, "excludeDrafts": True},
-            "outputs": ["log"],
+            "id": "site-and-pr-watch",
+            "name": "Site and PR watcher",
+            "schedule": {"intervalSeconds": 1800},
+            "prompt": "Check the configured sources for new information and create actionable Todo tasks without duplicates.",
+            "timeoutSeconds": 600,
         }
         self.definition_file = root / "monitor.json"
         self.definition_file.write_text(json.dumps(self.definition), encoding="utf-8")
@@ -61,111 +55,187 @@ class MonitorTests(unittest.TestCase):
     def create_monitor(self):
         return monitor.create(Namespace(config=str(self.definition_file)), self.paths)
 
-    def test_validation_rejects_repository_outside_global_allowlist(self):
-        bad = dict(self.definition)
-        bad["source"] = {"type": "github_pull_requests", "repositories": ["someone/else"]}
-        with self.assertRaises(monitor.MonitorError):
-            monitor.validate(bad, monitor.load_json(self.manul_config, "test config"))
-
-    def test_validation_requires_enabled_todo_output_provider(self):
-        bad = dict(self.definition)
-        bad["outputs"] = ["todo_local"]
+    def test_validation_requires_prompt_and_rejects_old_event_schema(self):
         manul = monitor.load_json(self.manul_config, "test config")
-        manul["taskSources"] = []
+        missing = dict(self.definition)
+        missing.pop("prompt")
+        with self.assertRaises(monitor.MonitorError):
+            monitor.validate(missing, manul)
+        legacy = dict(self.definition)
+        legacy.pop("prompt")
+        legacy.update({
+            "source": {"type": "github_pull_requests", "repositories": "configured"},
+            "outputs": ["todo_local"],
+        })
+        with self.assertRaisesRegex(monitor.MonitorError, "Legacy event/output"):
+            monitor.validate(legacy, manul)
+
+    def test_validation_checks_interval_timeout_and_configured_agent(self):
+        manul = monitor.load_json(self.manul_config, "test config")
+        bad = dict(self.definition)
+        bad["schedule"] = {"intervalSeconds": 30}
         with self.assertRaises(monitor.MonitorError):
             monitor.validate(bad, manul)
+        bad = dict(self.definition)
+        bad["timeoutSeconds"] = 20
+        with self.assertRaises(monitor.MonitorError):
+            monitor.validate(bad, manul)
+        bad = dict(self.definition)
+        bad["agent"] = "not-allowed"
+        with self.assertRaises(monitor.MonitorError):
+            monitor.validate(bad, manul)
+        good = dict(self.definition)
+        good["agent"] = "reviewer"
+        self.assertEqual(monitor.validate(good, manul)["agent"], "reviewer")
 
-    def test_create_pause_resume_update_and_soft_delete(self):
+    def test_create_update_pause_resume_soft_delete_and_workspace_retention(self):
         created = self.create_monitor()
-        self.assertEqual(created["id"], "external-prs")
+        self.assertEqual(created["id"], "site-and-pr-watch")
         self.assertEqual(created["status"], "active")
-        paused = monitor.set_status(Namespace(monitor_id="external-prs"), self.paths, "paused")
+        workspace = Path(created["workspace"])
+        self.assertTrue((workspace / "README.md").is_file())
+        token_before = (workspace.parent / "context-token").read_text(encoding="utf-8")
+
+        paused = monitor.set_status(Namespace(monitor_id="site-and-pr-watch"), self.paths, "paused")
         self.assertEqual(paused["status"], "paused")
-        resumed = monitor.set_status(Namespace(monitor_id="external-prs"), self.paths, "active")
+        resumed = monitor.set_status(Namespace(monitor_id="site-and-pr-watch"), self.paths, "active")
         self.assertEqual(resumed["status"], "active")
 
-        self.definition["name"] = "Updated PR monitor"
+        self.definition["name"] = "Updated prompt monitor"
+        self.definition["prompt"] = "Updated instructions."
         self.definition_file.write_text(json.dumps(self.definition), encoding="utf-8")
-        updated = monitor.update(Namespace(monitor_id="external-prs", config=str(self.definition_file)), self.paths)
+        updated = monitor.update(
+            Namespace(monitor_id="site-and-pr-watch", config=str(self.definition_file)), self.paths
+        )
         self.assertEqual(updated["status"], "active")
-        self.assertEqual(monitor.show(Namespace(monitor_id="external-prs"), self.paths)["name"], "Updated PR monitor")
+        self.assertEqual(monitor.show(Namespace(monitor_id="site-and-pr-watch"), self.paths)["name"], "Updated prompt monitor")
+        self.assertEqual((workspace.parent / "context-token").read_text(encoding="utf-8"), token_before)
 
-        deleted = monitor.delete(Namespace(monitor_id="external-prs"), self.paths)
+        deleted = monitor.delete(Namespace(monitor_id="site-and-pr-watch"), self.paths)
         self.assertTrue(deleted["workspaceRetained"])
         self.assertEqual(monitor.listing(Namespace(all=True), self.paths)[0]["status"], "deleted")
         self.assertEqual(monitor.listing(Namespace(all=False), self.paths), [])
+        self.assertTrue(workspace.is_dir())
 
-    def test_new_external_non_draft_pr_is_discovered_once(self):
+    def test_prompt_describes_persistent_workspace_and_todo_handoff_marker(self):
         self.create_monitor()
-        pr_items = [
-            {"number": 1, "title": "Own PR", "url": "https://github.com/acme/app/pull/1",
-             "author": {"login": "primary"}, "isDraft": False, "createdAt": "2099-01-01T00:00:00Z"},
-            {"number": 2, "title": "Draft PR", "url": "https://github.com/acme/app/pull/2",
-             "author": {"login": "contributor"}, "isDraft": True, "createdAt": "2099-01-01T00:00:00Z"},
-            {"number": 3, "title": "External PR", "url": "https://github.com/acme/app/pull/3",
-             "author": {"login": "contributor"}, "isDraft": False, "createdAt": "2099-01-01T00:00:00Z"},
-        ]
-        def prs_for_repo(repository):
-            return pr_items if repository == "acme/app" else []
+        d = monitor.monitor_dirs(self.paths, "site-and-pr-watch")
+        cfg = monitor.validate(self.definition, monitor.load_json(self.manul_config, "test config"))
+        prompt = monitor.build_prompt(cfg, "site-and-pr-watch", 7, d)
+        marker = f"<!-- MANUL_MONITOR_CONTEXT:v1:site-and-pr-watch:{monitor.context_token(d)} -->"
+        self.assertIn("exact same directory is mounted for every future run of this monitor", prompt)
+        self.assertIn("SQLite databases", prompt)
+        self.assertIn(marker, prompt)
+        self.assertIn("read/write access to this monitor's workspace only", prompt)
+        self.assertIn(cfg["prompt"], prompt)
 
-        with patch.object(monitor, "gh_login", return_value="primary"), patch.object(monitor, "gh_prs", side_effect=prs_for_repo):
-            first = monitor.run_monitor("external-prs", self.paths)
-            second = monitor.run_monitor("external-prs", self.paths)
-
-        self.assertEqual(first["eventsFound"], 1)
-        self.assertEqual(first["eventsDelivered"], 1)
-        self.assertEqual(second["eventsFound"], 0)
-        with monitor.connect(self.paths) as db:
-            self.assertEqual(db.execute("SELECT COUNT(*) FROM monitor_events").fetchone()[0], 1)
-            self.assertEqual(db.execute("SELECT COUNT(*) FROM monitor_deliveries WHERE status='delivered'").fetchone()[0], 1)
-        events_log = self.paths["monitors"] / "external-prs" / "logs" / "events.jsonl"
-        self.assertEqual(len(events_log.read_text(encoding="utf-8").splitlines()), 1)
-
-    def test_failed_output_retries_without_repeating_delivered_output(self):
-        self.definition["outputs"] = ["log", "todo_local"]
-        self.definition_file.write_text(json.dumps(self.definition), encoding="utf-8")
+    def test_valid_marker_on_nested_manul_subtask_resolves_monitor_id(self):
         self.create_monitor()
-        pr_items = [{
-            "number": 9, "title": "Retry test", "url": "https://github.com/acme/app/pull/9",
-            "author": {"login": "contributor"}, "isDraft": False,
-            "createdAt": "2099-01-01T00:00:00Z",
-        }]
-        calls = []
+        d = monitor.monitor_dirs(self.paths, "site-and-pr-watch")
+        token = monitor.context_token(d)
+        marker = f"<!-- MANUL_MONITOR_CONTEXT:v1:site-and-pr-watch:{token} -->"
+        task = {
+            "id": 101,
+            "description": "Review the new upstream change",
+            "subTasks": [{"id": 102, "description": "/manul investigate the PR using monitor state\n" + marker, "subTasks": []}],
+        }
+        self.assertEqual(monitor.resolve_context_id(task, self.paths, "/manul"), "site-and-pr-watch")
 
-        def first_delivery(kind, event, monitor_id, run_id, paths):
-            calls.append(kind)
-            if kind == "todo_local":
-                raise monitor.MonitorError("Todo endpoint temporarily unavailable")
+    def test_invalid_or_ambiguous_marker_fails_closed_without_creating_directories(self):
+        bad = {
+            "id": 1,
+            "description": "/manul inspect this <!-- MANUL_MONITOR_CONTEXT:v1:nonexistent-monitor:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA -->",
+        }
+        with self.assertRaises(monitor.MonitorError):
+            monitor.resolve_context_id(bad, self.paths)
+        self.assertFalse((self.paths["monitors"] / "nonexistent-monitor").exists())
 
-        with (
-            patch.object(monitor, "gh_login", return_value="primary"),
-            patch.object(monitor, "gh_prs", side_effect=lambda repo: pr_items if repo == "acme/app" else []),
-            patch.object(monitor, "deliver", side_effect=first_delivery),
-        ):
-            first = monitor.run_monitor("external-prs", self.paths)
-        self.assertEqual(first["status"], "partial")
-        self.assertEqual(calls, ["log", "todo_local"])
+        self.create_monitor()
+        d = monitor.monitor_dirs(self.paths, "site-and-pr-watch")
+        token = monitor.context_token(d)
+        valid = f"<!-- MANUL_MONITOR_CONTEXT:v1:site-and-pr-watch:{token} -->"
+        another = f"<!-- MANUL_MONITOR_CONTEXT:v1:another-monitor:{token} -->"
+        task = {"description": "/manul investigate " + valid, "subTasks": [{"description": another}]}
+        with self.assertRaises(monitor.MonitorError):
+            monitor.resolve_context_id(task, self.paths, "/manul")
 
-        def recovered_delivery(kind, event, monitor_id, run_id, paths):
-            calls.append(kind)
+    def test_monitor_marker_must_share_description_with_manul_trigger(self):
+        self.create_monitor()
+        d = monitor.monitor_dirs(self.paths, "site-and-pr-watch")
+        token = monitor.context_token(d)
+        marker = f"<!-- MANUL_MONITOR_CONTEXT:v1:site-and-pr-watch:{token} -->"
+        task = {
+            "id": 103,
+            "description": "/manul inspect the PR",
+            "subTasks": [{"id": 104, "description": marker, "subTasks": []}],
+        }
+        with self.assertRaisesRegex(monitor.MonitorError, "same Todo description"):
+            monitor.resolve_context_id(task, self.paths, "/manul")
 
-        with (
-            patch.object(monitor, "gh_login", return_value="primary"),
-            patch.object(monitor, "gh_prs", side_effect=lambda repo: pr_items if repo == "acme/app" else []),
-            patch.object(monitor, "deliver", side_effect=recovered_delivery),
-        ):
-            second = monitor.run_monitor("external-prs", self.paths)
+    def test_run_reuses_the_same_persistent_workspace_between_prompt_executions(self):
+        self.create_monitor()
+        seen = []
+
+        def fake_execute(cfg, monitor_id, run_id, dirs, paths):
+            state_file = dirs["workspace"] / "observations.json"
+            previous = json.loads(state_file.read_text(encoding="utf-8")) if state_file.exists() else []
+            seen.append({"workspace": dirs["workspace"], "previous": list(previous)})
+            previous.append({"run": run_id})
+            state_file.write_text(json.dumps(previous), encoding="utf-8")
+            return {
+                "status": "completed", "agentStatus": "COMPLETED",
+                "summary": "No new actionable items.", "durationSeconds": 2,
+                "runDirectory": str(dirs["runs"] / f"run-{run_id:06d}"),
+            }
+
+        with patch.object(monitor, "execute_agent", side_effect=fake_execute):
+            first = monitor.run_monitor("site-and-pr-watch", self.paths)
+            second = monitor.run_monitor("site-and-pr-watch", self.paths)
+
+        self.assertEqual(first["status"], "completed")
         self.assertEqual(second["status"], "completed")
-        self.assertEqual(calls, ["log", "todo_local", "todo_local"])
-        with monitor.connect(self.paths) as db:
-            states = {row["output_key"]: row["status"] for row in db.execute("SELECT output_key,status FROM monitor_deliveries")}
-        self.assertEqual(states, {"log": "delivered", "todo_local": "delivered"})
+        self.assertEqual(seen[0]["workspace"], seen[1]["workspace"])
+        self.assertEqual(seen[1]["previous"], [{"run": 1}])
+        final_state = json.loads((seen[1]["workspace"] / "observations.json").read_text(encoding="utf-8"))
+        self.assertEqual(final_state, [{"run": 1}, {"run": 2}])
+        shown = monitor.show(Namespace(monitor_id="site-and-pr-watch"), self.paths)
+        self.assertEqual(len(shown["runs"]), 2)
+        self.assertEqual(shown["runs"][0]["agentStatus"], "COMPLETED")
 
-    def test_event_marker_searches_nested_todo_tasks(self):
-        marker = "<!-- MANUL_MONITOR_EVENT:v1:abc -->"
-        tasks = [{"description": "root", "subTasks": [{"description": "child " + marker}]}]
-        self.assertTrue(monitor.contains_marker(tasks, marker))
-        self.assertFalse(monitor.contains_marker(tasks, "missing"))
+    def test_agent_execution_uses_standard_manul_task_runner_and_monitor_context(self):
+        self.create_monitor()
+        d = monitor.monitor_dirs(self.paths, "site-and-pr-watch")
+
+        class FakeProcess:
+            pid = 123456
+            returncode = 0
+
+            def communicate(self, timeout=None):
+                return ('{"status":"COMPLETED","summary":"ok","session_id":"","duration_s":1}\n', "")
+
+        cfg = monitor.validate(self.definition, monitor.load_json(self.manul_config, "test config"))
+        with patch.object(monitor.subprocess, "Popen", return_value=FakeProcess()) as popen:
+            result = monitor.execute_agent(cfg, "site-and-pr-watch", 9, d, self.paths)
+
+        self.assertEqual(result["status"], "completed")
+        args, kwargs = popen.call_args
+        self.assertEqual(args[0][0:2], ["bash", str(monitor.SCRIPT_DIR / "agent-task-runner.sh")])
+        self.assertTrue(kwargs["start_new_session"])
+        context_file = d["runs"] / "run-000009" / "execution-context.json"
+        context = json.loads(context_file.read_text(encoding="utf-8"))
+        self.assertEqual(context["executionKind"], "monitor")
+        self.assertEqual(context["monitorId"], "site-and-pr-watch")
+        self.assertEqual(context["workspace"], str(d["workspace"].resolve()))
+        self.assertEqual(context["workspaceRoot"], str(d["workspace"].resolve()))
+        self.assertEqual(context["workdir"], "")
+
+    def test_manual_run_of_paused_monitor_is_skipped(self):
+        self.create_monitor()
+        monitor.set_status(Namespace(monitor_id="site-and-pr-watch"), self.paths, "paused")
+        with patch.object(monitor, "execute_agent") as execute:
+            result = monitor.run_monitor("site-and-pr-watch", self.paths)
+        self.assertEqual(result["status"], "skipped")
+        execute.assert_not_called()
 
 
 if __name__ == "__main__":

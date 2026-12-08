@@ -259,14 +259,13 @@ The daemon performs a stale-task recovery pass when its loop starts. The watchdo
 
 The watchdog must not blindly reset task state.
 
-## Generic monitor plane
+## Prompt monitor plane
 
-Generic monitors are independent from the proactive PR feedback watcher and
-from the CI/conflict PR automation policies. The poller invokes
-`manul-monitor.sh tick` after repository workers finish. The scheduler reads
-`~/.manul/state/monitors.db`, reserves due monitors and starts a detached
-process for each one. A per-monitor OS lock prevents overlapping runs of the
-same monitor.
+A generic monitor is a recurring prompt execution, not a predefined source
+and output pipeline. The regular poller invokes `manul-monitor.sh tick`
+after repository polling. The scheduler reserves due monitors in
+`~/.manul/state/monitors.db` and starts a detached process for each one.
+A per-monitor OS lock prevents overlapping runs of the same monitor.
 
 ```text
 poll.sh
@@ -274,29 +273,44 @@ poll.sh
   v
 manul-monitor tick
   |
-  +--> monitors.db (definitions, schedule, runs, event identity, deliveries)
+  +--> monitors.db (definition, interval, lifecycle and run history)
   |
-  +--> detached process per due monitor
+  +--> detached run process
           |
-          +--> GitHub pull-request source
+          +--> build prompt + persistent monitor workspace
           |
-          +--> monitor_events / monitor_deliveries
+          +--> agent-task-runner.sh
+                  |
+                  +--> AgentExecutionController
+                          |
+                          +--> AgentExecutor
+                                  |
+                                  +--> configured agent runtime
           |
-          +--> log / Todo Local / Todo Remote outputs
+          +--> run artifacts / status
 ```
 
-The global monitor database is Manul-owned control state; agents must use the
-`manul-monitor` CLI rather than editing its schema or rows. Each definition
-and monitor workspace lives under `~/.manul/monitors/<id>/`. The workspace is
-monitor-owned data and may contain files or databases chosen for that monitor.
-The runtime does not impose a shared data schema on it. Soft deletion disables
-a monitor while retaining its workspace and history.
+Each monitor definition lives at `~/.manul/monitors/<id>/monitor.json`.
+Its durable `workspace/` is reused as the working directory on every run
+and may contain arbitrary monitor-owned files, SQLite databases, indexes,
+checkpoints and context. The workspace is not cleaned up by task workspace
+garbage collection. Monitor registry state remains Manul-owned and must be
+managed through the CLI.
 
-The initial source implementation detects open GitHub PRs created after the
-monitor registration time, optionally excludes the authenticated GitHub user
-and drafts, and restricts repositories to the global `.repositories`
-allowlist. Outputs are independently recorded and retried; Todo writes use a
-stable event marker and a read-back check before being considered delivered.
+A monitor may explicitly pass its state to a follow-up Todo task by copying
+the signed `MANUL_MONITOR_CONTEXT` marker from its prompt into the same
+Todo description that contains the Manul trigger. Todo intake validates the
+local capability and persists only the monitor ID in the normalized task
+execution context. The daemon then adds the persistent workspace path and
+read/write contract to the task prompt. AgentExecutor and the OpenCode adapter
+revalidate the canonical monitor path; OpenCode receives permission for that
+exact workspace and its descendants, not the monitor parent or sibling
+directories.
+
+The monitor's prompt owns domain logic and external-action idempotency. The
+scheduler owns timing, non-overlap, run history and execution isolation.
+
+
 
 ## GitHub control plane
 

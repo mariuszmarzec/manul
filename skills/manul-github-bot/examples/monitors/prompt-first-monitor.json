@@ -1,0 +1,9 @@
+{
+  "id": "site-and-pr-watch",
+  "name": "Site and PR watcher",
+  "schedule": {
+    "intervalSeconds": 1800
+  },
+  "prompt": "Check the configured news website for new items published today matching the operator's criteria. If a relevant item is found, create one Todo task describing the item and include its source URL. Otherwise inspect the configured GitHub repositories for newly opened pull requests and create a Todo review task for each new PR. Before creating any Todo item, consult the persistent state in this monitor's workspace and skip items already processed. Store processed URLs or PR identifiers in a SQLite database in this workspace. When a follow-up Manul task needs this state, create a Todo subtask whose description contains the /manul investigate trigger and copy the exact MANUL_MONITOR_CONTEXT capability marker from this prompt into that same description.",
+  "timeoutSeconds": 3600
+}
