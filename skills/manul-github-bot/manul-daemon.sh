@@ -4650,7 +4650,7 @@ dispatch_once() {
 
     # 3. Read task details after claiming — query each field separately
     # to avoid pipe-delimited parsing issues with prompt containing |
-    local COMMENT_URL AUTHOR AGENT TASK_PROMPT TASK_CONTEXT TASK_ACTION CONVERSATION_ID
+    local COMMENT_URL AUTHOR AGENT TASK_PROMPT TASK_CONTEXT TASK_ACTION CONVERSATION_ID TASK_MONITOR_ID MONITOR_WORKSPACE_PATH
     COMMENT_URL="$(sqlite3 "$DB" "SELECT commentUrl FROM processed_comments WHERE commentId='$safe_comment_id';" 2>/dev/null)"
     CONVERSATION_ID="$(sqlite3 "$DB" "SELECT conversationId FROM processed_comments WHERE commentId='$safe_comment_id';" 2>/dev/null)"
     AUTHOR="$(sqlite3 "$DB" "SELECT author FROM processed_comments WHERE commentId='$safe_comment_id';" 2>/dev/null)"
@@ -4661,6 +4661,18 @@ dispatch_once() {
     TASK_ACTION="${TASK_ACTION:-IMPLEMENT}"
     local TASK_EXECUTION_KIND
     TASK_EXECUTION_KIND="$(task_execution_kind_from_context "$TASK_CONTEXT")"
+    TASK_MONITOR_ID="$(printf '%s' "$TASK_CONTEXT" | jq -r '.execution.monitorId // empty' 2>/dev/null || true)"
+    if [ -n "$TASK_MONITOR_ID" ] && ! [[ "$TASK_MONITOR_ID" =~ ^[a-z0-9][a-z0-9-]{0,62}$ ]]; then
+      log "dispatch: refusing invalid monitor workspace reference on task $COMMENT_ID"
+      mark_task_stale "$COMMENT_ID" "$safe_comment_id" "$CLAIM_TOKEN"
+      release_task_lock
+      set_activity "none" "idle"
+      return 0
+    fi
+    MONITOR_WORKSPACE_PATH=""
+    if [ -n "$TASK_MONITOR_ID" ]; then
+      MONITOR_WORKSPACE_PATH="$MANUL_MONITORS_DIR/$TASK_MONITOR_ID/workspace"
+    fi
     case "$TASK_EXECUTION_KIND" in
       repository|report_only|answer) ;;
       *)
@@ -4850,6 +4862,22 @@ PROMPT_EOF
 
     # Append multiline task context (literal, no shell expansion)
     printf '%s\n' "$TASK_CONTEXT" >> "$TASK_PROMPT_FILE"
+
+
+    # Attach a persistent monitor workspace only when the Todo source validated
+    # its monitor-context capability marker. The runtime adapter revalidates the path.
+    if [ -n "$TASK_MONITOR_ID" ]; then
+      cat >> "$TASK_PROMPT_FILE" <<MONITOR_WORKSPACE_CONTEXT
+
+## Persistent monitor workspace attached to this task
+
+This Todo task explicitly references Manul monitor "$TASK_MONITOR_ID".
+The monitor-owned persistent workspace is:
+"$MONITOR_WORKSPACE_PATH"
+
+You may read, create, update and delete files and SQLite databases inside this exact directory when they are relevant to the task. This state is shared with the monitor's future scheduled runs, so inspect it before changing it and preserve data the monitor may need later. It is separate from your repository checkout and task workspace. Do not access the monitor parent directory, another monitor's workspace, or Manul's global databases/configuration. OpenCode is granted scoped access to this exact workspace; other runtimes retain their configured filesystem policy.
+MONITOR_WORKSPACE_CONTEXT
+    fi
 
     # The numeric Manul Fiteo share recipient is non-secret runtime context.
     # Agents need it only to pass the native MCP shares[] argument; never guess.
@@ -6004,6 +6032,7 @@ TEAM_CHECKPOINT_PROTOCOL
        --arg workspaceRoot "$workspace_path" \
        --arg workdir "$AGENT_WORKDIR" \
        --arg executionKind "$TASK_EXECUTION_KIND" \
+       --arg monitorId "$TASK_MONITOR_ID" \
        --arg agent "${AGENT:-}" \
        --arg agentSelection "$AGENT_SELECTION" \
        --argjson sddPolicy "$SDD_POLICY_ACTIVE" \
@@ -6013,7 +6042,7 @@ TEAM_CHECKPOINT_PROTOCOL
        --arg sessionId "$prev_session_id" \
        --arg stdoutFile "$STDOUT_FILE" \
        --arg stderrFile "$STDERR_FILE" \
-       '{taskId: $taskId, prompt: $prompt, workspace: $workspace, workspaceRoot: $workspaceRoot, workdir: $workdir, executionKind: $executionKind, agent: $agent, agentSelection: $agentSelection, sddPolicy: $sddPolicy, autoAccept: $autoAccept, attempt: $attempt, timeout: $timeout, session_id: $sessionId, stdout_file: $stdoutFile, stderr_file: $stderrFile}' \
+       '{taskId: $taskId, prompt: $prompt, workspace: $workspace, workspaceRoot: $workspaceRoot, workdir: $workdir, executionKind: $executionKind, monitorId: $monitorId, agent: $agent, agentSelection: $agentSelection, sddPolicy: $sddPolicy, autoAccept: $autoAccept, attempt: $attempt, timeout: $timeout, session_id: $sessionId, stdout_file: $stdoutFile, stderr_file: $stderrFile}' \
        > "$EXEC_CTX_FILE"
 
      # Validate the selected runtime before advertising TASK_STARTED. The

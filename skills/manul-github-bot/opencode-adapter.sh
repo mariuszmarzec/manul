@@ -369,6 +369,9 @@ fi
 _TASK_WORKSPACE_ROOT_INPUT="${MANUL_TASK_WORKSPACE_ROOT:-}"
 _TASK_WORKDIR_INPUT="${MANUL_TASK_WORKDIR:-}"
 _TASK_EXECUTION_KIND_INPUT="${MANUL_TASK_EXECUTION_KIND:-repository}"
+_TASK_MONITOR_ID_INPUT="${MANUL_TASK_MONITOR_ID:-}"
+_TASK_MONITOR_WORKSPACE_INPUT="${MANUL_TASK_MONITOR_WORKSPACE:-}"
+_MONITOR_WORKSPACE_REAL=""
 _workspace_real=""
 _workdir_real=""
 # Runner-supplied paths are authoritative. Validate them before starting the
@@ -387,7 +390,31 @@ if [ -n "$_TASK_WORKSPACE_ROOT_INPUT" ] || [ -n "$_OPENCODE_BASE_CONFIG" ]; then
     fi
     _workspace_parent="$(dirname -- "$_workspace_real")"
     _workspace_name="$(basename -- "$_workspace_real")"
-    if [ "$_TASK_EXECUTION_KIND_INPUT" = "report_only" ]; then
+    if [ "$_TASK_EXECUTION_KIND_INPUT" = "monitor" ]; then
+        _monitor_root="${MANUL_MONITORS_DIR:-$MANUL_DIR/monitors}"
+        _monitor_dir="$_monitor_root/$_TASK_MONITOR_ID_INPUT"
+        _monitor_workspace="$_monitor_dir/workspace"
+        _monitor_root_real=""
+        _monitor_dir_real=""
+        if [[ ! "$_TASK_MONITOR_ID_INPUT" =~ ^[a-z0-9][a-z0-9-]{0,62}$ ]] ||
+           [ -L "$_monitor_root" ] || [ -L "$_monitor_dir" ] || [ -L "$_monitor_dir/monitor.json" ] || [ -L "$_monitor_workspace" ] ||
+           [ ! -f "$_monitor_dir/monitor.json" ] || [ ! -d "$_monitor_workspace" ]; then
+            printf '{"status":"FAILED","task_id":"%s","exit_code":66,"summary":"Monitor workspace is missing or invalid","session_id":"","duration_s":0}\n' "$OPT_TASK_ID"
+            exit 66
+        fi
+        _monitor_root_real="$(realpath -e -- "$_monitor_root" 2>/dev/null || true)"
+        _monitor_dir_real="$(realpath -e -- "$_monitor_dir" 2>/dev/null || true)"
+        _MONITOR_WORKSPACE_REAL="$(realpath -e -- "$_monitor_workspace" 2>/dev/null || true)"
+        if [ -z "$_monitor_root_real" ] ||
+           [ "$_monitor_dir_real" != "$_monitor_root_real/$_TASK_MONITOR_ID_INPUT" ] ||
+           [ "$_MONITOR_WORKSPACE_REAL" != "$_monitor_dir_real/workspace" ] ||
+           [ "$_workspace_real" != "$_MONITOR_WORKSPACE_REAL" ] ||
+           [ "$_assigned_workspace_real" != "$_MONITOR_WORKSPACE_REAL" ] ||
+           [ -n "$_TASK_WORKDIR_INPUT" ]; then
+            printf '{"status":"FAILED","task_id":"%s","exit_code":66,"summary":"Monitor execution does not use its canonical persistent workspace","session_id":"","duration_s":0}\n' "$OPT_TASK_ID"
+            exit 66
+        fi
+    elif [ "$_TASK_EXECUTION_KIND_INPUT" = "report_only" ]; then
         _report_only_root="$_workspace_base_real/report-only"
         _report_only_root_real=""
         if [ ! -L "$_report_only_root" ] && [ -d "$_report_only_root" ]; then
@@ -453,6 +480,39 @@ if [ -z "$_workspace_real" ] || [ ! -d "$_workspace_real" ]; then
 fi
 if [ -z "${_workspace_base_real:-}" ]; then
     _workspace_base_real="$(realpath -m -- "$MANUL_WORKSPACE")"
+fi
+
+# A follow-up Todo task may reference a monitor workspace via a validated
+# capability marker. Resolve the ID under this Manul instance and grant access
+# only to that canonical workspace, never to its parent or sibling monitors.
+if [ -n "$_TASK_MONITOR_ID_INPUT" ] || [ -n "$_TASK_MONITOR_WORKSPACE_INPUT" ]; then
+    if ! [[ "$_TASK_MONITOR_ID_INPUT" =~ ^[a-z0-9][a-z0-9-]{0,62}$ ]]; then
+        printf '{"status":"FAILED","task_id":"%s","exit_code":66,"summary":"Invalid monitor workspace capability","session_id":"","duration_s":0}\n' "$OPT_TASK_ID"
+        exit 66
+    fi
+    _monitor_root="${MANUL_MONITORS_DIR:-$MANUL_DIR/monitors}"
+    _monitor_dir="$_monitor_root/$_TASK_MONITOR_ID_INPUT"
+    _monitor_workspace="$_monitor_dir/workspace"
+    if [ -L "$_monitor_root" ] || [ -L "$_monitor_dir" ] || [ -L "$_monitor_dir/monitor.json" ] || [ -L "$_monitor_workspace" ] ||
+       [ ! -d "$_monitor_workspace" ] || [ ! -f "$_monitor_dir/monitor.json" ] ||
+       ! jq -e --arg id "$_TASK_MONITOR_ID_INPUT" '.id == $id' "$_monitor_dir/monitor.json" >/dev/null 2>&1; then
+        printf '{"status":"FAILED","task_id":"%s","exit_code":66,"summary":"Referenced monitor workspace is missing or invalid","session_id":"","duration_s":0}\n' "$OPT_TASK_ID"
+        exit 66
+    fi
+    _monitor_root_real="$(realpath -e -- "$_monitor_root" 2>/dev/null || true)"
+    _monitor_dir_real="$(realpath -e -- "$_monitor_dir" 2>/dev/null || true)"
+    _MONITOR_WORKSPACE_REAL="$(realpath -e -- "$_monitor_workspace" 2>/dev/null || true)"
+    if [ -z "$_monitor_root_real" ] ||
+       [ "$_monitor_dir_real" != "$_monitor_root_real/$_TASK_MONITOR_ID_INPUT" ] ||
+       [ "$_MONITOR_WORKSPACE_REAL" != "$_monitor_dir_real/workspace" ]; then
+        printf '{"status":"FAILED","task_id":"%s","exit_code":66,"summary":"Referenced monitor workspace failed canonical path validation","session_id":"","duration_s":0}\n' "$OPT_TASK_ID"
+        exit 66
+    fi
+    if [ -n "$_TASK_MONITOR_WORKSPACE_INPUT" ] &&
+       [ "$(realpath -e -- "$_TASK_MONITOR_WORKSPACE_INPUT" 2>/dev/null || true)" != "$_MONITOR_WORKSPACE_REAL" ]; then
+        printf '{"status":"FAILED","task_id":"%s","exit_code":66,"summary":"Passed monitor workspace does not match the canonical monitor ID","session_id":"","duration_s":0}\n' "$OPT_TASK_ID"
+        exit 66
+    fi
 fi
 export MANUL_TASK_WORKSPACE_ROOT="$_workspace_real"
 if [ -n "$_workdir_real" ]; then export MANUL_TASK_WORKDIR="$_workdir_real"; fi
@@ -626,7 +686,7 @@ _OVERLAY_ERROR_FILE="$OPENCODE_TASK_CONFIG_DIR/overlay.stderr"
 if ! env -u PYTHONHOME -u PYTHONPATH python3 - "$_OVERLAY_JSON_FILE" "$_workspace_real" "$_workspace_base_real" \
     "${FITEO_BASE_URL:-}" "${FITEO_MANUL_PAT:-}" "${TODO_LOCAL_MCP_URL:-}" \
     "${OPENCODE_CONFIG:-}" "${OPENCODE_CONFIG_DIR:-}" "$HOME" "${XDG_CONFIG_HOME:-$HOME/.config}" \
-    "$_OPENCODE_SCAN_ROOT" "${OPENCODE_CONFIG_CONTENT:-}" "$_TASK_EXECUTION_KIND_INPUT" 2>"$_OVERLAY_ERROR_FILE" <<'PY_MANUL_OVERLAY'
+    "$_OPENCODE_SCAN_ROOT" "${OPENCODE_CONFIG_CONTENT:-}" "$_TASK_EXECUTION_KIND_INPUT" "$_MONITOR_WORKSPACE_REAL" 2>"$_OVERLAY_ERROR_FILE" <<'PY_MANUL_OVERLAY'
 import fnmatch
 import json
 import os
@@ -634,7 +694,7 @@ import re
 import sys
 from pathlib import Path
 
-output, workspace, workspace_base, fiteo_url, fiteo_pat, todo_url, custom_config, custom_dir, home, xdg_home, project_root, inline_content, execution_kind = sys.argv[1:]
+output, workspace, workspace_base, fiteo_url, fiteo_pat, todo_url, custom_config, custom_dir, home, xdg_home, project_root, inline_content, execution_kind, monitor_workspace = sys.argv[1:]
 feedback_analysis_only = os.environ.get("MANUL_FEEDBACK_ANALYSIS_ONLY") == "1"
 
 def parse_jsonc(text):
@@ -892,11 +952,20 @@ permissions = operator_permissions + [
     {"action": "external_directory", "resource": workspace, "effect": "allow"},
     {"action": "external_directory", "resource": workspace.rstrip("/") + "/*", "effect": "allow"},
 ]
-# Operator queries and repository resolution use the canonical installed-skill
+if monitor_workspace:
+    monitor_dir = str(Path(monitor_workspace).resolve().parent)
+    monitor_root = str(Path(monitor_dir).resolve().parent)
+    permissions.extend([
+        {"action": "external_directory", "resource": monitor_root, "effect": "deny"},
+        {"action": "external_directory", "resource": monitor_root.rstrip("/") + "/*", "effect": "deny"},
+        {"action": "external_directory", "resource": monitor_workspace, "effect": "allow"},
+        {"action": "external_directory", "resource": monitor_workspace.rstrip("/") + "/*", "effect": "allow"},
+    ])
+# Operator queries, prompt monitors and repository resolution use the canonical installed-skill
 # directory even when the host has no Globalskills checkout. Read-only discovery
 # tools are explicitly enabled so OpenCode can load installed skills; writes and
 # task side effects remain outside these execution contracts.
-if execution_kind in ("operator_query", "repository_resolver") and not feedback_analysis_only:
+if execution_kind in ("operator_query", "repository_resolver", "monitor") and not feedback_analysis_only:
     permissions.extend([
         {"action": "external_directory", "resource": skills_root, "effect": "allow"},
         {"action": "external_directory", "resource": skills_root.rstrip("/") + "/**", "effect": "allow"},

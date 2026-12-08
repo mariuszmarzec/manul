@@ -156,34 +156,48 @@ external CLI/provider is usable.
 Exit codes: `0` means all checks are clean, `1` means the report contains
 warnings, and `2` means at least one failure was detected.
 
-## Generic monitors
+## Prompt monitors
 
-Manul supports independent, scheduled monitors. They are separate from the
-existing proactive PR comment, CI-fix and conflict-resolution automations.
-The initial source detects newly opened, non-draft GitHub PRs in configured
-repositories; outputs can append to monitor logs or create a review reminder in
-Todo Local/Remote.
+Manul monitors are scheduled executions of arbitrary user-authored prompts,
+not fixed event-source/output pipelines. Each run uses the standard Manul
+AgentExecutor and the configured agent runtime, tools, MCP servers and skills.
+A monitor retains its own persistent workspace at
+`~/.manul/monitors/<id>/workspace/`; the same directory is reused on every
+run for files, SQLite databases, checkpoints and other context.
 
-Manage monitors through the CLI (also available to OpenCode with the Manul
-skill):
+Create and manage monitors through `manul-monitor`:
 
 ```bash
-manul-monitor create --config external-user-prs.json
+manul-monitor create --config monitor.json
 manul-monitor list
-manul-monitor show external-user-prs
-manul-monitor run external-user-prs
-manul-monitor pause external-user-prs
-manul-monitor resume external-user-prs
-manul-monitor update external-user-prs --config external-user-prs.json
-manul-monitor delete external-user-prs
+manul-monitor show <id>
+manul-monitor run <id>
+manul-monitor pause <id>
+manul-monitor resume <id>
+manul-monitor update <id> --config monitor.json
+manul-monitor delete <id>
 ```
 
-Definitions, supported filters/outputs, process isolation, storage ownership
-and an example are documented in
-[MONITORS.md](skills/manul-github-bot/MONITORS.md). The global registry is
-`~/.manul/state/monitors.db`; each monitor has an independent workspace at
-`~/.manul/monitors/<id>/workspace/`. Use the CLI for registry changes and
-keep monitor-specific state in its own workspace.
+Definitions contain a required `prompt`, a recurrence interval in
+`schedule.intervalSeconds`, and optional `agent` and `timeoutSeconds`.
+The monitor prompt is responsible for its own domain logic and for using its
+persistent workspace to avoid repeating external side effects. A prompt may
+use configured web/browser, GitHub, Todo, MCP, shell and skill capabilities.
+
+When a monitor creates a Todo task/subtask that should later invoke Manul and
+needs this monitor's persistent state, it copies the exact
+`MANUL_MONITOR_CONTEXT` marker from its prompt into the description next to
+the `/manul` trigger. Todo intake validates the marker and passes a scoped
+monitor-workspace capability to the next task. The daemon explicitly tells
+that task which files/SQLite data it may read or update; OpenCode access is
+limited to the exact monitor workspace, not its parent or sibling monitors.
+
+See [MONITORS.md](skills/manul-github-bot/MONITORS.md) for the full schema,
+workspace and follow-up task contract. The global registry is
+`~/.manul/state/monitors.db`. Soft deletion retains monitor workspaces and
+history.
+
+
 
 ### GitHub PR automation
 

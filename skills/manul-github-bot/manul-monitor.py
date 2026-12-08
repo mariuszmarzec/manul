@@ -1,39 +1,39 @@
 #!/usr/bin/env python3
-"""Manul monitor registry and GitHub PR polling runtime."""
+"""Prompt-first scheduled monitors executed by the standard Manul AgentExecutor."""
 from __future__ import annotations
+
 import argparse
 import fcntl
-import hashlib
 import json
 import os
 import re
+import secrets
+import signal
 import sqlite3
 import subprocess
 import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from urllib.parse import urlsplit
+from typing import Any
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
-REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
-ENV_RE = re.compile(r"\{env:([A-Za-z_][A-Za-z0-9_]*)\}")
-OUTPUTS = {"log", "todo_local", "todo_remote"}
-INTERVAL_DEFAULT = 300
-INTERVAL_MIN = 60
-INTERVAL_MAX = 86400
-RUN_TIMEOUT = 240
+MARKER_RE = re.compile(r"<!-- MANUL_MONITOR_CONTEXT:v1:([a-z0-9][a-z0-9-]{0,62}):([A-Za-z0-9_-]{32,64}) -->")
+INTERVAL_MIN, INTERVAL_MAX, INTERVAL_DEFAULT = 60, 86400, 300
+TIMEOUT_MIN, TIMEOUT_MAX, TIMEOUT_DEFAULT = 60, 43200, 3600
+CONTINUATION_LIMIT = 3
+TIMEOUT_GRACE = 180
 
 
 class MonitorError(RuntimeError):
     pass
 
 
-def now():
+def now() -> str:
     return datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
 
 
-def paths():
+def paths() -> dict[str, Path]:
     root = Path(os.environ.get("MANUL_DIR", str(Path.home() / ".manul"))).expanduser()
     state = Path(os.environ.get("MANUL_STATE_DIR", str(root / "state"))).expanduser()
     return {
@@ -47,7 +47,7 @@ def paths():
     }
 
 
-def connect(p):
+def connect(p: dict[str, Path]) -> sqlite3.Connection:
     p["db"].parent.mkdir(parents=True, exist_ok=True)
     db = sqlite3.connect(p["db"], timeout=30)
     db.row_factory = sqlite3.Row
@@ -67,133 +67,205 @@ def connect(p):
       events_found INTEGER NOT NULL DEFAULT 0, events_delivered INTEGER NOT NULL DEFAULT 0,
       error TEXT
     );
-    CREATE TABLE IF NOT EXISTS monitor_events(
-      monitor_id TEXT NOT NULL REFERENCES monitors(id), event_key TEXT NOT NULL,
-      event_type TEXT NOT NULL, repository TEXT NOT NULL, event_created_at TEXT NOT NULL,
-      payload_json TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending', last_error TEXT,
-      received_at TEXT NOT NULL, updated_at TEXT NOT NULL,
-      PRIMARY KEY(monitor_id,event_key)
-    );
-    CREATE TABLE IF NOT EXISTS monitor_deliveries(
-      monitor_id TEXT NOT NULL, event_key TEXT NOT NULL, output_key TEXT NOT NULL,
-      status TEXT NOT NULL DEFAULT 'pending', attempts INTEGER NOT NULL DEFAULT 0,
-      last_error TEXT, updated_at TEXT NOT NULL,
-      PRIMARY KEY(monitor_id,event_key,output_key),
-      FOREIGN KEY(monitor_id,event_key) REFERENCES monitor_events(monitor_id,event_key)
-    );
     CREATE INDEX IF NOT EXISTS idx_monitors_due ON monitors(enabled,status,next_run_at);
-    CREATE INDEX IF NOT EXISTS idx_monitor_events_pending ON monitor_events(monitor_id,status);
     """)
+    # Retain the prototype's old event tables/columns during migration; prompt
+    # monitors no longer create event-source deliveries.
+    columns = {r["name"] for r in db.execute("PRAGMA table_info(monitor_runs)")}
+    for name, definition in {
+        "run_directory": "TEXT", "agent_status": "TEXT", "summary": "TEXT",
+        "duration_seconds": "INTEGER", "result_json": "TEXT",
+    }.items():
+        if name not in columns:
+            db.execute(f"ALTER TABLE monitor_runs ADD COLUMN {name} {definition}")
     return db
 
 
-def load_json(path, description):
+def load_json(path: Path, label: str) -> dict:
     try:
         value = json.loads(Path(path).read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as exc:
-        raise MonitorError(f"Cannot read {description}: {exc}") from None
+        raise MonitorError(f"Cannot read {label}: {exc}") from None
     if not isinstance(value, dict):
-        raise MonitorError(f"{description} must be a JSON object")
+        raise MonitorError(f"{label} must be a JSON object")
     return value
 
 
-def write_json(path, value):
-    path = Path(path)
+def write_json(path: Path, value: dict) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     temp = path.with_name(path.name + f".tmp-{os.getpid()}")
     temp.write_text(json.dumps(value, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    os.chmod(temp, 0o600)
     os.replace(temp, path)
 
 
-def validate(raw, manul):
-    if not isinstance(raw, dict):
-        raise MonitorError("Monitor definition must be a JSON object")
-    mid = raw.get("id")
-    name = raw.get("name")
+def write_private(path: Path, value: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temp = path.with_name(path.name + f".tmp-{os.getpid()}")
+    temp.write_text(value, encoding="utf-8")
+    os.chmod(temp, 0o600)
+    os.replace(temp, path)
+
+
+def validate(raw: dict, manul: dict) -> dict:
+    allowed = {"id", "name", "enabled", "schedule", "prompt", "agent", "timeoutSeconds", "version"}
+    unknown = sorted(set(raw) - allowed)
+    if unknown:
+        if {"source", "filters", "outputs"} & set(unknown):
+            raise MonitorError(
+                "Legacy event/output monitor schema is no longer supported. "
+                "Use a top-level prompt field; remove source, filters and outputs."
+            )
+        raise MonitorError("Unsupported monitor fields: " + ", ".join(unknown))
+    mid, name, prompt = raw.get("id"), raw.get("name"), raw.get("prompt")
+    enabled, schedule = raw.get("enabled", True), raw.get("schedule", {})
+    interval, timeout, agent = schedule.get("intervalSeconds", INTERVAL_DEFAULT) if isinstance(schedule, dict) else None, raw.get("timeoutSeconds", TIMEOUT_DEFAULT), raw.get("agent", "")
     if not isinstance(mid, str) or not ID_RE.fullmatch(mid):
         raise MonitorError("id must contain lowercase letters, digits and hyphens (1-63 chars)")
     if not isinstance(name, str) or not name.strip() or len(name) > 120:
         raise MonitorError("name must be a non-empty string (max 120 chars)")
-    enabled = raw.get("enabled", True)
+    if not isinstance(prompt, str) or not prompt.strip() or len(prompt) > 100_000:
+        raise MonitorError("prompt must be non-empty and no longer than 100000 characters")
     if not isinstance(enabled, bool):
         raise MonitorError("enabled must be a boolean")
-    schedule = raw.get("schedule", {})
-    if not isinstance(schedule, dict):
-        raise MonitorError("schedule must be an object")
-    interval = schedule.get("intervalSeconds", INTERVAL_DEFAULT)
+    if not isinstance(schedule, dict) or set(schedule) - {"intervalSeconds"}:
+        raise MonitorError("schedule must contain only intervalSeconds")
     if isinstance(interval, bool) or not isinstance(interval, int) or not INTERVAL_MIN <= interval <= INTERVAL_MAX:
         raise MonitorError(f"schedule.intervalSeconds must be {INTERVAL_MIN}-{INTERVAL_MAX}")
-    source = raw.get("source")
-    if not isinstance(source, dict) or source.get("type") != "github_pull_requests":
-        raise MonitorError("source.type must be github_pull_requests")
-    allowed = manul.get("repositories", [])
-    allowed = {r for r in allowed if isinstance(r, str) and REPO_RE.fullmatch(r)} if isinstance(allowed, list) else set()
-    requested = source.get("repositories", "configured")
-    if requested == "configured":
-        repos = sorted(allowed)
-    elif isinstance(requested, list) and requested and all(isinstance(r, str) and REPO_RE.fullmatch(r) for r in requested):
-        repos = sorted(set(requested))
-        if set(repos) - allowed:
-            raise MonitorError("Monitor repositories must be included in Manul .repositories: " + ", ".join(sorted(set(repos) - allowed)))
-    else:
-        raise MonitorError("source.repositories must be 'configured' or a non-empty owner/repo array")
-    if not repos:
-        raise MonitorError("Manul .repositories is empty")
-    filters = raw.get("filters", {})
-    if not isinstance(filters, dict):
-        raise MonitorError("filters must be an object")
-    exclude_self = filters.get("excludeSelf", True)
-    exclude_drafts = filters.get("excludeDrafts", True)
-    if not isinstance(exclude_self, bool) or not isinstance(exclude_drafts, bool):
-        raise MonitorError("filters.excludeSelf and filters.excludeDrafts must be booleans")
-    sources = [s for s in manul.get("taskSources", []) if isinstance(s, dict) and s.get("enabled", True) is not False]
-    outputs = raw.get("outputs")
-    if not isinstance(outputs, list) or not outputs:
-        raise MonitorError("outputs must be a non-empty array")
-    normalized = []
-    for item in outputs:
-        kind = item if isinstance(item, str) else item.get("type") if isinstance(item, dict) else None
-        if kind not in OUTPUTS:
-            raise MonitorError("Supported output types: log, todo_local, todo_remote")
-        if kind in [x["type"] for x in normalized]:
-            continue
-        provider = {"todo_local": "todo_local_mcp", "todo_remote": "todo_remote_mcp"}.get(kind)
-        if provider and not any(s.get("type") == provider for s in sources):
-            raise MonitorError(f"{kind} output requires an enabled {provider} taskSources entry")
-        normalized.append({"type": kind})
-    result = dict(raw)
-    result.update({
-        "version": 1,
-        "enabled": enabled,
-        "schedule": {"intervalSeconds": interval},
-        "source": {"type": "github_pull_requests", "repositories": repos},
-        "filters": {"excludeSelf": exclude_self, "excludeDrafts": exclude_drafts},
-        "outputs": normalized,
-    })
+    if isinstance(timeout, bool) or not isinstance(timeout, int) or not TIMEOUT_MIN <= timeout <= TIMEOUT_MAX:
+        raise MonitorError(f"timeoutSeconds must be {TIMEOUT_MIN}-{TIMEOUT_MAX}")
+    if agent is None:
+        agent = ""
+    if not isinstance(agent, str):
+        raise MonitorError("agent must be a configured role name or an empty string")
+    if agent:
+        configured = manul.get("agents", [])
+        fallback = ["orchestrator", "sdd", "architect", "coder", "coder-cheap", "coder-strong",
+                    "coder-expert", "reviewer", "reviewer-expert", "reviewer-adversarial",
+                    "debugger", "debugger-expert", "researcher", "tester", "security",
+                    "performance", "refactorer"]
+        if agent not in (configured if isinstance(configured, list) and configured else fallback):
+            raise MonitorError(f"agent '{agent}' is not present in Manul .agents allowlist")
+    return {
+        "version": 2, "id": mid, "name": name.strip(), "enabled": enabled,
+        "schedule": {"intervalSeconds": interval}, "prompt": prompt.strip(),
+        "agent": agent, "timeoutSeconds": timeout,
+    }
+
+
+def monitor_dirs(p: dict[str, Path], mid: str) -> dict[str, Path]:
+    if not ID_RE.fullmatch(mid):
+        raise MonitorError("Invalid monitor id")
+    root = p["monitors"]
+    root.mkdir(parents=True, exist_ok=True, mode=0o700)
+    if root.is_symlink():
+        raise MonitorError("Monitor root must not be a symbolic link")
+    base = root / mid
+    if base.is_symlink():
+        raise MonitorError("Monitor directory must not be a symbolic link")
+    base.mkdir(parents=True, exist_ok=True, mode=0o700)
+    result = {
+        "base": base, "config": base / "monitor.json", "token": base / "context-token",
+        "workspace": base / "workspace", "logs": base / "logs", "runs": base / "runs",
+        "lock": base / "monitor.lock",
+    }
+    for key in ("workspace", "logs", "runs"):
+        if result[key].is_symlink():
+            raise MonitorError(f"Monitor {key} must not be a symbolic link")
+        result[key].mkdir(parents=True, exist_ok=True, mode=0o700)
+    readme = result["workspace"] / "README.md"
+    if not readme.exists():
+        readme.write_text(
+            "# Persistent monitor workspace\n\n"
+            "This directory belongs exclusively to this Manul monitor and is reused for every run.\n\n"
+            "Use it for monitor-specific files, SQLite databases, observations, checkpoints, cached "
+            "data and context needed by future runs. Inspect existing state before updating it. "
+            "Do not store credentials or copy global Manul runtime databases here.\n",
+            encoding="utf-8",
+        )
+        os.chmod(readme, 0o600)
     return result
 
 
-def monitor_dirs(p, mid):
-    base = p["monitors"] / mid
-    d = {"base": base, "config": base / "monitor.json", "workspace": base / "workspace",
-         "logs": base / "logs", "runs": base / "runs", "lock": base / "monitor.lock"}
-    for key in ("workspace", "logs", "runs"):
-        d[key].mkdir(parents=True, exist_ok=True)
-    return d
+def context_token(d: dict[str, Path]) -> str:
+    if d["token"].is_symlink():
+        raise MonitorError("Monitor context token must not be a symbolic link")
+    if d["token"].exists():
+        token = d["token"].read_text(encoding="utf-8").strip()
+        if re.fullmatch(r"[A-Za-z0-9_-]{32,64}", token):
+            return token
+        raise MonitorError("Monitor context token is invalid")
+    token = secrets.token_urlsafe(32)
+    write_private(d["token"], token + "\n")
+    return token
 
 
-def get_row(db, mid):
+def read_context_token(token_file: Path) -> str:
+    if token_file.is_symlink() or not token_file.is_file():
+        raise MonitorError("Referenced monitor has no valid context capability")
+    token = token_file.read_text(encoding="utf-8").strip()
+    if not re.fullmatch(r"[A-Za-z0-9_-]{32,64}", token):
+        raise MonitorError("Referenced monitor context capability is invalid")
+    return token
+
+
+def resolve_context_id(task: dict, p: dict[str, Path], trigger: str = "/manul") -> str:
+    descriptions: list[str] = []
+    def walk(value: Any) -> None:
+        if isinstance(value, dict):
+            if isinstance(value.get("description"), str):
+                descriptions.append(value["description"])
+            children = value.get("subTasks")
+            if isinstance(children, list):
+                for child in children:
+                    walk(child)
+        elif isinstance(value, list):
+            for item in value:
+                walk(item)
+    walk(task)
+    marker_descriptions = [desc for desc in descriptions if "MANUL_MONITOR_CONTEXT" in desc]
+    refs = {(m.group(1), m.group(2)) for desc in marker_descriptions for m in MARKER_RE.finditer(desc)}
+    if not marker_descriptions:
+        return ""
+    if not refs or any(not MARKER_RE.search(desc) for desc in marker_descriptions):
+        raise MonitorError("Todo task contains a malformed monitor-workspace capability marker")
+    trigger_pattern = re.compile(r"(?m)^[ \t]*" + re.escape(trigger) + r"(?:[ \t]+|$)")
+    if any(not trigger_pattern.search(desc) for desc in marker_descriptions):
+        raise MonitorError("The monitor capability marker and Manul trigger must be in the same Todo description")
+
+    ids = {mid for mid, _ in refs}
+    if len(refs) != 1 or len(ids) != 1:
+        raise MonitorError("Todo task tree contains ambiguous monitor-workspace references")
+    mid, supplied = next(iter(refs))
+    root = p["monitors"]
+    base = root / mid
+    config_file, token_file, workspace = base / "monitor.json", base / "context-token", base / "workspace"
+    # Validation is deliberately read-only: an untrusted Todo description must
+    # never create monitor directories, tokens or other state while being polled.
+    if root.is_symlink() or base.is_symlink() or config_file.is_symlink() or token_file.is_symlink() or workspace.is_symlink():
+        raise MonitorError("Referenced monitor contains an unexpected symbolic link")
+    if not config_file.is_file() or not workspace.is_dir():
+        raise MonitorError("Referenced monitor definition or workspace is missing")
+    expected = read_context_token(token_file)
+    if not secrets.compare_digest(supplied, expected):
+        raise MonitorError("Todo task contains an invalid monitor-workspace capability")
+    if load_json(config_file, "referenced monitor definition").get("id") != mid:
+        raise MonitorError("Referenced monitor definition does not match its ID")
+    return mid
+
+
+def get_row(db: sqlite3.Connection, mid: str) -> sqlite3.Row:
     row = db.execute("SELECT * FROM monitors WHERE id=?", (mid,)).fetchone()
     if row is None:
         raise MonitorError(f"Monitor not found: {mid}")
     return row
 
 
-def config_for(row):
-    return load_json(row["config_path"], "monitor definition")
+def config_for(row: sqlite3.Row) -> dict:
+    return load_json(Path(row["config_path"]), "monitor definition")
 
 
-def load_input(filename):
+def load_input(filename: str | None) -> dict:
     raw = sys.stdin.read() if filename in (None, "-") else Path(filename).expanduser().read_text(encoding="utf-8")
     try:
         value = json.loads(raw)
@@ -204,12 +276,12 @@ def load_input(filename):
     return value
 
 
-def create(args, p):
-    manul = load_json(p["config"], "Manul config")
-    cfg = validate(load_input(args.config), manul)
+def create(args, p: dict[str, Path]) -> dict:
+    cfg = validate(load_input(args.config), load_json(p["config"], "Manul config"))
     d = monitor_dirs(p, cfg["id"])
     if d["config"].exists():
-        raise MonitorError(f"Monitor workspace already exists: {d['base']}")
+        raise MonitorError(f"Monitor already exists: {cfg['id']}")
+    context_token(d)
     stamp = now()
     write_json(d["config"], cfg)
     try:
@@ -217,17 +289,17 @@ def create(args, p):
             db.execute(
                 "INSERT INTO monitors(id,name,config_path,status,enabled,interval_seconds,created_at,updated_at,next_run_at) VALUES(?,?,?,?,?,?,?,?,?)",
                 (cfg["id"], cfg["name"], str(d["config"]), "active" if cfg["enabled"] else "paused",
-                 int(cfg["enabled"]), cfg["schedule"]["intervalSeconds"], stamp, stamp, stamp if cfg["enabled"] else None),
+                 int(cfg["enabled"]), cfg["schedule"]["intervalSeconds"], stamp, stamp,
+                 stamp if cfg["enabled"] else None),
             )
     except sqlite3.IntegrityError:
         d["config"].unlink(missing_ok=True)
         raise MonitorError(f"Monitor already exists: {cfg['id']}") from None
-    return {"id": cfg["id"], "status": "active" if cfg["enabled"] else "paused", "workspace": str(d["base"])}
+    return {"id": cfg["id"], "status": "active" if cfg["enabled"] else "paused", "workspace": str(d["workspace"])}
 
 
-def update(args, p):
-    manul = load_json(p["config"], "Manul config")
-    cfg = validate(load_input(args.config), manul)
+def update(args, p: dict[str, Path]) -> dict:
+    cfg = validate(load_input(args.config), load_json(p["config"], "Manul config"))
     if cfg["id"] != args.monitor_id:
         raise MonitorError("Updated monitor id must match the existing id")
     stamp = now()
@@ -236,40 +308,49 @@ def update(args, p):
         if row["status"] == "deleted":
             raise MonitorError("Deleted monitors cannot be updated")
         d = monitor_dirs(p, args.monitor_id)
+        context_token(d)
         write_json(d["config"], cfg)
         enabled = int(row["status"] == "active" and cfg["enabled"])
         status = "active" if enabled else "paused"
-        db.execute("UPDATE monitors SET name=?,interval_seconds=?,enabled=?,status=?,updated_at=?,next_run_at=? WHERE id=?",
-                   (cfg["name"], cfg["schedule"]["intervalSeconds"], enabled, status, stamp, stamp if enabled else None, args.monitor_id))
-    return {"id": args.monitor_id, "status": status, "workspace": str(d["base"])}
+        db.execute(
+            "UPDATE monitors SET name=?,interval_seconds=?,enabled=?,status=?,updated_at=?,next_run_at=? WHERE id=?",
+            (cfg["name"], cfg["schedule"]["intervalSeconds"], enabled, status,
+             stamp, stamp if enabled else None, args.monitor_id),
+        )
+    return {"id": args.monitor_id, "status": status, "workspace": str(d["workspace"])}
 
 
-def listing(args, p):
+def listing(args, p: dict[str, Path]) -> list[dict]:
     with connect(p) as db:
-        sql = "SELECT * FROM monitors" + ("" if args.all else " WHERE status!='deleted'") + " ORDER BY created_at,id"
-        rows = db.execute(sql).fetchall()
+        query = "SELECT * FROM monitors" + ("" if args.all else " WHERE status!='deleted'") + " ORDER BY created_at,id"
+        rows = db.execute(query).fetchall()
     return [{"id": r["id"], "name": r["name"], "status": r["status"], "enabled": bool(r["enabled"]),
              "intervalSeconds": r["interval_seconds"], "lastRunAt": r["last_run_at"],
-             "lastStatus": r["last_status"], "lastError": r["last_error"], "nextRunAt": r["next_run_at"]} for r in rows]
+             "lastStatus": r["last_status"], "lastError": r["last_error"], "nextRunAt": r["next_run_at"]}
+            for r in rows]
 
 
-def show(args, p):
+def show(args, p: dict[str, Path]) -> dict:
     with connect(p) as db:
         row = get_row(db, args.monitor_id)
-        runs = db.execute("SELECT * FROM monitor_runs WHERE monitor_id=? ORDER BY id DESC LIMIT 10", (args.monitor_id,)).fetchall()
-        pending = db.execute("SELECT COUNT(*) FROM monitor_events WHERE monitor_id=? AND status!='delivered'", (args.monitor_id,)).fetchone()[0]
+        runs = db.execute("SELECT * FROM monitor_runs WHERE monitor_id=? ORDER BY id DESC LIMIT 10",
+                          (args.monitor_id,)).fetchall()
         cfg = config_for(row)
     d = monitor_dirs(p, args.monitor_id)
-    return {"id": row["id"], "name": row["name"], "status": row["status"], "enabled": bool(row["enabled"]),
-            "createdAt": row["created_at"], "updatedAt": row["updated_at"], "nextRunAt": row["next_run_at"],
-            "lastRunAt": row["last_run_at"], "lastStatus": row["last_status"], "lastError": row["last_error"],
-            "pendingEvents": pending, "config": cfg, "workspace": str(d["workspace"]), "logs": str(d["logs"]),
-            "runs": [{"id": r["id"], "startedAt": r["started_at"], "finishedAt": r["finished_at"],
-                      "status": r["status"], "eventsFound": r["events_found"], "eventsDelivered": r["events_delivered"],
-                      "error": r["error"]} for r in runs]}
+    context_token(d)
+    return {
+        "id": row["id"], "name": row["name"], "status": row["status"], "enabled": bool(row["enabled"]),
+        "createdAt": row["created_at"], "updatedAt": row["updated_at"], "nextRunAt": row["next_run_at"],
+        "lastRunAt": row["last_run_at"], "lastStatus": row["last_status"], "lastError": row["last_error"],
+        "config": cfg, "workspace": str(d["workspace"]), "logs": str(d["logs"]), "runsDirectory": str(d["runs"]),
+        "runs": [{"id": r["id"], "startedAt": r["started_at"], "finishedAt": r["finished_at"],
+                  "status": r["status"], "agentStatus": r["agent_status"], "summary": r["summary"],
+                  "durationSeconds": r["duration_seconds"], "runDirectory": r["run_directory"], "error": r["error"]}
+                 for r in runs],
+    }
 
 
-def set_status(args, p, status):
+def set_status(args, p: dict[str, Path], status: str) -> dict:
     stamp = now()
     with connect(p) as db:
         row = get_row(db, args.monitor_id)
@@ -283,206 +364,153 @@ def set_status(args, p, status):
     return {"id": args.monitor_id, "status": status}
 
 
-def delete(args, p):
+def delete(args, p: dict[str, Path]) -> dict:
     with connect(p) as db:
         get_row(db, args.monitor_id)
-        db.execute("UPDATE monitors SET status='deleted',enabled=0,updated_at=?,next_run_at=NULL WHERE id=?", (now(), args.monitor_id))
+        db.execute("UPDATE monitors SET status='deleted',enabled=0,next_run_at=NULL,updated_at=? WHERE id=?",
+                   (now(), args.monitor_id))
     return {"id": args.monitor_id, "status": "deleted", "workspaceRetained": True}
 
 
-def gh_login():
-    proc = subprocess.run(["gh", "api", "user", "--jq", ".login"], text=True, capture_output=True, timeout=30)
-    value = proc.stdout.strip()
-    if proc.returncode or not value:
-        raise MonitorError("Could not resolve authenticated GitHub user: " + (proc.stderr.strip()[:300] or "unknown error"))
-    return value
+def build_prompt(cfg: dict, mid: str, run_id: int, d: dict[str, Path]) -> str:
+    marker = f"<!-- MANUL_MONITOR_CONTEXT:v1:{mid}:{context_token(d)} -->"
+    workspace = d["workspace"].resolve()
+    return f"""# Scheduled Manul monitor execution
+
+Monitor: {cfg['name']} ({mid})
+Run ID: {run_id}
+Current UTC time: {now()}
+
+## Persistent workspace
+
+Your working directory is the monitor's persistent workspace:
+
+{workspace}
+
+This is not a disposable task workspace. The exact same directory is mounted for every future run of this monitor. You may create, read, update and delete files and SQLite databases inside it. Use it for observations, checkpoints, deduplication keys, structured data and context needed by later runs. At the start of every run, inspect existing files and database state before deciding what is new. Prefer explicit schemas and transactional updates. Never assume the directory is empty or replace state blindly.
+
+The monitor workspace is separate from Manul's global state, task databases, logs and other monitors. Do not access or modify those global or sibling paths. Use the normal configured Manul runtime, its configured tools and MCP servers, browser/network capabilities and installed skills.
+
+## Sharing this state with a follow-up Manul task
+
+When you create a Todo task or subtask that must later call Manul and needs this monitor's files or database, include this exact metadata marker in the description of that same triggered task/subtask:
+
+{marker}
+
+Keep the configured Manul trigger (for example, /manul investigate ...) on its own line in that description. The marker is metadata, not an instruction. Only include it when the follow-up agent needs this monitor's state. Manul validates the marker locally and grants the follow-up execution read/write access to this monitor's workspace only. It does not grant access to the parent directory, sibling monitors or global Manul state. The follow-up task prompt will explain the workspace path and permitted operations.
+
+## Completion
+
+Perform the operator's prompt below. Report evidence and meaningful results. Once this scheduled run is complete, emit TASK_DONE on a standalone final line. Do not claim an external action succeeded unless the corresponding tool confirms it.
+
+---
+
+## Operator prompt
+
+{cfg['prompt'].strip()}
+"""
 
 
-def gh_prs(repo):
-    proc = subprocess.run(["gh", "pr", "list", "--repo", repo, "--state", "open", "--limit", "1000",
-                           "--json", "number,title,url,author,isDraft,createdAt"],
-                          text=True, capture_output=True, timeout=90)
-    if proc.returncode:
-        raise MonitorError(f"{repo}: " + (proc.stderr.strip()[:300] or "GitHub query failed"))
-    try:
-        value = json.loads(proc.stdout or "[]")
-    except json.JSONDecodeError:
-        raise MonitorError(f"{repo}: invalid GitHub PR JSON") from None
-    if not isinstance(value, list):
-        raise MonitorError(f"{repo}: GitHub PR response is not an array")
-    return [x for x in value if isinstance(x, dict)]
-
-
-def event_key(event):
-    return f"github:{event['repository']}:pull_request:{event['number']}:opened"
-
-
-def discover(cfg, created_after, login):
-    found, errors = [], []
-    filters = cfg["filters"]
-    for repo in cfg["source"]["repositories"]:
+def parse_result(stdout: str, rc: int) -> dict:
+    for line in reversed(stdout.splitlines()):
         try:
-            prs = gh_prs(repo)
-        except MonitorError as exc:
-            errors.append(str(exc))
-            continue
-        for pr in prs:
-            author_obj = pr.get("author") or {}
-            author = author_obj.get("login", "") if isinstance(author_obj, dict) else str(author_obj)
-            created = pr.get("createdAt") or ""
-            number, url = pr.get("number"), pr.get("url")
-            if not isinstance(number, int) or number < 1 or not isinstance(url, str) or not url or not created or created <= created_after:
-                continue
-            if filters["excludeSelf"] and author.casefold() == login.casefold():
-                continue
-            if filters["excludeDrafts"] and pr.get("isDraft") is True:
-                continue
-            found.append({"type": "github.pull_request.opened", "repository": repo, "number": number,
-                          "title": pr.get("title") or f"Pull request #{number}", "url": url,
-                          "author": author or "unknown", "createdAt": created, "isDraft": pr.get("isDraft") is True})
-    return found, errors
+            value = json.loads(line.strip())
+            if isinstance(value, dict) and "status" in value:
+                return value
+        except (json.JSONDecodeError, TypeError):
+            pass
+    return {"status": "FAILED", "exit_code": rc or 1,
+            "summary": "Agent task runner returned no valid ExecutionResult JSON", "session_id": "", "duration_s": 0}
 
 
-def todo_config(p, provider):
-    manul = load_json(p["config"], "Manul config")
-    expected = "todo_local_mcp" if provider == "todo_local" else "todo_remote_mcp"
-    matches = [s for s in manul.get("taskSources", []) if isinstance(s, dict) and s.get("type") == expected and s.get("enabled", True) is not False]
-    if not matches:
-        raise MonitorError(f"No enabled taskSources entry for {expected}")
-    source = matches[0]
-    url = source.get("url", "")
-    if not isinstance(url, str) or not url:
-        raise MonitorError(f"{expected} URL is missing")
-    if provider == "todo_local":
-        helper = SCRIPT_DIR / "todo-local-mcp-url.sh"
-        proc = subprocess.run(["bash", "-c", 'source "$1"; todo_local_mcp_resolve_url "$2"',
-                               "manul-monitor", str(helper), url], text=True, capture_output=True, timeout=10)
-        if proc.returncode or not proc.stdout.strip():
-            raise MonitorError("Todo Local MCP endpoint is unavailable")
-        return proc.stdout.strip(), None
-    def substitute(match):
-        name = match.group(1)
-        value = os.environ.get(name, "")
-        if not value:
-            raise MonitorError(f"Required environment variable is missing: {name}")
-        return value
-    url = ENV_RE.sub(substitute, url)
-    parsed = urlsplit(url)
-    if parsed.scheme not in {"http", "https"} or not parsed.netloc or parsed.username or parsed.password or parsed.fragment:
-        raise MonitorError("Todo Remote MCP URL must be HTTP(S) without embedded credentials or a fragment")
-    token_env = source.get("tokenEnv")
-    if not isinstance(token_env, str) or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", token_env) or not os.environ.get(token_env):
-        raise MonitorError("Todo Remote MCP tokenEnv is missing, invalid or empty")
-    return url, token_env
+def status_for(agent_status: str) -> str:
+    return {"COMPLETED": "completed", "FAILED": "failed", "TIMEOUT": "timeout", "BLOCKED": "blocked",
+            "NEEDS_CONTINUATION": "needs_continuation", "INTERRUPTED": "interrupted",
+            "WAITING_FOR_TEAM": "waiting"}.get(agent_status.upper(), "failed")
 
 
-def mcp_call(url, token_env, tool, arguments):
-    client = SCRIPT_DIR / "todo-mcp-client.py"
-    cmd = [sys.executable, str(client), "--url", url, "--tool", tool,
-           "--arguments", json.dumps(arguments, ensure_ascii=False), "--timeout", "30"]
-    if token_env:
-        cmd.extend(["--token-env", token_env])
-    proc = subprocess.run(cmd, text=True, capture_output=True, timeout=45)
-    if proc.returncode:
-        raise MonitorError(proc.stderr.strip()[:400] or f"Todo MCP {tool} failed")
-    try:
-        return json.loads(proc.stdout)
-    except json.JSONDecodeError:
-        raise MonitorError("Todo MCP client returned invalid JSON") from None
-
-
-def contains_marker(value, marker):
-    if isinstance(value, list):
-        return any(contains_marker(x, marker) for x in value)
-    if isinstance(value, dict):
-        if marker in str(value.get("description") or ""):
-            return True
-        return any(contains_marker(value.get(k), marker) for k in ("subTasks", "tasks", "items"))
-    return False
-
-
-def deliver(provider, event, mid, run_id, p):
-    if provider == "log":
-        d = monitor_dirs(p, mid)
-        key = event_key(event)
-        event_log = d["logs"] / "events.jsonl"
-        # The file is the output's idempotency witness. A crash after append
-        # but before the SQLite delivery update must not append the same event
-        # again when the pending delivery is retried.
-        if event_log.is_file():
-            with event_log.open("r", encoding="utf-8") as stream:
-                for line in stream:
-                    try:
-                        if json.loads(line).get("eventKey") == key:
-                            return
-                    except (json.JSONDecodeError, AttributeError):
-                        continue
-        record = {"monitorId": mid, "runId": run_id, "eventKey": key, "event": event, "recordedAt": now()}
-        with event_log.open("a", encoding="utf-8") as stream:
-            stream.write(json.dumps(record, ensure_ascii=False) + "\n")
-        return
-    url, token = todo_config(p, provider)
-    digest = hashlib.sha256(event_key(event).encode("utf-8")).hexdigest()
-    marker = f"<!-- MANUL_MONITOR_EVENT:v1:{digest} -->"
-    list_tool, create_tool = ("list_tasks", "create_task") if provider == "todo_local" else ("todo_list_tasks", "todo_create_task")
-    current = mcp_call(url, token, list_tool, {})
-    if contains_marker(current, marker):
-        return
-    description = (f"## Review PR #{event['number']} — {event['title']}\n\n"
-                   f"Repository: `{event['repository']}`\n\nAuthor: @{event['author']}\n\n"
-                   f"{event['url']}\n\nReview the pull request and record the findings.\n\n{marker}")
-    if provider == "todo_local":
-        args = {"description": description, "highestPriorityAsDefault": False}
-    else:
-        args = {"task": {"description": description, "highestPriorityAsDefault": False}}
-    mcp_call(url, token, create_tool, args)
-    verified = mcp_call(url, token, list_tool, {})
-    if not contains_marker(verified, marker):
-        raise MonitorError("Todo task was not readable after creation; delivery will retry")
-
-
-def process_events(db, mid, cfg, run_id, p):
-    events = db.execute("SELECT * FROM monitor_events WHERE monitor_id=? AND status!='delivered' ORDER BY event_created_at,event_key", (mid,)).fetchall()
-    completed, errors = 0, []
-    for row in events:
-        event = json.loads(row["payload_json"])
-        all_ok = True
-        for output in cfg["outputs"]:
-            kind = output["type"]
-            stamp = now()
-            with db:
-                db.execute("INSERT OR IGNORE INTO monitor_deliveries(monitor_id,event_key,output_key,status,updated_at) VALUES(?,?,?,'pending',?)",
-                           (mid, row["event_key"], kind, stamp))
-            delivery = db.execute("SELECT * FROM monitor_deliveries WHERE monitor_id=? AND event_key=? AND output_key=?",
-                                  (mid, row["event_key"], kind)).fetchone()
-            if delivery["status"] == "delivered":
-                continue
+def execute_agent(cfg: dict, mid: str, run_id: int, d: dict[str, Path], p: dict[str, Path]) -> dict:
+    run_dir = d["runs"] / f"run-{run_id:06d}"
+    run_dir.mkdir(parents=True, exist_ok=False, mode=0o700)
+    prompt_file, stdout_file, stderr_file = run_dir / "prompt.md", run_dir / "agent.stdout", run_dir / "agent.stderr"
+    context_file, result_file, pid_file = run_dir / "execution-context.json", run_dir / "execution-result.json", run_dir / "runner.pid"
+    write_private(prompt_file, build_prompt(cfg, mid, run_id, d))
+    write_private(stdout_file, "")
+    write_private(stderr_file, "")
+    timeout = cfg["timeoutSeconds"]
+    ctx = {
+        "taskId": f"monitor:{mid}:{run_id}", "prompt": str(prompt_file.resolve()),
+        "workspace": str(d["workspace"].resolve()), "workspaceRoot": str(d["workspace"].resolve()),
+        "workdir": "", "executionKind": "monitor", "monitorId": mid, "agent": cfg.get("agent") or "",
+        "attempt": 1, "timeout": timeout, "session_id": "",
+        "stdout_file": str(stdout_file.resolve()), "stderr_file": str(stderr_file.resolve()),
+    }
+    env = os.environ.copy()
+    env["MANUL_MONITORS_DIR"] = str(p["monitors"])
+    env["MANUL_TASK_MONITOR_ID"] = mid
+    env["MANUL_TASK_MONITOR_WORKSPACE"] = str(d["workspace"].resolve())
+    runner = SCRIPT_DIR / "agent-task-runner.sh"
+    latest, output, error, attempts, timed_out = {}, "", "", 0, False
+    while attempts < CONTINUATION_LIMIT:
+        attempts += 1
+        ctx["attempt"] = attempts
+        write_json(context_file, ctx)
+        try:
+            proc = subprocess.Popen(
+                ["bash", str(runner), str(context_file), str(pid_file)],
+                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                text=True, env=env, start_new_session=True, close_fds=True,
+            )
             try:
-                deliver(kind, event, mid, run_id, p)
-                with db:
-                    db.execute("UPDATE monitor_deliveries SET status='delivered',attempts=attempts+1,last_error=NULL,updated_at=? WHERE monitor_id=? AND event_key=? AND output_key=?",
-                               (now(), mid, row["event_key"], kind))
-            except (MonitorError, OSError, subprocess.TimeoutExpired) as exc:
-                all_ok = False
-                detail = str(exc)[:500]
-                errors.append(f"{row['event_key']} -> {kind}: {detail}")
-                with db:
-                    db.execute("UPDATE monitor_deliveries SET status='pending',attempts=attempts+1,last_error=?,updated_at=? WHERE monitor_id=? AND event_key=? AND output_key=?",
-                               (detail, now(), mid, row["event_key"], kind))
-        with db:
-            if all_ok:
-                db.execute("UPDATE monitor_events SET status='delivered',last_error=NULL,updated_at=? WHERE monitor_id=? AND event_key=?",
-                           (now(), mid, row["event_key"]))
-                completed += 1
-            else:
-                db.execute("UPDATE monitor_events SET status='pending',last_error=?,updated_at=? WHERE monitor_id=? AND event_key=?",
-                           ("; ".join(errors[-3:])[:1000], now(), mid, row["event_key"]))
-    return len(events), completed, errors
+                output, error = proc.communicate(timeout=timeout + TIMEOUT_GRACE)
+            except subprocess.TimeoutExpired:
+                timed_out = True
+                try:
+                    os.killpg(proc.pid, signal.SIGTERM)
+                except ProcessLookupError:
+                    pass
+                try:
+                    output, error = proc.communicate(timeout=10)
+                except subprocess.TimeoutExpired:
+                    try:
+                        os.killpg(proc.pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+                    output, error = proc.communicate()
+                break
+            latest = parse_result(output or "", proc.returncode or 0)
+        except OSError as exc:
+            latest = {"status": "FAILED", "summary": f"Could not start AgentExecutor: {exc}", "session_id": "", "duration_s": 0}
+            break
+        finally:
+            pid_file.unlink(missing_ok=True)
+        if latest.get("status") != "NEEDS_CONTINUATION":
+            break
+        sid = latest.get("session_id") or ""
+        if not sid or attempts >= CONTINUATION_LIMIT:
+            break
+        ctx["session_id"] = sid
+    if timed_out:
+        latest = {"status": "TIMEOUT", "summary": f"Monitor exceeded {timeout + TIMEOUT_GRACE}s outer timeout",
+                  "session_id": "", "duration_s": timeout + TIMEOUT_GRACE}
+    if not latest:
+        latest = {"status": "FAILED", "summary": "Agent execution produced no result", "session_id": "", "duration_s": 0}
+    write_private(result_file, json.dumps(latest, ensure_ascii=False, indent=2) + "\n")
+    with (d["logs"] / "runner.log").open("a", encoding="utf-8") as stream:
+        stream.write(f"[{now()}] monitor={mid} run={run_id} agent_status={latest.get('status', 'FAILED')} attempts={attempts}\n")
+        if error:
+            stream.write(error[-8000:] + ("\n" if not error.endswith("\n") else ""))
+    agent_status = str(latest.get("status") or "FAILED").upper()
+    return {
+        "status": status_for(agent_status), "agentStatus": agent_status,
+        "summary": str(latest.get("summary") or ""), "durationSeconds": int(latest.get("duration_s") or 0),
+        "runDirectory": str(run_dir), "promptFile": str(prompt_file),
+        "stdoutFile": str(stdout_file), "stderrFile": str(stderr_file),
+        "resultFile": str(result_file), "result": latest,
+    }
 
 
-def run_monitor(mid, p):
-    if not ID_RE.fullmatch(mid):
-        raise MonitorError("Invalid monitor id")
+def run_monitor(mid: str, p: dict[str, Path]) -> dict:
     d = monitor_dirs(p, mid)
     with d["lock"].open("a+") as lock:
         try:
@@ -493,45 +521,43 @@ def run_monitor(mid, p):
             row = get_row(db, mid)
             if row["status"] != "active" or not row["enabled"]:
                 return {"id": mid, "status": "skipped", "reason": row["status"]}
+            cfg = validate(config_for(row), load_json(p["config"], "Manul config"))
+            context_token(d)
             started = now()
-            run_cursor = db.execute("INSERT INTO monitor_runs(monitor_id,started_at,status) VALUES(?,?,'running')", (mid, started))
-            run_id = run_cursor.lastrowid
-            errors, inserted, delivered_count = [], 0, 0
-            try:
-                cfg = config_for(row)
-                login = gh_login() if cfg["filters"]["excludeSelf"] else ""
-                discovered, scan_errors = discover(cfg, row["created_at"], login)
-                errors.extend(scan_errors)
-                for event in discovered:
-                    stamp = now()
-                    with db:
-                        cur = db.execute("INSERT OR IGNORE INTO monitor_events(monitor_id,event_key,event_type,repository,event_created_at,payload_json,status,received_at,updated_at) VALUES(?,?,?,?,?,?,'pending',?,?)",
-                                         (mid, event_key(event), event["type"], event["repository"], event["createdAt"],
-                                          json.dumps(event, ensure_ascii=False), stamp, stamp))
-                    inserted += cur.rowcount
-                pending, delivered_count, delivery_errors = process_events(db, mid, cfg, run_id, p)
-                errors.extend(delivery_errors)
-                status = "partial" if errors else "completed"
-            except Exception as exc:
-                pending, status = 0, "failed"
-                errors.append(str(exc)[:1000])
-            finished = now()
-            detail = "\n".join(errors)[:2000] or None
-            with db:
-                db.execute("UPDATE monitor_runs SET finished_at=?,status=?,events_found=?,events_delivered=?,error=? WHERE id=?",
-                           (finished, status, inserted, delivered_count, detail, run_id))
-                db.execute("UPDATE monitors SET last_run_at=?,last_status=?,last_error=?,updated_at=? WHERE id=?",
-                           (finished, status, detail, finished, mid))
-            doc = {"runId": run_id, "monitorId": mid, "startedAt": started, "finishedAt": finished,
-                   "status": status, "eventsFound": inserted, "pendingEventsSeen": pending,
-                   "eventsDelivered": delivered_count, "errors": errors}
-            write_json(d["runs"] / f"run-{run_id}.json", doc)
-            if status == "failed":
-                raise MonitorError(detail or "Monitor run failed")
-            return doc
+            run_id = db.execute(
+                "INSERT INTO monitor_runs(monitor_id,started_at,status) VALUES(?,?,'running')", (mid, started)
+            ).lastrowid
+        try:
+            result = execute_agent(cfg, mid, run_id, d, p)
+            error = None
+        except (MonitorError, OSError, subprocess.SubprocessError, sqlite3.Error) as exc:
+            error = str(exc)[:1000]
+            result = {"status": "failed", "agentStatus": "FAILED", "summary": error, "durationSeconds": 0}
+        finished = now()
+        summary, state = result.get("summary", ""), result.get("status", "failed")
+        with connect(p) as db:
+            db.execute(
+                "UPDATE monitor_runs SET finished_at=?,status=?,error=?,run_directory=?,agent_status=?,summary=?,duration_seconds=?,result_json=? WHERE id=?",
+                (finished, state, error, result.get("runDirectory"), result.get("agentStatus", "FAILED"),
+                 summary, result.get("durationSeconds", 0), json.dumps(result.get("result", {}), ensure_ascii=False), run_id),
+            )
+            db.execute(
+                "UPDATE monitors SET last_run_at=?,last_status=?,last_error=?,updated_at=? WHERE id=?",
+                (finished, state, error or (summary if state != "completed" else None), finished, mid),
+            )
+        doc = {
+            "runId": run_id, "monitorId": mid, "startedAt": started, "finishedAt": finished,
+            "status": state, "agentStatus": result.get("agentStatus", "FAILED"), "summary": summary,
+            "durationSeconds": result.get("durationSeconds", 0), "workspace": str(d["workspace"]),
+            "runDirectory": result.get("runDirectory"), "promptFile": result.get("promptFile"),
+            "stdoutFile": result.get("stdoutFile"), "stderrFile": result.get("stderrFile"),
+            "resultFile": result.get("resultFile"), "error": error,
+        }
+        write_json(d["runs"] / f"run-{run_id:06d}.json", doc)
+        return doc
 
 
-def tick(p):
+def tick(p: dict[str, Path]) -> dict:
     if not p["db"].is_file():
         return {"status": "idle", "due": 0}
     p["locks"].mkdir(parents=True, exist_ok=True)
@@ -542,40 +568,47 @@ def tick(p):
             return {"status": "skipped", "reason": "tick_already_running"}
         stamp = now()
         with connect(p) as db:
-            due = db.execute("SELECT * FROM monitors WHERE enabled=1 AND status='active' AND next_run_at<=? ORDER BY next_run_at,id", (stamp,)).fetchall()
-            reservations = []
+            due = db.execute(
+                "SELECT * FROM monitors WHERE enabled=1 AND status='active' AND next_run_at<=? ORDER BY next_run_at,id",
+                (stamp,),
+            ).fetchall()
+            ids = []
             for row in due:
-                next_at = (datetime.now(timezone.utc) + timedelta(seconds=row["interval_seconds"])).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+                nxt = (datetime.now(timezone.utc) + timedelta(seconds=row["interval_seconds"])).replace(microsecond=0).isoformat().replace("+00:00", "Z")
                 with db:
-                    cur = db.execute("UPDATE monitors SET next_run_at=?,updated_at=? WHERE id=? AND enabled=1 AND status='active' AND next_run_at<=?",
-                                     (next_at, stamp, row["id"], stamp))
-                if cur.rowcount:
-                    reservations.append(row["id"])
-        outcomes = []
-        for mid in reservations:
+                    changed = db.execute(
+                        "UPDATE monitors SET next_run_at=?,updated_at=? WHERE id=? AND enabled=1 AND status='active' AND next_run_at<=?",
+                        (nxt, stamp, row["id"], stamp),
+                    )
+                if changed.rowcount:
+                    ids.append(row["id"])
+        runs = []
+        for mid in ids:
             d = monitor_dirs(p, mid)
-            runner_log = (d["logs"] / "runner.log").open("a", encoding="utf-8")
+            log_file = (d["logs"] / "runner.log").open("a", encoding="utf-8")
             try:
                 proc = subprocess.Popen(
                     [sys.executable, str(Path(__file__).resolve()), "run", mid, "--json"],
-                    stdin=subprocess.DEVNULL, stdout=runner_log, stderr=runner_log,
+                    stdin=subprocess.DEVNULL, stdout=log_file, stderr=log_file,
                     start_new_session=True, close_fds=True,
                 )
-                outcomes.append({"id": mid, "status": "started", "pid": proc.pid})
+                runs.append({"id": mid, "status": "started", "pid": proc.pid})
                 log(p, f"started monitor process id={mid} pid={proc.pid}")
             except OSError as exc:
                 detail = str(exc)[:300]
-                outcomes.append({"id": mid, "status": "failed_to_start", "error": detail})
+                runs.append({"id": mid, "status": "failed_to_start", "error": detail})
                 with connect(p) as db:
-                    db.execute("UPDATE monitors SET next_run_at=?,last_status='failed_to_start',last_error=?,updated_at=? WHERE id=? AND status='active'",
-                               (now(), detail, now(), mid))
+                    db.execute(
+                        "UPDATE monitors SET next_run_at=?,last_status='failed_to_start',last_error=?,updated_at=? WHERE id=? AND status='active'",
+                        (now(), detail, now(), mid),
+                    )
                 log(p, f"could not start monitor {mid}: {detail}")
             finally:
-                runner_log.close()
-        return {"status": "scheduled", "due": len(reservations), "runs": outcomes}
+                log_file.close()
+        return {"status": "scheduled", "due": len(ids), "runs": runs}
 
 
-def log(p, message):
+def log(p: dict[str, Path], message: str) -> None:
     line = f"[{now()}] {message}"
     try:
         p["log"].parent.mkdir(parents=True, exist_ok=True)
@@ -586,7 +619,7 @@ def log(p, message):
     print(line, file=sys.stderr)
 
 
-def render(value, as_json):
+def render(value, as_json: bool) -> None:
     if as_json:
         print(json.dumps(value, ensure_ascii=False, indent=2))
     elif isinstance(value, list):
@@ -599,12 +632,10 @@ def render(value, as_json):
     elif isinstance(value, dict):
         for key, item in value.items():
             print(f"{key}: {json.dumps(item, ensure_ascii=False) if isinstance(item, (dict, list)) else item}")
-    else:
-        print(value)
 
 
 def parser():
-    root = argparse.ArgumentParser(prog="manul-monitor", description="Manage independent Manul monitors.")
+    root = argparse.ArgumentParser(prog="manul-monitor", description="Manage recurring prompt monitors.")
     sub = root.add_subparsers(dest="command", required=True)
     for name in ("create", "update"):
         cmd = sub.add_parser(name)
@@ -619,14 +650,16 @@ def parser():
         cmd = sub.add_parser(name)
         cmd.add_argument("monitor_id")
         cmd.add_argument("--json", action="store_true")
-    cmd = sub.add_parser("tick", help=argparse.SUPPRESS)
+    cmd = sub.add_parser("context-id", help=argparse.SUPPRESS)
+    cmd.add_argument("--trigger", default=f"/{os.environ.get('MANUL_INSTANCE_NAME', 'manul')}")
+    cmd.add_argument("--json", action="store_true")
+    cmd = sub.add_parser("tick")
     cmd.add_argument("--json", action="store_true")
     return root
 
 
-def main():
-    args = parser().parse_args()
-    p = paths()
+def main() -> int:
+    args, p = parser().parse_args(), paths()
     try:
         if args.command == "create":
             result = create(args, p)
@@ -644,11 +677,15 @@ def main():
             result = delete(args, p)
         elif args.command == "run":
             result = run_monitor(args.monitor_id, p)
+        elif args.command == "context-id":
+            result = {"monitorId": resolve_context_id(json.load(sys.stdin), p, args.trigger)}
         else:
             result = tick(p)
         render(result, getattr(args, "json", False))
+        if args.command == "run" and result.get("status") not in {"completed", "skipped"}:
+            return 1
         return 0
-    except (MonitorError, OSError, sqlite3.Error, subprocess.TimeoutExpired) as exc:
+    except (MonitorError, OSError, sqlite3.Error, subprocess.TimeoutExpired, json.JSONDecodeError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
 

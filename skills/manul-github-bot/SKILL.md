@@ -669,94 +669,85 @@ manul --help
 
 See `LOCAL_INTERFACE.md` and `ORCHESTRATOR.md`.
 
-## Generic monitor management
+## Prompt monitor management
 
-Generic monitors are separate from proactive PR comment handling, CI-fix
-automation and conflict resolution. Those existing PR automations keep their
-own scopes and lifecycle. Use `manul-monitor` when the operator asks Manul to
-watch for a new class of event, such as newly opened PRs.
+Prompt monitors are recurring agent executions. Use them whenever the
+operator asks Manul to perform arbitrary work periodically. Do not model the
+request as a predefined GitHub source, filter or Todo output. The user's
+complete instruction belongs in the monitor's top-level `prompt` field.
 
-**Always manage monitors through the `manul-monitor` CLI. Never read or edit
-`~/.manul/state/monitors.db` directly.** The CLI validates definitions,
-updates the registry transactionally, and preserves event/delivery history.
+**Always manage monitors through the `manul-monitor` CLI. Never edit
+`~/.manul/state/monitors.db` directly.**
 
-Create a monitor by writing a JSON definition in the current writable
-workspace, then passing it to the CLI:
+Translate a natural-language request into a definition, for example:
 
 ```json
 {
-  "id": "external-user-prs",
-  "name": "External user pull requests",
-  "schedule": { "intervalSeconds": 300 },
-  "source": {
-    "type": "github_pull_requests",
-    "repositories": "configured"
-  },
-  "filters": {
-    "excludeSelf": true,
-    "excludeDrafts": true
-  },
-  "outputs": ["log", "todo_local"]
+  "id": "site-and-pr-watch",
+  "name": "Site and PR watcher",
+  "schedule": { "intervalSeconds": 1800 },
+  "prompt": "Check the configured website for today's new announcement. If one is found, create a Todo task. Otherwise inspect the configured repositories for new PRs and create Todo review tasks.",
+  "timeoutSeconds": 3600
 }
 ```
 
+Create and read it back:
+
 ```bash
-manul-monitor create --config external-user-prs.json --json
+manul-monitor create --config monitor.json --json
+manul-monitor show site-and-pr-watch
+```
+
+Supported fields:
+- `id`: lowercase letters, digits and hyphens, 1–63 characters.
+- `name`: human-readable name.
+- `schedule.intervalSeconds`: 60–86400 seconds; use 1800 for every 30 minutes.
+- `prompt`: required, complete instruction run at every interval.
+- `agent`: optional role from Manul's configured `.agents[]`.
+- `timeoutSeconds`: optional timeout from 60–43200 seconds.
+
+The monitor executes through the standard AgentExecutor and configured
+runtime. Do not create a second LLM runner or add domain-specific handlers for
+websites, GitHub, Todo or other tools. The runtime's normal tools, MCP servers,
+permissions and skills remain available.
+
+Every monitor has an independent, persistent workspace at
+`~/.manul/monitors/<id>/workspace/`. This is the agent's current working
+directory for every run. Tell the operator that the workspace persists and
+can hold files, SQLite databases, checkpoints and context. Each run must
+inspect its current contents before updating state. Do not clear the directory
+between runs or treat it as a disposable task workspace.
+
+When a monitor-created Todo task/subtask needs this state in a later Manul
+execution, copy the exact `MANUL_MONITOR_CONTEXT` marker shown in the monitor
+prompt into the description of the same node that contains the configured
+`/manul` trigger. Do not reconstruct or invent the marker. It is a scoped
+capability: Manul validates it and provides read/write access to that
+monitor's workspace only. The next agent receives the exact path and explicit
+instructions for working with its files and databases. The marker is removed
+from user task text. Ambiguous or invalid marker references fail closed.
+
+The monitor prompt owns domain-specific deduplication and recovery. Use the
+workspace to persist processed IDs, links, timestamps or other idempotency
+keys before repeating external side effects. Do not assume Manul can infer
+whether arbitrary external actions are duplicates.
+
+CLI:
+```bash
 manul-monitor list
-manul-monitor show external-user-prs
-manul-monitor run external-user-prs
-manul-monitor pause external-user-prs
-manul-monitor resume external-user-prs
-manul-monitor update external-user-prs --config external-user-prs.json
-manul-monitor delete external-user-prs
+manul-monitor show <id>
+manul-monitor run <id>
+manul-monitor pause <id>
+manul-monitor resume <id>
+manul-monitor update <id> --config monitor.json
+manul-monitor delete <id>
 ```
 
-Definition rules:
+Use `manul-monitor show <id>` and the run directory/log paths it reports for
+diagnostics. Soft deletion stops scheduling but retains the workspace and
+history. See `MONITORS.md` for the complete contract.
 
-- `id` is a stable lowercase identifier (letters, digits and hyphens).
-- `schedule.intervalSeconds` is 60–86400 seconds; default is 300.
-- The first implemented source is `github_pull_requests`.
-- `source.repositories: "configured"` uses the top-level Manul
-  `.repositories` allowlist. An explicit array must be a subset of that
-  allowlist; a monitor cannot grant itself access to another repository.
-- `filters.excludeSelf` compares the PR author with the authenticated
-  `gh` account. `filters.excludeDrafts` defaults to true.
-- The source detects open PRs created after the monitor was registered; it
-  does not backfill older PRs.
-- Supported outputs are `log`, `todo_local`, and `todo_remote`.
-  Todo outputs require the corresponding enabled `taskSources[]` entry.
-  Created Todo items are ordinary review reminders; they do not contain a
-  `/manul` trigger and therefore do not automatically start a Manul task.
-- Todo deliveries use a stable idempotency marker and are read back before
-  Manul marks a delivery complete. Failed deliveries remain pending and retry.
 
-The poller schedules due monitors after regular repository polling and starts
-each run as a detached process. One monitor's slow API/output call does not
-block normal polling or another monitor. Each monitor has its own lock,
-workspace, logs and run artifacts:
-
-```text
-~/.manul/
-  state/monitors.db
-  monitors/<monitor-id>/
-    monitor.json
-    workspace/
-    logs/events.jsonl
-    logs/runner.log
-    runs/run-<id>.json
-```
-
-The global database belongs to Manul and stores lifecycle, scheduling, runs,
-event identities and output-delivery state. The per-monitor `workspace/` is
-independent; use it for monitor-specific files or a database whose schema
-belongs to that monitor. The engine does not impose a common schema on that
-workspace. A soft delete disables a monitor but retains its workspace/history.
-
-When diagnosing a monitor, use `manul-monitor show <id>` first. Inspect the
-reported workspace and `logs/runner.log` for run details. Do not bypass the
-CLI by editing registry rows or manually marking events delivered.
-
-See `MONITORS.md` for the complete operator contract and examples.
 
 ## Main operational scripts
 

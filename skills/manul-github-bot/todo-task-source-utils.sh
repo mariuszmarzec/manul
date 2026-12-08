@@ -732,7 +732,7 @@ todo_task_prompt() {
   instance_display_name="$(manul_instance_display_name)"
   description="$(jq -r '.description // ""' <<<"$task_json")"
   task_id="$(jq -r '.id // "unknown"' <<<"$task_json")"
-  prompt_text="$(todo_strip_manul_trigger "$description")"
+  prompt_text="$(todo_strip_manul_trigger "$description" | sed -E 's#<!-- MANUL_MONITOR_CONTEXT:v1:[a-z0-9][a-z0-9-]{0,62}:[A-Za-z0-9_-]{32,64} -->##g')"
   steps_json="$(todo_task_steps_json "$task_json" "$source_id")"
   steps_markdown="$(jq -r '
     to_entries[]
@@ -743,6 +743,7 @@ todo_task_prompt() {
        + (if $step.isToDo then "[TODO] " else "[DONE] " end)
        + ($step.description // ""))
   ' <<<"$steps_json")"
+  steps_markdown="$(printf '%s\n' "$steps_markdown" | sed -E 's#<!-- MANUL_MONITOR_CONTEXT:v1:[a-z0-9][a-z0-9-]{0,62}:[A-Za-z0-9_-]{32,64} -->##g')"
 
   {
     printf '## Todo task\n\n'
@@ -771,9 +772,23 @@ todo_task_prompt() {
     fi
   }
 }
+todo_task_monitor_context_id() {
+  local task_json="$1" output trigger
+  # The common case has no marker; avoid spawning Python for ordinary Todo tasks.
+  # Marker text, including malformed markers, is always validated and fails closed.
+  [[ "$task_json" == *"MANUL_MONITOR_CONTEXT"* ]] || return 0
+  command -v python3 >/dev/null 2>&1 || {
+    echo "Todo monitor context requires python3; refusing to queue an unvalidated workspace reference" >&2
+    return 1
+  }
+  trigger="$(todo_instance_trigger)"
+  output="$(printf '%s\n' "$task_json" | python3 "$TODO_TASK_SOURCE_DIR/manul-monitor.py" context-id --trigger "$trigger" --json)" || return 1
+  jq -er '.monitorId // ""' <<<"$output"
+}
+
 todo_task_to_source_json() {
   local task_json="$1" source_type="$2" resolution_json="${3-}"
-  local repository execution_kind task_id fingerprint source_id source_url title body prompt ids created updated matched_alias project_skill_context resolution_method action target_repositories_json target_repository_count target_repository instance_trigger
+  local repository execution_kind task_id fingerprint source_id source_url title body prompt ids created updated matched_alias project_skill_context resolution_method action target_repositories_json target_repository_count target_repository instance_trigger monitor_id
   [ -n "$resolution_json" ] || resolution_json='{}'
   repository="$(jq -r '.repository // empty' <<<"$resolution_json")"
   execution_kind="$(jq -r '.executionKind // "repository"' <<<"$resolution_json")"
@@ -788,6 +803,7 @@ todo_task_to_source_json() {
   case "$execution_kind" in repository|answer) ;; *) return 2 ;; esac
   task_id="$(jq -r '.id // empty' <<<"$task_json")"
   [[ "$task_id" =~ ^[0-9]+$ ]] || return 1
+  monitor_id="$(todo_task_monitor_context_id "$task_json")" || return 1
   fingerprint="$(todo_task_fingerprint "$task_json")" || return 1
   source_id="${task_id}@${fingerprint}"
   case "$source_type" in
@@ -795,7 +811,7 @@ todo_task_to_source_json() {
     todo_remote_mcp) source_url="fiteo-todo://task/${source_id}" ;;
     *) return 2 ;;
   esac
-  title="$(jq -r '.description // "Todo task"' <<<"$task_json")"
+  title="$(jq -r '.description // "Todo task"' <<<"$task_json" | sed -E 's#<!-- MANUL_MONITOR_CONTEXT:v1:[a-z0-9][a-z0-9-]{0,62}:[A-Za-z0-9_-]{32,64} -->##g')"
   body="$title"
   prompt="$(todo_task_prompt "$task_json" "$source_id" "$execution_kind")"
   instance_trigger="$(todo_instance_trigger)"
@@ -804,9 +820,13 @@ todo_task_to_source_json() {
   trigger_action="$(jq -r --arg trigger "$(todo_instance_trigger)" '
     def nodes: ., (.subTasks[]? | nodes);
     [nodes | (.description // "") | split("\n")[]
-      | select(test("^[[:space:]]*" + $trigger + "[[:space:]]+team([[:space:]]|$)"; "i"))][0] // ""
+      | select(test("^[[:space:]]*" + $trigger + "[[:space:]]+[^[:space:]]+"; "i"))][0] // ""
   ' <<<"$task_json" | awk '{print tolower($2)}')"
-  if [ "$trigger_action" = "team" ]; then action="TEAM"; fi
+  case "$trigger_action" in
+    team) action="TEAM" ;;
+    verify|investigate) action="VERIFY" ;;
+    review-fix) action="REVIEW_FIX" ;;
+  esac
   target_repositories_json="$(jq -c --arg repository "$repository" '
     if (.repositories | type == "array" and length > 0)
     then (.repositories | map(select(type == "string")) | unique)
@@ -865,6 +885,7 @@ todo_task_to_source_json() {
     --argjson resolution "$resolution_json" \
     --argjson taskId "$task_id" \
     --argjson stepIds "$ids" \
+    --arg monitorId "$monitor_id" \
     '{
       taskSourceType:$type,
       taskSourceId:$sourceId,
@@ -885,7 +906,7 @@ todo_task_to_source_json() {
             repositories:($resolution.repositories // [$repository]),
             repositoryResolution:$resolution
           } else {repositoryResolution:$resolution} end)),
-      execution:{kind:$executionKind}
+      execution:({kind:$executionKind} + (if $monitorId != "" then {monitorId:$monitorId} else {} end))
     }'
 }
 todo_task_is_active() {

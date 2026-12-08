@@ -960,8 +960,82 @@ MOCK
   fi
 }
 
+
 # ---------------------------------------------------------------------------
-# 7d. An empty explicit JSONC template must not hide the configured JSON model
+# 7d. Monitor runs and follow-up tasks receive only the exact persistent
+# monitor workspace, without exposing its parent or sibling directories.
+# ---------------------------------------------------------------------------
+test_opencode_monitor_workspace_access() {
+  local tmp home task_base manul_dir monitor_root monitor_dir monitor_workspace task_workspace primary_checkout global_config output
+  tmp="$(mktemp -d)"
+  trap 'rm -rf "$tmp"' RETURN
+  home="$tmp/home"
+  task_base="$tmp/task workspaces"
+  manul_dir="$tmp/manul runtime"
+  monitor_root="$manul_dir/monitors"
+  monitor_dir="$monitor_root/prompt-monitor"
+  monitor_workspace="$monitor_dir/workspace"
+  task_workspace="$task_base/ws-active"
+  primary_checkout="$task_workspace/repos/test-owner/test-repo"
+  mkdir -p "$tmp/bin" "$home/.config/opencode" "$primary_checkout" "$monitor_workspace" "$task_base"
+  printf '%s\n' '{"id":"prompt-monitor","name":"Prompt monitor"}' > "$monitor_dir/monitor.json"
+  global_config="$home/.config/opencode/opencode.jsonc"
+  cat >"$global_config" <<'JSONC'
+{
+  "model": "test/provider",
+  "permission": { "bash": "ask" }
+}
+JSONC
+  cat >"$tmp/bin/opencode" <<'MOCK'
+#!/usr/bin/env bash
+set -euo pipefail
+if [ "${1:-}" = "debug" ] && [ "${2:-}" = "agents" ]; then
+  printf '%s\n' '[{"id":"coder"}]'
+  exit 0
+fi
+[ "${OPENCODE_CONFIG:-}" = "$HOME/.config/opencode/opencode.jsonc" ] || exit 65
+monitor_real="$(realpath -e -- "$EXPECTED_MONITOR_WORKSPACE")"
+parent_real="$(dirname -- "$monitor_real")"
+monitor_root_real="$(dirname -- "$parent_real")"
+jq -e --arg monitor "$monitor_real" --arg parent "$parent_real" --arg root "$monitor_root_real" '
+  any(.permissions[]; .action=="external_directory" and .resource==$monitor and .effect=="allow")
+  and any(.permissions[]; .action=="external_directory" and .resource==($monitor + "/*") and .effect=="allow")
+  and any(.permissions[]; .action=="external_directory" and .resource==$root and .effect=="deny")
+  and any(.permissions[]; .action=="external_directory" and .resource==($root + "/*") and .effect=="deny")
+  and (all(.permissions[]; .action!="external_directory" or .resource!=$parent or .effect!="allow"))
+' <<<"$OPENCODE_CONFIG_CONTENT" >/dev/null
+printf '%s\n' '{"type":"text","timestamp":1,"sessionID":"ses-monitor-scope","part":{"type":"text","text":"TASK_DONE monitor scoped access"}}'
+MOCK
+  chmod +x "$tmp/bin/opencode"
+
+  echo "Follow-up task uses monitor state" > "$tmp/prompt"
+  : > "$tmp/stdout"
+  : > "$tmp/stderr"
+  output="$(HOME="$home" PATH="$tmp/bin:$PATH" OPENCODE_BIN="$tmp/bin/opencode" OPENCODE_CONFIG="$global_config" \
+    MANUL_DIR="$manul_dir" MANUL_WORKSPACE="$task_base" MANUL_MONITORS_DIR="$monitor_root" \
+    MANUL_TASK_WORKSPACE_ROOT="$task_workspace" MANUL_TASK_WORKDIR="$primary_checkout" \
+    MANUL_TASK_EXECUTION_KIND=repository MANUL_TASK_MONITOR_ID=prompt-monitor \
+    MANUL_TASK_MONITOR_WORKSPACE="$monitor_workspace" EXPECTED_MONITOR_WORKSPACE="$monitor_workspace" \
+    bash "$SCRIPT_DIR/opencode-adapter.sh" --task-id monitor-follow-up --prompt "$tmp/prompt" \
+      --workspace "$task_workspace" --attempt 1 --timeout 10 --session-id "" \
+      --stdout-file "$tmp/stdout" --stderr-file "$tmp/stderr" 2>/dev/null)"
+  assert_json_status "$output" "COMPLETED" "Follow-up task receives scoped access to its monitor workspace"
+
+  # A scheduled monitor itself uses that persistent workspace as its primary
+  # execution root, with no repository checkout.
+  output="$(HOME="$home" PATH="$tmp/bin:$PATH" OPENCODE_BIN="$tmp/bin/opencode" OPENCODE_CONFIG="$global_config" \
+    MANUL_DIR="$manul_dir" MANUL_WORKSPACE="$task_base" MANUL_MONITORS_DIR="$monitor_root" \
+    MANUL_TASK_WORKSPACE_ROOT="$monitor_workspace" MANUL_TASK_MONITOR_ID=prompt-monitor \
+    MANUL_TASK_MONITOR_WORKSPACE="$monitor_workspace" MANUL_TASK_EXECUTION_KIND=monitor \
+    EXPECTED_MONITOR_WORKSPACE="$monitor_workspace" \
+    bash "$SCRIPT_DIR/opencode-adapter.sh" --task-id monitor-run --prompt "$tmp/prompt" \
+      --workspace "$monitor_workspace" --attempt 1 --timeout 10 --session-id "" \
+      --stdout-file "$tmp/stdout" --stderr-file "$tmp/stderr" 2>/dev/null)"
+  assert_json_status "$output" "COMPLETED" "Scheduled monitor executes inside the same scoped persistent workspace"
+}
+
+# ---------------------------------------------------------------------------
+# 7e. An empty explicit JSONC template must not hide the configured JSON model
 # ---------------------------------------------------------------------------
 test_opencode_recovers_configured_model_from_empty_jsonc() {
   local tmp home workspace json_config jsonc_config before_json before_jsonc output
@@ -2353,6 +2427,7 @@ test_opencode_active_step_jsonl_progress
 test_opencode_active_step_timeout
 test_opencode_active_tool_timeout
 test_opencode_task_scoped_config
+test_opencode_monitor_workspace_access
 test_opencode_recovers_configured_model_from_empty_jsonc
 test_opencode_large_prompt_uses_stdin
 test_opencode_no_marker_continuation

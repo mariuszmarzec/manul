@@ -1135,52 +1135,59 @@ GitHub PR merge state, approved spec commits and repository artifacts remain
 the authority for approval and recovery decisions.
 
 
-## 21. Generic monitor contract
+## 21. Prompt monitor contract
 
-Generic monitors are separate from the proactive PR comment watcher and the
-existing CI/conflict PR automation policies. Those features retain their
-existing configuration and event semantics.
+Prompt monitors are recurring Manul agent executions. They are distinct from
+the proactive PR comment watcher and the existing CI/conflict PR policies.
 
 - The authoritative monitor registry is `~/.manul/state/monitors.db`. It is
-  owned by Manul. Agents and operators must create, update, pause, resume,
-  inspect, run and delete monitors through `manul-monitor`; direct SQL edits
-  and agent-owned schema migrations are forbidden.
-- Monitor definitions are JSON files under
-  `~/.manul/monitors/<id>/monitor.json`. IDs are stable, path-safe lowercase
-  identifiers. Definition updates preserve run, event and delivery history.
-- Every monitor has an independent workspace, log directory, run-artifact
-  directory and non-blocking process lock under `~/.manul/monitors/<id>/`.
-  The workspace is monitor-owned data. It may contain arbitrary monitor-local
-  files or a database chosen for that monitor; it must not be treated as part
-  of the global registry.
-- Soft deletion disables a monitor and retains its definition, workspace and
-  history. The runtime must not garbage-collect monitor workspaces as ordinary
-  task workspaces.
-- The first supported source is `github_pull_requests`. The special
-  repository selector `configured` resolves to the top-level Manul
-  `.repositories` list. Explicit repositories must be a subset of that list;
-  monitor configuration cannot widen the repository allowlist.
-- The PR source considers open PRs created after monitor registration.
-  `excludeSelf` compares the PR author with the authenticated `gh` account;
-  `excludeDrafts` excludes draft PRs. Older PRs are not backfilled when a
-  monitor is created.
-- The poller schedules due monitors after regular repository polling and
-  starts each one in a detached process. Monitor work must not block the task
-  poller. A per-monitor lock prevents two runs of the same monitor from
-  executing concurrently; different monitors remain independent.
-- Event identity is unique per monitor and GitHub PR-open event. Duplicate
-  polls must not create another event or output. Each output has its own
-  delivery record; a failed output stays pending and is retried independently
-  of outputs already delivered.
-- Todo outputs require their matching enabled Todo task source. A Todo event
-  is written with a stable marker and read back before the delivery is marked
-  complete. A lost MCP response must not create a duplicate on retry.
-- The initial output set is `log`, `todo_local` and `todo_remote`. Todo
-  reminder tasks do not carry the `/manul` trigger; they do not automatically
-  start a Manul task.
-- Supported monitor definitions are validated by the CLI. Unknown source or
-  output types, invalid intervals, malformed IDs, disabled Todo providers
-  and repository references outside the global allowlist fail closed.
+  Manul-owned. Agents must use `manul-monitor`; direct SQL edits and
+  agent-owned schema migrations are forbidden.
+- A definition is stored at
+  `~/.manul/monitors/<id>/monitor.json`. Its required top-level `prompt`
+  is the complete recurring instruction. The schema contains no domain-specific
+  source, filter, handler or output contract. Legacy `source`, `filters`
+  and `outputs` definitions are rejected explicitly.
+- The scheduler runs prompts through
+  `agent-task-runner.sh -> AgentExecutionController -> AgentExecutor` and
+  the configured agent runtime. It must not create a parallel model runner or
+  bypass the normal tool, MCP, role and permission configuration.
+- Each monitor has its own persistent
+  `~/.manul/monitors/<id>/workspace/`. It is the monitor agent's working
+  directory on every run, may contain arbitrary monitor-specific files and
+  databases, and must not be deleted or cleaned as a task workspace. Every
+  run prompt must explain its persistent nature and tell the agent to inspect
+  existing state before updating it.
+- Run artifacts, including prompt, execution context, stdout, stderr and the
+  AgentExecutor result, are stored in the monitor's `runs/` directory.
+  The scheduler and runner log status, duration, errors and summary. A
+  per-monitor OS lock prevents overlap.
+- The monitor prompt owns domain-specific idempotency for arbitrary external
+  actions. It should persist processed IDs/URLs or equivalent state in its
+  workspace; the runtime must not claim universal deduplication for arbitrary
+  web/API operations.
+- A monitor prompt includes a capability-token
+  `<!-- MANUL_MONITOR_CONTEXT:v1:<id>:<token> -->` marker. When a monitor
+  creates a Todo task/subtask that needs this state and invokes Manul, the
+  marker must be on the same description node as the configured Manul trigger.
+  Todo intake validates the marker against a local token outside the
+  agent-accessible workspace and stores only the monitor ID in
+  `.execution.monitorId`. Invalid or ambiguous references fail closed.
+- The task daemon must include the resolved monitor workspace path and its
+  read/write contract in the follow-up prompt. AgentExecutor and the runtime
+  adapter must validate that the ID resolves below the current Manul monitor
+  root. OpenCode permissions include only that exact workspace and descendants
+  in addition to the normal task workspace; monitor parent/sibling/global
+  paths remain denied by the task-scoped overlay.
+- The registry, definitions, context tokens, logs and run artifacts are
+  retained after soft deletion. The monitor workspace is never subject to
+  ordinary task workspace cleanup.
+- Supported definition fields are validated by the CLI. Invalid IDs, empty
+  prompts, invalid intervals/timeouts and roles outside the configured
+  allowlist fail closed.
+
+
+
 
 ## Runtime prerequisites and failure classification
 
