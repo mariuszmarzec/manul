@@ -123,7 +123,7 @@ class MonitorTests(unittest.TestCase):
         cfg = monitor.validate(self.definition, monitor.load_json(self.manul_config, "test config"))
         prompt = monitor.build_prompt(cfg, "site-and-pr-watch", 7, d)
         marker = f"<!-- MANUL_MONITOR_CONTEXT:v1:site-and-pr-watch:{monitor.context_token(d)} -->"
-        self.assertIn("exact same directory is mounted for every future scheduled run", prompt)
+        self.assertIn("exact same directory is mounted for every future run of this monitor", prompt)
         self.assertIn("SQLite databases", prompt)
         self.assertIn(marker, prompt)
         self.assertIn("read/write access to this monitor's workspace only", prompt)
