@@ -8,7 +8,14 @@
 set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
-MANUL_DIR="${MANUL_DIR:-$HOME/.manul}"
+
+# This runner is also invoked directly by detached monitor runs. Do not rely
+# on the supervisor or caller to have installed GNU utilities in PATH.
+source "$SCRIPT_DIR/manul-platform.sh"
+manul_platform_prepare || exit 1
+manul_platform_reexec_if_needed "$SCRIPT_DIR/agent-task-runner.sh" "$@"
+
+MANUL_DIR="${MANUL_DIR:-${MANUL_RUNTIME_DIR:-$HOME/.manul}}"
 PID_FILE="${2:-}"
 
 source "$SCRIPT_DIR/manul-env.sh"

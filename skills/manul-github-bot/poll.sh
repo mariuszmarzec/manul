@@ -21,6 +21,11 @@
 set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
+# OpenClaw cron may invoke the poller outside Manul's watchdog. Prepare the
+# same GNU utility toolchain here so detached monitor/task workers inherit it.
+source "$SCRIPT_DIR/manul-platform.sh"
+manul_platform_prepare || exit 1
+manul_platform_reexec_if_needed "$SCRIPT_DIR/poll.sh" "$@"
 source "$SCRIPT_DIR/manul-paths.sh"
 source "$SCRIPT_DIR/task-source.sh"
 source "$SCRIPT_DIR/task-event-store.sh"

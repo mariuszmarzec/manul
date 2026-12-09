@@ -34,7 +34,10 @@ def now() -> str:
 
 
 def paths() -> dict[str, Path]:
-    root = Path(os.environ.get("MANUL_DIR", str(Path.home() / ".manul"))).expanduser()
+    # Match manul-paths.sh: named instances may be configured through
+    # MANUL_RUNTIME_DIR without the compatibility MANUL_DIR alias.
+    root_value = os.environ.get("MANUL_DIR") or os.environ.get("MANUL_RUNTIME_DIR") or str(Path.home() / ".manul")
+    root = Path(root_value).expanduser()
     state = Path(os.environ.get("MANUL_STATE_DIR", str(root / "state"))).expanduser()
     return {
         "root": root,
