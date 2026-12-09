@@ -38,7 +38,7 @@ BSD_REALPATH
 cat > "$BIN/python3" <<'PYTHON_WRAPPER'
 #!/usr/bin/env bash
 # The monitor CLI must bootstrap GNU realpath before invoking Python.
-"$TEST_GNU_REALPATH" -e -- "$TEST_MANUL_SCRIPT_DIR" >/dev/null || exit 91
+realpath -e -- "$TEST_MANUL_SCRIPT_DIR" >/dev/null || exit 91
 exec "$TEST_PYTHON" "$@"
 PYTHON_WRAPPER
 chmod +x "$BIN/"*
