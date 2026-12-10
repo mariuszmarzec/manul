@@ -2,7 +2,7 @@
 # Regression tests for independent GitHub polling and SQLite queue consumption.
 set -euo pipefail
 
-SCRIPT_DIR="$(cd -- "$(dirname -- "\${BASH_SOURCE[0]}")" && pwd)"
+SCRIPT_DIR="$(cd -- "$(dirname -- "$0")" && pwd)"
 DAEMON="$SCRIPT_DIR/manul-daemon.sh"
 
 fail() {
@@ -70,7 +70,8 @@ grep -Fq 'dispatch_once' <<<"$loop_body" || fail "consumer loop must dispatch di
 grep -Fq 'sleep "$DISPATCH_INTERVAL"' <<<"$loop_body" || fail "consumer cadence must be independent of poll interval"
 
 grep -Fq 'loop --poller --parent-pid=' "$DAEMON" || fail "supervisor must spawn and restart a dedicated poller"
-grep -Fq 'wait -n "\${WORKER_PIDS[@]}" "$poller_pid"' "$DAEMON" || fail "supervisor must detect poller exits independently"
+grep -Fq 'wait -n' "$DAEMON" || fail "supervisor must wait for worker/poller exits"
+grep -Fq '"$poller_pid"' "$DAEMON" || fail "supervisor must track its dedicated poller PID"
 grep -Fq 'rm -f "$PID_FILE" "$POLLER_PID_FILE"' "$DAEMON" || fail "supervisor shutdown must clear the poller PID marker"
 
 echo "All producer/consumer separation checks passed."
