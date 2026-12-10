@@ -1312,7 +1312,7 @@ scan_failing_ci() {
 NEW=0
 
 queue_normalized_source_task() {
-  local task_json="$1" source_type source_id source_url title body created updated state execution_kind source_action
+  local task_json="$1" source_type source_id source_url title body created updated state execution_kind source_action priority
   source_type="$(jq -r ".taskSourceType // empty" <<<"$task_json")"
   source_id="$(jq -r ".taskSourceId // empty" <<<"$task_json")"
   source_url="$(jq -r ".taskSourceUrl // empty" <<<"$task_json")"
@@ -1325,6 +1325,11 @@ queue_normalized_source_task() {
   local normalized_prompt
   normalized_prompt="$(jq -r ".prompt // .body // empty" <<<"$task_json")"
   source_action="$(jq -r '.action // "IMPLEMENT"' <<<"$task_json")"
+  priority="$(jq -r '.priority // 3' <<<"$task_json")"
+  [[ "$priority" =~ ^[1-5]$ ]] || {
+    log "WARN: task source $source_type:$source_id has invalid priority '$priority'; not queued"
+    return 0
+  }
   case "$source_action" in
     IMPLEMENT|REVIEW_FIX|VERIFY|ANSWER|TEAM) ;;
     *) source_action="IMPLEMENT" ;;
@@ -1379,7 +1384,7 @@ queue_normalized_source_task() {
   inserted_count="$(sqlite3 -bail "$DB" <<SQL 2>>"$LOG"
 .timeout 5000
 BEGIN IMMEDIATE;
-INSERT OR IGNORE INTO processed_comments(commentId,repository,issueNumber,commentUrl,author,agent,prompt,status,createdAt,heartbeatAt,leaseExpiresAt,conversationId,baseId,taskSourceType,taskSourceId,taskSourceUrl,taskSourceTitle,taskSourceUpdatedAt,context,action) SELECT '$(sql_escape "$task_id")','$safe_repo',${issue_number},'$(sql_escape "$source_url")','task-source','','$(sql_escape "$normalized_prompt")','queued','$(sql_escape "$created")',NULL,NULL,'$(sql_escape "$source_conversation_id")','$(sql_escape "$task_id")','$safe_source_type','$(sql_escape "$source_id")','$(sql_escape "$source_url")','$(sql_escape "$title")','$(sql_escape "$updated")','$(sql_escape "$source_context")','$(sql_escape "$source_action")'
+INSERT OR IGNORE INTO processed_comments(commentId,repository,issueNumber,commentUrl,author,agent,prompt,status,createdAt,heartbeatAt,leaseExpiresAt,conversationId,baseId,taskSourceType,taskSourceId,taskSourceUrl,taskSourceTitle,taskSourceUpdatedAt,context,action,priority) SELECT '$(sql_escape "$task_id")','$safe_repo',${issue_number},'$(sql_escape "$source_url")','task-source','','$(sql_escape "$normalized_prompt")','queued','$(sql_escape "$created")',NULL,NULL,'$(sql_escape "$source_conversation_id")','$(sql_escape "$task_id")','$safe_source_type','$(sql_escape "$source_id")','$(sql_escape "$source_url")','$(sql_escape "$title")','$(sql_escape "$updated")','$(sql_escape "$source_context")','$(sql_escape "$source_action")',${priority}
 WHERE NOT EXISTS (
   SELECT 1
   FROM processed_comments AS active
@@ -1418,7 +1423,7 @@ SQL
   case "$inserted_count" in
     1)
       NEW=$((NEW + 1))
-      log "queued task source $source_type:$source_id"
+      log "queued task source $source_type:$source_id (priority=$priority)"
       ;;
     0)
       log "deduplicated task source $source_type:$source_id; an active task already owns this work target or source identity"

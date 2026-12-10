@@ -768,6 +768,16 @@ prompt. Every returned repository and skill is independently validated by
 Manul. The legacy `/manul report <question>` spelling is only a trigger alias;
 it cannot select a different execution mode.
 
+Todo Local and Todo Remote also support queue priority through a
+`priority=1` ... `priority=5` directive in the root description or any
+nested subtask description (for example, `/manul priority=5 Fix the build`).
+The directive is queue metadata and is removed from the title and agent-facing
+prompt. A task tree without an explicit directive uses normal priority `3`.
+Out-of-range or conflicting directives reject that source version rather than
+silently enqueueing it at a different priority. The common poller persists the
+normalized value in `processed_comments.priority`, where higher numbers run
+first and equal priorities retain FIFO order.
+
 Todo MCP tasks use two explicit execution contracts; `report_only` is
 disabled for new tasks.
 
