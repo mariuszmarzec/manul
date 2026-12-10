@@ -767,7 +767,7 @@ todo_task_prompt() {
        + (if $step.isToDo then "[TODO] " else "[DONE] " end)
        + ($step.description // ""))
   ' <<<"$steps_json")"
-  steps_markdown="$(printf '%s\n' "$steps_markdown" | sed -E 's#<!-- MANUL_MONITOR_CONTEXT:v1:[a-z0-9][a-z0-9-]{0,62}:[A-Za-z0-9_-]{32,64} -->##g')"
+  steps_markdown="$(todo_strip_priority_directives "$steps_markdown" | sed -E 's#<!-- MANUL_MONITOR_CONTEXT:v1:[a-z0-9][a-z0-9-]{0,62}:[A-Za-z0-9_-]{32,64} -->##g')"
 
   {
     printf '## Todo task\n\n'
