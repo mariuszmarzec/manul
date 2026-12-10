@@ -1367,5 +1367,30 @@ MANUL_INSTANCE_NAME="$SAVED_MANUL_INSTANCE_NAME"
 export MANUL_INSTANCE_NAME
 
 
+# Queue priority is parsed from Todo command text, propagated for both
+# provider adapters, stripped from agent-facing text, and defaults to 3.
+priority_task='{"id":710,"description":"/manul priority=5 Implement owner/local","addedTime":"2026-12-10T10:00:00","modifiedTime":"2026-12-10T10:00:00","parentTaskId":null,"subTasks":[{"id":711,"description":"/manul priority=5 implement the nested step","parentTaskId":710,"subTasks":[],"isToDo":true,"priority":3,"scheduler":null,"shares":[]}],"isToDo":true,"priority":2,"scheduler":null,"shares":[]}'
+priority_resolution='{"repository":"owner/local","executionKind":"repository","method":"explicit_repository_name"}'
+priority_source_local="$(todo_task_to_source_json "$priority_task" todo_local_mcp "$priority_resolution")"
+assert_eq "local Todo intake propagates priority=5 into normalized source metadata" "5" "$(jq -r '.priority' <<<"$priority_source_local")"
+assert_not_contains "local Todo prompt strips the root priority directive" "$(jq -r '.prompt' <<<"$priority_source_local")" "priority=5"
+assert_not_contains "local Todo prompt strips nested priority directives" "$(jq -r '.prompt' <<<"$priority_source_local")" "priority=5"
+assert_not_contains "local Todo source title strips queue metadata" "$(jq -r '.title' <<<"$priority_source_local")" "priority=5"
+priority_source_remote="$(todo_task_to_source_json "$priority_task" todo_remote_mcp "$priority_resolution")"
+assert_eq "remote Todo intake propagates the same priority=5" "5" "$(jq -r '.priority' <<<"$priority_source_remote")"
+priority_default_task='{"id":712,"description":"/manul Implement owner/local","parentTaskId":null,"subTasks":[],"isToDo":true,"priority":1,"scheduler":null}'
+priority_default_source="$(todo_task_to_source_json "$priority_default_task" todo_local_mcp "$priority_resolution")"
+assert_eq "Todo task without an explicit priority directive defaults to normal priority 3" "3" "$(jq -r '.priority' <<<"$priority_default_source")"
+priority_invalid_rc=0
+todo_task_priority '{"id":713,"description":"/manul priority=6 invalid"}' >/dev/null 2>&1 || priority_invalid_rc=$?
+assert_eq "Todo priority outside the supported 1..5 range is rejected" "1" "$priority_invalid_rc"
+priority_conflict_rc=0
+todo_task_priority '{"id":714,"description":"/manul priority=5 task","subTasks":[{"description":"priority=4 conflicting child"}]}' >/dev/null 2>&1 || priority_conflict_rc=$?
+assert_eq "conflicting priorities across a Todo task tree are rejected" "1" "$priority_conflict_rc"
+poll_source="$(cat "$SCRIPT_DIR/poll.sh")"
+assert_contains "normalized Todo priority is read before queue insertion" "$poll_source" 'priority="$(jq -r ''.priority // 3'' <<<"$task_json")"'
+assert_contains "normalized source queue insert persists the priority column" "$poll_source" 'taskSourceUpdatedAt,context,action,priority)'
+assert_contains "normalized source queue insert writes the parsed priority value" "$poll_source" "'$(sql_escape "$source_action")',${priority}"
+
 echo "Results: $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]
