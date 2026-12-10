@@ -30,7 +30,7 @@ loop_body="$(function_body loop)"
 
 # Both preselection (workspace-pool decision) and atomic claim must use identical
 # priority-descending/FIFO ordering, so they cannot choose different tasks.
-priority_order='ORDER BY COALESCE(priority, 3) DESC, createdAt ASC, rowid ASC LIMIT 1;'
+priority_order='ORDER BY COALESCE(priority, 3) DESC, rowid ASC LIMIT 1;'
 priority_order_count="$(grep -Fo "$priority_order" <<<"$dispatch_body" | wc -l | tr -d ' ')"
 [[ "$priority_order_count" -eq 2 ]] || fail "both dispatcher selections must use the same priority/FIFO order"
 ! grep -Fq 'ORDER BY createdAt ASC, nextAttemptAt ASC NULLS FIRST LIMIT 1' <<<"$dispatch_body" || fail "legacy FIFO-only order remains in dispatcher"
@@ -47,8 +47,8 @@ CREATE TABLE processed_comments (
 );
 INSERT INTO processed_comments VALUES
   ('normal-old', 3, '2026-12-01T10:00:00Z'),
-  ('urgent-new', 5, '2026-12-03T10:00:00Z'),
-  ('urgent-old', 5, '2026-12-02T10:00:00Z'),
+  ('urgent-enqueued-first', 5, '2026-12-03T10:00:00Z'),
+  ('urgent-enqueued-second', 5, '2026-12-02T10:00:00Z'),
   ('high-mid', 4, '2026-12-01T11:00:00Z');
 SQL
 ordered_ids="$(sqlite3 "$TEST_DB" "SELECT commentId FROM processed_comments ORDER BY COALESCE(priority, 3) DESC, createdAt ASC, rowid ASC;")"
