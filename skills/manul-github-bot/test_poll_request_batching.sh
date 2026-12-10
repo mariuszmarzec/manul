@@ -46,7 +46,7 @@ assert_eq "priority 5 group retains its priority" "5" "$(jq -r '.[0].priority' <
 priority_4_group="$(jq -c '.[] | select(.[0].priority == 4)' <<<"$groups_json")"
 assert_eq "different priorities never share a batch" "109" "$(jq -r '[.[].rawId] | join(",")' <<<"$priority_4_group")"
 
-batch_members="$(jq -c '.[] | select(length == 2 and .[0].issueNumber == 42 and .[0].action == "IMPLEMENT" and .[0].agent == "")' <<<"$groups_json")"
+batch_members="$(jq -c '.[] | select(length == 2 and .[0].id == "issue:100" and .[0].issueNumber == 42 and .[0].action == "IMPLEMENT" and .[0].agent == "")' <<<"$groups_json")"
 batch="$(printf '%s\n' "$batch_members" | render_poll_request_batch)"
 assert_eq "earliest unprocessed comment anchors the task" "issue:100" "$(jq -r '.id' <<<"$batch")"
 assert_eq "batch retains each original comment identity" "100,101" "$(jq -r '[.batchMembers[].rawId] | join(",")' <<<"$batch")"
