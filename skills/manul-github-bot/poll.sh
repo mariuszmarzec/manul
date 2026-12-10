@@ -1674,8 +1674,10 @@ render_poll_request_batch() {
     (.body | split("\n")) as $lines
     | ([range(0; $lines|length) | select($lines[.] | test("^[ \\t]*" + $trig_re + "([ \\t]|$)"))][0]) as $idx
     | ($lines[$idx] | sub("^[ \\t]*" + $trig_re + "([ \\t]*|$)"; "")) as $rest0_raw
-    | ($rest0_raw | test("(^|[ \\t])--auto([ \\t]|$)")) as $auto_accept
-    | ($rest0_raw | gsub("(^|[ \\t])--auto([ \\t]|$)"; " ") | sub("^[ \\t]+"; "") | sub("[ \\t]+$"; "")) as $rest0
+    | priority_from($rest0_raw) as $priority
+    | strip_priority($rest0_raw) as $rest0_clean
+    | ($rest0_clean | test("(^|[ \\t])--auto([ \\t]|$)")) as $auto_accept
+    | ($rest0_clean | gsub("(^|[ \\t])--auto([ \\t]|$)"; " ") | sub("^[ \\t]+"; "") | sub("[ \\t]+$"; "")) as $rest0
     | (if $rest0 == "" then ($lines[$idx+1:] | join("\n")) else ($rest0 + "\n" + ($lines[$idx+1:] | join("\n"))) end) as $rest
     | ($rest | split(" ")[0]) as $tok
     | (if ($tok != "" and ($agents | index($tok))) then $tok else "" end) as $agent
@@ -1767,8 +1769,10 @@ render_poll_request_batch() {
     (.body | split("\n")) as $lines
     | ([range(0; $lines|length) | select($lines[.] | test("^[ \\t]*" + $trig_re + "([ \\t]|$)"))][0]) as $idx
     | ($lines[$idx] | sub("^[ \\t]*" + $trig_re + "([ \\t]*|$)"; "")) as $rest0_raw
-    | ($rest0_raw | test("(^|[ \\t])--auto([ \\t]|$)")) as $auto_accept
-    | ($rest0_raw | gsub("(^|[ \\t])--auto([ \\t]|$)"; " ") | sub("^[ \\t]+"; "") | sub("[ \\t]+$"; "")) as $rest0
+    | priority_from($rest0_raw) as $priority
+    | strip_priority($rest0_raw) as $rest0_clean
+    | ($rest0_clean | test("(^|[ \\t])--auto([ \\t]|$)")) as $auto_accept
+    | ($rest0_clean | gsub("(^|[ \\t])--auto([ \\t]|$)"; " ") | sub("^[ \\t]+"; "") | sub("[ \\t]+$"; "")) as $rest0
     | (if $rest0 == "" then ($lines[$idx+1:] | join("\n")) else ($rest0 + "\n" + ($lines[$idx+1:] | join("\n"))) end) as $rest
     | ($rest | split(" ")[0]) as $tok
     | (if ($tok != "" and ($agents | index($tok))) then $tok else "" end) as $agent
@@ -1895,8 +1899,10 @@ render_poll_request_batch() {
     (.body | split("\n")) as $lines
     | ([range(0; $lines|length) | select($lines[.] | test("^[ \\t]*" + $trig_re + "([ \\t]|$)"))][0]) as $idx
     | ($lines[$idx] | sub("^[ \\t]*" + $trig_re + "([ \\t]*|$)"; "")) as $rest0_raw
-    | ($rest0_raw | test("(^|[ \\t])--auto([ \\t]|$)")) as $auto_accept
-    | ($rest0_raw | gsub("(^|[ \\t])--auto([ \\t]|$)"; " ") | sub("^[ \\t]+"; "") | sub("[ \\t]+$"; "")) as $rest0
+    | priority_from($rest0_raw) as $priority
+    | strip_priority($rest0_raw) as $rest0_clean
+    | ($rest0_clean | test("(^|[ \\t])--auto([ \\t]|$)")) as $auto_accept
+    | ($rest0_clean | gsub("(^|[ \\t])--auto([ \\t]|$)"; " ") | sub("^[ \\t]+"; "") | sub("[ \\t]+$"; "")) as $rest0
     | (if $rest0 == "" then ($lines[$idx+1:] | join("\n")) else ($rest0 + "\n" + ($lines[$idx+1:] | join("\n"))) end) as $rest
     | ($rest | split(" ")[0]) as $tok
     | (if ($tok != "" and ($agents | index($tok))) then $tok else "" end) as $agent
