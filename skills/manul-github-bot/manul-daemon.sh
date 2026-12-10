@@ -4500,7 +4500,7 @@ dispatch_once() {
   # Report-only Todo tasks do not need a repository workspace pool. Inspect
   # the same oldest eligible row the claim query below will select.
   local next_task_id next_task_context next_execution_kind
-  next_task_id="$(sqlite3 "$DB" "SELECT commentId FROM processed_comments WHERE status='queued' AND (nextAttemptAt IS NULL OR datetime(nextAttemptAt) <= datetime('now')) ORDER BY createdAt ASC, nextAttemptAt ASC NULLS FIRST LIMIT 1;" 2>/dev/null)"
+  next_task_id="$(sqlite3 "$DB" "SELECT commentId FROM processed_comments WHERE status='queued' AND (nextAttemptAt IS NULL OR datetime(nextAttemptAt) <= datetime('now')) ORDER BY COALESCE(priority, 3) DESC, createdAt ASC, rowid ASC LIMIT 1;" 2>/dev/null)"
   next_task_context="$(sqlite3 "$DB" "SELECT context FROM processed_comments WHERE commentId='$(sql_escape "$next_task_id")' LIMIT 1;" 2>/dev/null)"
   next_execution_kind="$(task_execution_kind_from_context "$next_task_context")"
   if [ "$next_execution_kind" != "report_only" ] && [ "$next_execution_kind" != "answer" ]; then
@@ -4521,7 +4521,7 @@ dispatch_once() {
     # Select the oldest task that is actually eligible now. A retry with a
     # future nextAttemptAt must never monopolize the singleton dispatcher and
     # starve a fresh task that is ready to run.
-    TASK_INFO="$(sqlite3 "$DB" "SELECT commentId, repository, issueNumber, attempts FROM processed_comments WHERE status='queued' AND (nextAttemptAt IS NULL OR datetime(nextAttemptAt) <= datetime('now')) ORDER BY createdAt ASC, nextAttemptAt ASC NULLS FIRST LIMIT 1;" 2>/dev/null)"
+    TASK_INFO="$(sqlite3 "$DB" "SELECT commentId, repository, issueNumber, attempts FROM processed_comments WHERE status='queued' AND (nextAttemptAt IS NULL OR datetime(nextAttemptAt) <= datetime('now')) ORDER BY COALESCE(priority, 3) DESC, createdAt ASC, rowid ASC LIMIT 1;" 2>/dev/null)"
 
     if [ -z "$TASK_INFO" ]; then
       log "dispatch: queued task was no longer eligible at claim time"
