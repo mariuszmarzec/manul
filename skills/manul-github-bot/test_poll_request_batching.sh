@@ -28,14 +28,23 @@ cat >"$TEST_DIR/comments.json" <<'JSON'
   {"id":"issue:104","rawId":"104","issueNumber":42,"action":"IMPLEMENT","agent":"","autoAccept":true,"created":"2026-11-19T10:05:00Z","author":"alice","url":"https://github.com/acme/repo/issues/42#issuecomment-104","fullBody":"Auto accepted","prompt":"Auto accepted"},
   {"id":"issue:105","rawId":"105","issueNumber":43,"action":"IMPLEMENT","agent":"","autoAccept":false,"created":"2026-11-19T10:06:00Z","author":"alice","url":"https://github.com/acme/repo/issues/43#issuecomment-105","fullBody":"Different issue","prompt":"Different issue"},
   {"id":"issue:106","rawId":"106","issueNumber":42,"action":"CONTINUE","agent":"","autoAccept":false,"created":"2026-11-19T10:07:00Z","author":"alice","url":"https://github.com/acme/repo/issues/42#issuecomment-106","fullBody":"Continue one","prompt":"Continue one"},
-  {"id":"issue:107","rawId":"107","issueNumber":42,"action":"CONTINUE","agent":"","autoAccept":false,"created":"2026-11-19T10:08:00Z","author":"alice","url":"https://github.com/acme/repo/issues/42#issuecomment-107","fullBody":"Continue two","prompt":"Continue two"}
+  {"id":"issue:107","rawId":"107","issueNumber":42,"action":"CONTINUE","agent":"","autoAccept":false,"created":"2026-11-19T10:08:00Z","author":"alice","url":"https://github.com/acme/repo/issues/42#issuecomment-107","fullBody":"Continue two","prompt":"Continue two"},
+  {"id":"issue:108","rawId":"108","issueNumber":42,"action":"IMPLEMENT","agent":"","autoAccept":false,"priority":5,"created":"2026-11-19T10:09:00Z","author":"alice","url":"https://github.com/acme/repo/issues/42#issuecomment-108","fullBody":"Urgent request one","prompt":"Urgent request one"},
+  {"id":"issue:109","rawId":"109","issueNumber":42,"action":"IMPLEMENT","agent":"","autoAccept":false,"priority":4,"created":"2026-11-19T10:10:00Z","author":"alice","url":"https://github.com/acme/repo/issues/42#issuecomment-109","fullBody":"High request","prompt":"High request"},
+  {"id":"issue:110","rawId":"110","issueNumber":42,"action":"IMPLEMENT","agent":"","autoAccept":false,"priority":5,"created":"2026-11-19T10:11:00Z","author":"alice","url":"https://github.com/acme/repo/issues/42#issuecomment-110","fullBody":"Urgent request two","prompt":"Urgent request two"}
 ]
 JSON
 
 grouped="$(jq -c '.[]' "$TEST_DIR/comments.json" | group_poll_request_comments)"
 groups_json="$(printf '%s\n' "$grouped" | jq -s '.')"
-assert_eq "one group for compatible comments" "7" "$(jq 'length' <<<"$groups_json")"
-assert_eq "actions, roles, auto policy, Issue/PR and continue commands stay isolated" "1,1,1,1,1,1,2" "$(jq -r 'map(length) | sort | join(",")' <<<"$groups_json")"
+assert_eq "comments group only when priority also matches" "9" "$(jq 'length' <<<"$groups_json")"
+assert_eq "actions, roles, auto policy, Issue/PR, priority and continue commands stay isolated" "1,1,1,1,1,1,1,2,2" "$(jq -r 'map(length) | sort | join(",")' <<<"$groups_json")"
+
+priority_5_group="$(jq -c '.[] | select(.[0].priority == 5)' <<<"$groups_json")"
+assert_eq "same-priority urgent comments batch together" "108,110" "$(jq -r '[.[].rawId] | join(",")' <<<"$priority_5_group")"
+assert_eq "priority 5 group retains its priority" "5" "$(jq -r '.[0].priority' <<<"$priority_5_group")"
+priority_4_group="$(jq -c '.[] | select(.[0].priority == 4)' <<<"$groups_json")"
+assert_eq "different priorities never share a batch" "109" "$(jq -r '[.[].rawId] | join(",")' <<<"$priority_4_group")"
 
 batch_members="$(jq -c '.[] | select(length == 2 and .[0].issueNumber == 42 and .[0].action == "IMPLEMENT" and .[0].agent == "")' <<<"$groups_json")"
 batch="$(printf '%s\n' "$batch_members" | render_poll_request_batch)"
