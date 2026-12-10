@@ -39,6 +39,7 @@ _ensure_task_event_store_locked() {
   for definition in \
     "conversationId TEXT" \
     "parentTaskId TEXT" \
+    "priority INTEGER NOT NULL DEFAULT 3 CHECK(priority BETWEEN 1 AND 5)" \
     "action TEXT DEFAULT 'IMPLEMENT'" \
     "agent TEXT" \
     "taskSourceType TEXT" \
