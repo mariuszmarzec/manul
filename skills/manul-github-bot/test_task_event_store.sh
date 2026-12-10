@@ -75,7 +75,7 @@ VALUES
 UPDATE processed_comments SET status='running' WHERE commentId='new-task';
 UPDATE processed_comments SET status='completed', processedAt='2026-12-02T10:10:00Z'
   WHERE commentId='new-task';
-DELETE FROM processed_comments WHERE commentId='new-task';
+
 SQL
 
 assert_eq "failed-to-queued transition is recorded" "1" \
@@ -86,6 +86,8 @@ assert_eq "new task defaults to priority 3" "3" \
   "$(sqlite3 "$DB" "SELECT priority FROM processed_comments WHERE commentId='new-task';")"
 assert_eq "explicit priority 5 is persisted" "5" \
   "$(sqlite3 "$DB" "SELECT priority FROM processed_comments WHERE commentId='urgent-task';")"
+
+sqlite3 -bail "$DB" "DELETE FROM processed_comments WHERE commentId='new-task';"
 assert_eq "new task insertion is recorded" "1" \
   "$(sqlite3 "$DB" "SELECT COUNT(*) FROM task_events WHERE taskId='new-task' AND eventType='TASK_CREATED' AND toStatus='queued';")"
 assert_eq "task start is recorded" "1" \
