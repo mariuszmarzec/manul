@@ -2,7 +2,7 @@
 # Regression tests for independent GitHub polling and SQLite queue consumption.
 set -euo pipefail
 
-SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+SCRIPT_DIR="$(cd -- "$(dirname -- "\${BASH_SOURCE[0]}")" && pwd)"
 DAEMON="$SCRIPT_DIR/manul-daemon.sh"
 
 fail() {
@@ -52,27 +52,8 @@ INSERT INTO processed_comments VALUES
   ('high-mid', 4, '2026-12-01T11:00:00Z');
 SQL
 ordered_ids="$(sqlite3 "$TEST_DB" "SELECT commentId FROM processed_comments ORDER BY COALESCE(priority, 3) DESC, rowid ASC;")"
-[[ "$ordered_ids" == $'urgent-enqueued-first\nurgent-enqueued-second\nhigh-mid\nnormal-old' ]] || fail "priority/FIFO queue order is incorrect: $ordered_ids"
-grep -Fq 'timeout "$poll_timeout" "$POLL"' <<<"$poll_body" || fail "poll_once must own the bounded poll.sh invocation"
-grep -Fq 'record_poll "$poll_fire" "$poll_new" "$poll_pending"' <<<"$poll_body" || fail "poll results must remain observable"
-! grep -Eq '\$POLL|parse_poll_result|record_poll|poll_fire' <<<"$dispatch_body" || fail "dispatch_once must not depend on polling"
-lock_line="$(grep -n -m1 'if ! acquire_task_lock' <<<"$dispatch_body" | cut -d: -f1)"
-pool_line="$(grep -n -m1 'if ! ensure_workspace_pool' <<<"$dispatch_body" | cut -d: -f1)"
-[[ -n "$lock_line" && -n "$pool_line" && "$lock_line" -lt "$pool_line" ]] || fail "workspace reconciliation must happen under the dispatcher lock"
-grep -Fq 'poll_once' <<<"$manual_body" || fail "manual run-once must still poll once"
-grep -Fq 'dispatch_once' <<<"$manual_body" || fail "manual run-once must still dispatch once"
-
-grep -Fq -- '--poller' <<<"$loop_body" || fail "loop must support the dedicated producer role"
-grep -Fq 'poll_once ||' <<<"$loop_body" || fail "poller loop must call poll_once"
-grep -Fq 'dispatch_once' <<<"$loop_body" || fail "consumer loop must dispatch directly from SQLite"
-grep -Fq 'sleep "$DISPATCH_INTERVAL"' <<<"$loop_body" || fail "consumer cadence must be independent of poll interval"
-
-grep -Fq 'loop --poller --parent-pid=' "$DAEMON" || fail "supervisor must spawn and restart a dedicated poller"
-grep -Fq 'wait -n "${WORKER_PIDS[@]}" "$poller_pid"' "$DAEMON" || fail "supervisor must detect poller exits independently"
-grep -Fq 'rm -f "$PID_FILE" "$POLLER_PID_FILE"' "$DAEMON" || fail "supervisor shutdown must clear the poller PID marker"
-
-echo "All producer/consumer separation checks passed."
-urgent-enqueued-first\nurgent-enqueued-second\nhigh-mid\nnormal-old' ]] || fail "priority/FIFO queue order is incorrect: $ordered_ids"
+expected_order="$(printf '%s\n' urgent-enqueued-first urgent-enqueued-second high-mid normal-old)"
+[[ "$ordered_ids" == "$expected_order" ]] || fail "priority/FIFO queue order is incorrect: $ordered_ids"
 
 grep -Fq 'timeout "$poll_timeout" "$POLL"' <<<"$poll_body" || fail "poll_once must own the bounded poll.sh invocation"
 grep -Fq 'record_poll "$poll_fire" "$poll_new" "$poll_pending"' <<<"$poll_body" || fail "poll results must remain observable"
@@ -89,28 +70,7 @@ grep -Fq 'dispatch_once' <<<"$loop_body" || fail "consumer loop must dispatch di
 grep -Fq 'sleep "$DISPATCH_INTERVAL"' <<<"$loop_body" || fail "consumer cadence must be independent of poll interval"
 
 grep -Fq 'loop --poller --parent-pid=' "$DAEMON" || fail "supervisor must spawn and restart a dedicated poller"
-grep -Fq 'wait -n "${WORKER_PIDS[@]}" "$poller_pid"' "$DAEMON" || fail "supervisor must detect poller exits independently"
-grep -Fq 'rm -f "$PID_FILE" "$POLLER_PID_FILE"' "$DAEMON" || fail "supervisor shutdown must clear the poller PID marker"
-
-echo "All producer/consumer separation checks passed."
-urgent-old\nurgent-new\nhigh-mid\nnormal-old' ]] || fail "priority/FIFO queue order is incorrect: $ordered_ids"
-
-grep -Fq 'timeout "$poll_timeout" "$POLL"' <<<"$poll_body" || fail "poll_once must own the bounded poll.sh invocation"
-grep -Fq 'record_poll "$poll_fire" "$poll_new" "$poll_pending"' <<<"$poll_body" || fail "poll results must remain observable"
-! grep -Eq '\$POLL|parse_poll_result|record_poll|poll_fire' <<<"$dispatch_body" || fail "dispatch_once must not depend on polling"
-lock_line="$(grep -n -m1 'if ! acquire_task_lock' <<<"$dispatch_body" | cut -d: -f1)"
-pool_line="$(grep -n -m1 'if ! ensure_workspace_pool' <<<"$dispatch_body" | cut -d: -f1)"
-[[ -n "$lock_line" && -n "$pool_line" && "$lock_line" -lt "$pool_line" ]] || fail "workspace reconciliation must happen under the dispatcher lock"
-grep -Fq 'poll_once' <<<"$manual_body" || fail "manual run-once must still poll once"
-grep -Fq 'dispatch_once' <<<"$manual_body" || fail "manual run-once must still dispatch once"
-
-grep -Fq -- '--poller' <<<"$loop_body" || fail "loop must support the dedicated producer role"
-grep -Fq 'poll_once ||' <<<"$loop_body" || fail "poller loop must call poll_once"
-grep -Fq 'dispatch_once' <<<"$loop_body" || fail "consumer loop must dispatch directly from SQLite"
-grep -Fq 'sleep "$DISPATCH_INTERVAL"' <<<"$loop_body" || fail "consumer cadence must be independent of poll interval"
-
-grep -Fq 'loop --poller --parent-pid=' "$DAEMON" || fail "supervisor must spawn and restart a dedicated poller"
-grep -Fq 'wait -n "${WORKER_PIDS[@]}" "$poller_pid"' "$DAEMON" || fail "supervisor must detect poller exits independently"
+grep -Fq 'wait -n "\${WORKER_PIDS[@]}" "$poller_pid"' "$DAEMON" || fail "supervisor must detect poller exits independently"
 grep -Fq 'rm -f "$PID_FILE" "$POLLER_PID_FILE"' "$DAEMON" || fail "supervisor shutdown must clear the poller PID marker"
 
 echo "All producer/consumer separation checks passed."
