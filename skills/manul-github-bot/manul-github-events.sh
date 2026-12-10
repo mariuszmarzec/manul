@@ -122,6 +122,19 @@ parse_command() {
   local cmd
   cmd="$(echo "$command_line" | sed -E "s#^[[:space:]]*$trigger([[:space:]]+|$)##")"
 
+  # priority=N is a queue scheduling directive, not part of the task prompt.
+  # Values are restricted to 1..5; higher values run before lower values.
+  local priority=3
+  if [[ "$cmd" =~ (^|[[:space:]])priority=([0-9]+)([[:space:]]|$) ]]; then
+    local requested_priority="${BASH_REMATCH[2]}"
+    if ! [[ "$requested_priority" =~ ^[1-5]$ ]]; then
+      echo '{"error":"priority must be between 1 and 5","valid":false}'
+      return 1
+    fi
+    priority="$requested_priority"
+    cmd="$(printf '%s\n' "$cmd" | sed -E 's/(^|[[:space:]])priority=[0-9]+([[:space:]]|$)/\1\2/g' | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//')"
+  fi
+
   # --auto is an OpenCode-only per-task mode. Strip it before parsing the task.
   local auto_accept=false
   if [[ "$cmd" =~ (^|[[:space:]])--auto([[:space:]]|$) ]]; then
@@ -227,6 +240,7 @@ parse_command() {
     --arg agentSelection "$agent_selection" \
     --arg raw_command "$cmd" \
     --argjson autoAccept "$auto_accept" \
+    --argjson priority "$priority" \
     '{
       valid: true,
       action: $action,
@@ -234,6 +248,7 @@ parse_command() {
       agent: $agent,
       agentSelection: $agentSelection,
       autoAccept: $autoAccept,
+      priority: $priority,
       rawCommand: $raw_command
     }')
 
