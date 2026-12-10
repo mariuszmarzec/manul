@@ -1423,7 +1423,7 @@ SQL
   case "$inserted_count" in
     1)
       NEW=$((NEW + 1))
-      log "queued task source $source_type:$source_id"
+      log "queued task source $source_type:$source_id (priority=$priority)"
       ;;
     0)
       log "deduplicated task source $source_type:$source_id; an active task already owns this work target or source identity"
