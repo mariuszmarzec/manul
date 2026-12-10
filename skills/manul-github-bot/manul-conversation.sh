@@ -6,7 +6,7 @@
 #
 # Usage:
 #   manul-conversation create    --repo REPO --title TITLE --prompt PROMPT [--json]
-#   manul-conversation submit    --conversation-id ID --prompt PROMPT [--action ACTION] [--parent-task-id ID] [--pr-number N] [--review-id ID] [--json]
+#   manul-conversation submit    --conversation-id ID --prompt PROMPT [--action ACTION] [--parent-task-id ID] [--pr-number N] [--review-id ID] [--priority 1..5] [--json]
 #   manul-conversation status    --conversation-id ID [--json]
 #   manul-conversation result    --task-id ID [--json]
 #   manul-conversation close     --conversation-id ID [--json]
@@ -38,6 +38,7 @@ PARENT_TASK_ID=""
 PR_NUMBER=""
 ACTION_TYPE=""
 REVIEW_ID=""
+PRIORITY=3
 
 while [[ $# -gt 0 ]]; do
   case $1 in
@@ -52,6 +53,7 @@ while [[ $# -gt 0 ]]; do
     --pr-number) PR_NUMBER="$2"; shift 2 ;;
     --action) ACTION_TYPE="$2"; shift 2 ;;
     --review-id) REVIEW_ID="$2"; shift 2 ;;
+    --priority) PRIORITY="$2"; shift 2 ;;
     create|status|submit|result|close|init-schema) ACTION="$1"; shift ;;
     *) echo "Unknown option: $1" >&2; exit 3 ;;
   esac
@@ -111,6 +113,7 @@ init_schema() {
         workspaceId TEXT,
         session_id TEXT,
         action TEXT DEFAULT 'IMPLEMENT',
+        priority INTEGER NOT NULL DEFAULT 3 CHECK(priority BETWEEN 1 AND 5),
         prNumber INTEGER,
         prUrl TEXT,
         taskSourceType TEXT,
@@ -162,6 +165,9 @@ init_schema() {
 
   if ! echo "$col_check" | grep -q '|action|'; then
     alter_sql="${alter_sql}ALTER TABLE processed_comments ADD COLUMN action TEXT DEFAULT 'IMPLEMENT'; "
+  fi
+  if ! echo "$col_check" | grep -q '|priority|'; then
+    alter_sql="${alter_sql}ALTER TABLE processed_comments ADD COLUMN priority INTEGER NOT NULL DEFAULT 3 CHECK(priority BETWEEN 1 AND 5); "
   fi
   if ! echo "$col_check" | grep -q '|prNumber|'; then
     alter_sql="${alter_sql}ALTER TABLE processed_comments ADD COLUMN prNumber INTEGER; "
@@ -291,6 +297,10 @@ cmd_submit() {
     error_exit "submit requires --conversation-id and --prompt" 3
   fi
   
+  if ! [[ "$PRIORITY" =~ ^[1-5]$ ]]; then
+    error_exit "--priority must be between 1 and 5" 3
+  fi
+
   init_schema
   
   # Verify conversation exists
@@ -365,8 +375,8 @@ cmd_submit() {
   while [ "$submit_success" = false ] && [ $retry -lt $max_retries ]; do
     submit_err="$(sqlite3 "$DB" "
       BEGIN IMMEDIATE;
-      INSERT OR IGNORE INTO processed_comments(commentId, repository, issueNumber, commentUrl, author, agent, prompt, context, status, createdAt, heartbeatAt, leaseExpiresAt, conversationId, parentTaskId, action, prNumber)
-        VALUES('$task_id', '$(sql_escape "$conv_repo")', $conv_issue_num, 'https://github.com/${conv_repo}/issues/${conv_issue_num}', 'orchestrator', '${AGENT:-coder}', '$escaped_prompt', '$escaped_context', 'queued', '$now', '$now', '$lease_expires', '$CONVERSATION_ID', '$(sql_escape "${PARENT_TASK_ID:-}")', '$action', ${PR_NUMBER:-NULL});
+      INSERT OR IGNORE INTO processed_comments(commentId, repository, issueNumber, commentUrl, author, agent, prompt, context, status, createdAt, heartbeatAt, leaseExpiresAt, conversationId, parentTaskId, action, prNumber, priority)
+        VALUES('$task_id', '$(sql_escape "$conv_repo")', $conv_issue_num, 'https://github.com/${conv_repo}/issues/${conv_issue_num}', 'orchestrator', '${AGENT:-coder}', '$escaped_prompt', '$escaped_context', 'queued', '$now', '$now', '$lease_expires', '$CONVERSATION_ID', '$(sql_escape "${PARENT_TASK_ID:-}")', '$action', ${PR_NUMBER:-NULL}, $PRIORITY);
       $(case "$action" in
          REVIEW_FIX) echo "UPDATE conversations SET status='FIXING', activeTaskId='$task_id', updatedAt='$now' WHERE conversationId='$CONVERSATION_ID';";;
          IMPLEMENT) echo "UPDATE conversations SET status='WORKING', activeTaskId='$task_id', updatedAt='$now' WHERE conversationId='$CONVERSATION_ID';";;
@@ -625,7 +635,7 @@ case "${ACTION:-}" in
     echo "Commands:" >&2
     echo "  init-schema  Initialize or validate DB schema (idempotent, no business logic)" >&2
     echo "  create   --repo REPO --title TITLE --prompt PROMPT [--json]" >&2
-    echo "  submit   --conversation-id ID --prompt PROMPT [--action ACTION] [--parent-task-id ID] [--pr-number N] [--json]" >&2
+    echo "  submit   --conversation-id ID --prompt PROMPT [--action ACTION] [--parent-task-id ID] [--pr-number N] [--priority 1..5] [--json]" >&2
     echo "  status   --conversation-id ID [--json]" >&2
     echo "  result   --task-id ID [--json]" >&2
     echo "  close    --conversation-id ID [--json]" >&2

@@ -21,6 +21,7 @@ Issue/PR comments beginning with `/manul` are parsed as:
 | `/manul run <task>` | `IMPLEMENT` | Submit an implementation task |
 | `/manul run --agent <agent> <task>` | `IMPLEMENT` | Submit with a specific configured role agent |
 | `/manul --auto run <task>` | `IMPLEMENT` | Run directly via OpenCode's native `opencode run --auto` mode |
+| `/manul priority=5 run <task>` | `IMPLEMENT` | Queue with highest priority (1–5; default 3) |
 | `/manul review-fix <prompt>` | `REVIEW_FIX` | Create a task for PR review feedback |
 | `/manul continue <answer>` | `CONTINUE` | Resume a task blocked on user input |
 | `/manul verify <prompt>` | `VERIFY` | Create a verification task |
@@ -43,6 +44,12 @@ value means automatic selection, not an implicit `main`.
 The single backend runtime is configured through automation.agentRuntime (default openclaw) and is used for both ordinary tasks and tasks with an explicit canonical role. OpenCode passes a role through its native opencode run --agent <role> option when `opencode debug agents` returns a validated JSON entry whose non-empty `id` matches the role. The shared `opencode_agent_list.py` parser tolerates harmless startup/log text, ANSI control sequences, and supported JSON response envelopes, while malformed output and runtime/probe errors remain retryable discovery failures and are never treated as a missing role. The parser is installed alongside the runtime adapter so SDD policy and adapter routing share the same validation. If the plural command is unsupported, it falls back to OpenCode V1's `opencode debug agent <role>` probe. Optional roles may use the operator's default_agent or built-in build agent. OpenClaw, Codex, and Claude Code load the canonical definition from ~/.agents/agents/<role>.md, strip YAML frontmatter, and prepend its instructions when the file exists. A missing optional role file falls back to the selected backend's default; OpenClaw still invokes its configured main entry point. A role not allowed by Manul's agents[] configuration still fails before a runtime starts.
 
 The per-task --auto flag can be placed immediately after /manul (for example, /manul --auto run add tests) or inside the run arguments. Manul stores the flag with the queued task and routes that task directly to OpenCode, passing its native opencode run --auto option. This remains an explicit per-task override; it does not create a second runtime setting. OpenClaw does not implement --auto.
+
+### Task priority
+
+A `priority=N` directive may appear anywhere on the `/manul` command line, for example `/manul priority=5 run fix the regression` or `/manul run priority=4 add tests`. Valid values are integers from 1 to 5; **5 is highest** and **3 is the default** when the directive is omitted. The directive is stored as task metadata and removed from the agent prompt.
+
+The dispatcher considers eligible queued tasks in descending priority order. When priorities match, the task inserted into the local SQLite queue first runs first (FIFO, using the row insertion order). Priority does not interrupt a task that is already running; it determines which queued task gets the next available worker. Invalid values outside 1–5 are rejected.
 
 ## Event format
 

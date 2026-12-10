@@ -144,6 +144,7 @@ init_schema() {
         parentTaskId TEXT,
         workspaceId TEXT,
         action TEXT DEFAULT 'IMPLEMENT',
+        priority INTEGER NOT NULL DEFAULT 3 CHECK(priority BETWEEN 1 AND 5),
         prNumber INTEGER,
         prUrl TEXT,
         resultSummary TEXT,
@@ -178,6 +179,12 @@ init_schema() {
   proactive_cols="$(sqlite3 "$DB" "PRAGMA table_info(processed_comments);" 2>/dev/null)" || return 1
   if ! printf '%s\\n' "$proactive_cols" | grep -q '|proactivePR|'; then
     sqlite3_retry "ALTER TABLE processed_comments ADD COLUMN proactivePR INTEGER NOT NULL DEFAULT 0;" 3 || return 1
+  fi
+
+  local priority_cols
+  priority_cols="$(sqlite3 "$DB" "PRAGMA table_info(processed_comments);" 2>/dev/null)" || return 1
+  if ! printf '%s\\n' "$priority_cols" | grep -q '|priority|'; then
+    sqlite3_retry "ALTER TABLE processed_comments ADD COLUMN priority INTEGER NOT NULL DEFAULT 3 CHECK(priority BETWEEN 1 AND 5);" 3 || return 1
   fi
 
   # Migrate generic root task-source identity fields. PR review data is related context only.
@@ -467,8 +474,9 @@ cmd_handle() {
   # Phase 3: REQUEST_CHANGES - crash-safe task creation with state machine
   # ========================================================================
 
-  # Parse review body for additional instructions
+  # Parse review body for additional instructions and queue priority.
   local review_prompt="$BODY"
+  local task_priority=3
   if [ -n "$BODY" ] && [[ "$BODY" == *"/manul"* ]]; then
     local cmd_output
     cmd_output="$(bash "$EVENTS_SCRIPT" parse-review \
@@ -482,8 +490,12 @@ cmd_handle() {
       --json 2>/dev/null)" || cmd_output=""
 
     if [ -n "$cmd_output" ]; then
-      local parsed_action
+      local parsed_action parsed_priority
       parsed_action="$(echo "$cmd_output" | jq -r '.command.prompt // empty')"
+      parsed_priority="$(echo "$cmd_output" | jq -r '.command.priority // 3')"
+      if [[ "$parsed_priority" =~ ^[1-5]$ ]]; then
+        task_priority="$parsed_priority"
+      fi
       if [ -n "$parsed_action" ]; then
         review_prompt="$parsed_action"
       fi
@@ -744,6 +756,7 @@ $review_prompt"
     --action REVIEW_FIX
     --pr-number "$PR_NUMBER"
     --review-id "$REVIEW_ID"
+    --priority "$task_priority"
   )
 
   if [ -n "$task_id" ]; then

@@ -147,6 +147,7 @@ init_db() {
     parentTaskId TEXT,
     workspaceId TEXT,
     action TEXT DEFAULT 'IMPLEMENT',
+    priority INTEGER NOT NULL DEFAULT 3 CHECK(priority BETWEEN 1 AND 5),
     prNumber INTEGER,
     prUrl TEXT,
     resultSummary TEXT,
@@ -1207,6 +1208,37 @@ test_auto_flag_with_explicit_agent_is_parsed() {
   [ "$auto" = "true" ] && [ "$agent" = "coder" ] && [ "$selection" = "explicit" ] && [ "$prompt" = "add unit tests" ]
 }
 
+# Test 53: priority is parsed from /manul and excluded from the task prompt
+test_priority_is_parsed_and_removed() {
+  local now output priority prompt action
+  now="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  output="$(events parse-comment --repo "test/repo" --issue "101" --comment-id "317" --body "/manul priority=5 run add unit tests" --author "user" --created "$now" --json 2>/dev/null)" || return 1
+  priority="$(echo "$output" | jq -r '.command.priority // empty')"
+  prompt="$(echo "$output" | jq -r '.command.prompt // empty')"
+  action="$(echo "$output" | jq -r '.command.action // empty')"
+  [ "$priority" = "5" ] && [ "$prompt" = "add unit tests" ] && [ "$action" = "IMPLEMENT" ]
+}
+
+# Test 54: priority after the action is parsed and omitted priority defaults to 3
+test_priority_after_action_and_default() {
+  local now explicit default_priority explicit_prompt
+  now="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  explicit="$(events parse-comment --repo "test/repo" --issue "101" --comment-id "318" --body "/manul run priority=4 add tests" --author "user" --created "$now" --json 2>/dev/null)" || return 1
+  default_priority="$(events parse-comment --repo "test/repo" --issue "101" --comment-id "319" --body "/manul run add docs" --author "user" --created "$now" --json 2>/dev/null | jq -r '.command.priority // empty')" || return 1
+  explicit_prompt="$(echo "$explicit" | jq -r '.command.prompt // empty')"
+  [ "$(echo "$explicit" | jq -r '.command.priority // empty')" = "4" ] && [ "$explicit_prompt" = "add tests" ] && [ "$default_priority" = "3" ]
+}
+
+# Test 55: out-of-range priority is rejected
+test_invalid_priority_is_rejected() {
+  local now output valid error
+  now="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  output="$(events parse-comment --repo "test/repo" --issue "101" --comment-id "320" --body "/manul priority=6 run unsafe scheduling value" --author "user" --created "$now" --json 2>/dev/null)" || return 1
+  valid="$(echo "$output" | jq -r '.command.valid // false')"
+  error="$(echo "$output" | jq -r '.command.error // empty')"
+  [ "$valid" = "false" ] && [ "$error" = "priority must be between 1 and 5" ]
+}
+
 # ============================================================
 # Run Tests
 # ============================================================
@@ -1275,6 +1307,9 @@ run_test "Test 41: shorthand role routes explicitly" test_shorthand_agent_routes
 run_test "Test 42: unknown --agent is preserved for fail-closed validation" test_unknown_agent_flag_is_not_silently_discarded
 run_test "Test 43: --auto before run is parsed and stripped" test_auto_flag_before_run_is_parsed
 run_test "Test 44: --auto with --agent is parsed and stripped" test_auto_flag_with_explicit_agent_is_parsed
+run_test "Test 53: priority is parsed and removed from the task prompt" test_priority_is_parsed_and_removed
+run_test "Test 54: priority after action and default 3" test_priority_after_action_and_default
+run_test "Test 55: invalid priority is rejected" test_invalid_priority_is_rejected
 run_test "Test 50: /manul sdd command is parsed" test_sdd_command_is_parsed
 run_test "Test 51: /manul sdd bootstrap is parsed explicitly" test_sdd_bootstrap_is_parsed
 run_test "Test 52: /manul team enters Team workflow" test_team_command_is_parsed

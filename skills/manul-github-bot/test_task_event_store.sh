@@ -47,6 +47,11 @@ ensure_task_event_store "$DB"
 assert_eq "existing task gets exactly one baseline snapshot" "1" \
   "$(sqlite3 "$DB" "SELECT COUNT(*) FROM task_events WHERE taskId='legacy-task' AND eventType='TASK_HISTORY_BASELINE';")"
 
+assert_eq "legacy database receives priority column" "1" \
+  "$(sqlite3 "$DB" "SELECT COUNT(*) FROM pragma_table_info('processed_comments') WHERE name='priority';")"
+assert_eq "existing queued records inherit normal priority 3" "3" \
+  "$(sqlite3 "$DB" "SELECT priority FROM processed_comments WHERE commentId='legacy-task';")"
+
 # All update writers (worker, retry, recovery, operator) are covered by DB
 # triggers, regardless of which script performs the transition.
 sqlite3 -bail "$DB" <<'SQL'
@@ -60,16 +65,29 @@ VALUES
   ('new-task', 'owner/repo', 11, 'queued', 0, 'IMPLEMENT', 'coder',
    'github_issue', '11', '2026-12-02T10:00:00Z');
 
+INSERT INTO processed_comments
+  (commentId, repository, issueNumber, status, attempts, action, agent,
+   priority, createdAt)
+VALUES
+  ('urgent-task', 'owner/repo', 12, 'queued', 0, 'IMPLEMENT', 'coder',
+   5, '2026-12-02T10:01:00Z');
+
 UPDATE processed_comments SET status='running' WHERE commentId='new-task';
 UPDATE processed_comments SET status='completed', processedAt='2026-12-02T10:10:00Z'
   WHERE commentId='new-task';
-DELETE FROM processed_comments WHERE commentId='new-task';
+
 SQL
 
 assert_eq "failed-to-queued transition is recorded" "1" \
   "$(sqlite3 "$DB" "SELECT COUNT(*) FROM task_events WHERE taskId='legacy-task' AND fromStatus='failed' AND toStatus='queued' AND eventType='TASK_REQUEUED';")"
 assert_eq "attempt counter changes are recorded" "1" \
   "$(sqlite3 "$DB" "SELECT COUNT(*) FROM task_events WHERE taskId='legacy-task' AND eventType='TASK_ATTEMPT_COUNTER_CHANGED' AND attempts=3;")"
+assert_eq "new task defaults to priority 3" "3" \
+  "$(sqlite3 "$DB" "SELECT priority FROM processed_comments WHERE commentId='new-task';")"
+assert_eq "explicit priority 5 is persisted" "5" \
+  "$(sqlite3 "$DB" "SELECT priority FROM processed_comments WHERE commentId='urgent-task';")"
+
+sqlite3 -bail "$DB" "DELETE FROM processed_comments WHERE commentId='new-task';"
 assert_eq "new task insertion is recorded" "1" \
   "$(sqlite3 "$DB" "SELECT COUNT(*) FROM task_events WHERE taskId='new-task' AND eventType='TASK_CREATED' AND toStatus='queued';")"
 assert_eq "task start is recorded" "1" \
