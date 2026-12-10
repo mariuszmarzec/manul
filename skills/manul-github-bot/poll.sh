@@ -1665,8 +1665,10 @@ render_poll_request_batch() {
     fi
   done < <(gh api --paginate "repos/$repo/issues/comments?per_page=100" 2>>"$LOG" | jq -c --arg repo "$repo" --arg trig "$TRIGGER" --arg sigPattern "$SIG_PATTERN" --arg base "$BASELINE" --argjson allowed "$ALLOWED_JSON" --argjson agents "$AGENTS_JSON" --argjson open_prs "$open_prs_json" '
     def priority_from($line):
-      (try ($line | capture("(^|[[:space:]])priority=(?<value>[0-9]+)([[:space:]]|$)").value | tonumber) catch 3) as $value
-      | if $value >= 1 and $value <= 5 then $value else 3 end;
+      if ($line | test("(^|[[:space:]])priority=")) then
+        (try ($line | capture("(^|[[:space:]])priority=(?<value>[0-9]+)([[:space:]]|$)").value | tonumber) catch null) as $value
+        | if $value != null and $value >= 1 and $value <= 5 then $value else null end
+      else 3 end;
     def strip_priority($line):
       $line | gsub("(^|[[:space:]])priority=[0-9]+([[:space:]]|$)"; " ");
     ($trig | gsub("[\\^$.|?*+()\\[\\]{}]"; "\\\\$&")) as $trig_re
@@ -1675,6 +1677,7 @@ render_poll_request_batch() {
     | ([range(0; $lines|length) | select($lines[.] | test("^[ \\t]*" + $trig_re + "([ \\t]|$)"))][0]) as $idx
     | ($lines[$idx] | sub("^[ \\t]*" + $trig_re + "([ \\t]*|$)"; "")) as $rest0_raw
     | priority_from($rest0_raw) as $priority
+    | select($priority != null)
     | strip_priority($rest0_raw) as $rest0_clean
     | ($rest0_clean | test("(^|[ \\t])--auto([ \\t]|$)")) as $auto_accept
     | ($rest0_clean | gsub("(^|[ \\t])--auto([ \\t]|$)"; " ") | sub("^[ \\t]+"; "") | sub("[ \\t]+$"; "")) as $rest0
@@ -1760,8 +1763,10 @@ render_poll_request_batch() {
     fi
   done < <(gh api --paginate "repos/$repo/issues?state=open&since=$BASELINE&per_page=100" 2>>"$LOG" | jq -c --arg repo "$repo" --arg trig "$TRIGGER" --arg sigPattern "$SIG_PATTERN" --arg base "$BASELINE" --argjson allowed "$ALLOWED_JSON" --argjson agents "$AGENTS_JSON" '
     def priority_from($line):
-      (try ($line | capture("(^|[[:space:]])priority=(?<value>[0-9]+)([[:space:]]|$)").value | tonumber) catch 3) as $value
-      | if $value >= 1 and $value <= 5 then $value else 3 end;
+      if ($line | test("(^|[[:space:]])priority=")) then
+        (try ($line | capture("(^|[[:space:]])priority=(?<value>[0-9]+)([[:space:]]|$)").value | tonumber) catch null) as $value
+        | if $value != null and $value >= 1 and $value <= 5 then $value else null end
+      else 3 end;
     def strip_priority($line):
       $line | gsub("(^|[[:space:]])priority=[0-9]+([[:space:]]|$)"; " ");
     ($trig | gsub("[\\^$.|?*+()\\[\\]{}]"; "\\\\$&")) as $trig_re
@@ -1770,6 +1775,7 @@ render_poll_request_batch() {
     | ([range(0; $lines|length) | select($lines[.] | test("^[ \\t]*" + $trig_re + "([ \\t]|$)"))][0]) as $idx
     | ($lines[$idx] | sub("^[ \\t]*" + $trig_re + "([ \\t]*|$)"; "")) as $rest0_raw
     | priority_from($rest0_raw) as $priority
+    | select($priority != null)
     | strip_priority($rest0_raw) as $rest0_clean
     | ($rest0_clean | test("(^|[ \\t])--auto([ \\t]|$)")) as $auto_accept
     | ($rest0_clean | gsub("(^|[ \\t])--auto([ \\t]|$)"; " ") | sub("^[ \\t]+"; "") | sub("[ \\t]+$"; "")) as $rest0
@@ -1890,8 +1896,10 @@ render_poll_request_batch() {
     fi
   done < <(gh api --paginate "repos/$repo/pulls/comments?per_page=100" 2>>"$LOG" | jq -c --arg repo "$repo" --arg trig "$TRIGGER" --arg sigPattern "$SIG_PATTERN" --arg base "$BASELINE" --argjson allowed "$ALLOWED_JSON" --argjson agents "$AGENTS_JSON" '
     def priority_from($line):
-      (try ($line | capture("(^|[[:space:]])priority=(?<value>[0-9]+)([[:space:]]|$)").value | tonumber) catch 3) as $value
-      | if $value >= 1 and $value <= 5 then $value else 3 end;
+      if ($line | test("(^|[[:space:]])priority=")) then
+        (try ($line | capture("(^|[[:space:]])priority=(?<value>[0-9]+)([[:space:]]|$)").value | tonumber) catch null) as $value
+        | if $value != null and $value >= 1 and $value <= 5 then $value else null end
+      else 3 end;
     def strip_priority($line):
       $line | gsub("(^|[[:space:]])priority=[0-9]+([[:space:]]|$)"; " ");
     ($trig | gsub("[\\^$.|?*+()\\[\\]{}]"; "\\\\$&")) as $trig_re
@@ -1900,6 +1908,7 @@ render_poll_request_batch() {
     | ([range(0; $lines|length) | select($lines[.] | test("^[ \\t]*" + $trig_re + "([ \\t]|$)"))][0]) as $idx
     | ($lines[$idx] | sub("^[ \\t]*" + $trig_re + "([ \\t]*|$)"; "")) as $rest0_raw
     | priority_from($rest0_raw) as $priority
+    | select($priority != null)
     | strip_priority($rest0_raw) as $rest0_clean
     | ($rest0_clean | test("(^|[ \\t])--auto([ \\t]|$)")) as $auto_accept
     | ($rest0_clean | gsub("(^|[ \\t])--auto([ \\t]|$)"; " ") | sub("^[ \\t]+"; "") | sub("[ \\t]+$"; "")) as $rest0
