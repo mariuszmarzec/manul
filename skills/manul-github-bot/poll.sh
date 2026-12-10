@@ -742,6 +742,7 @@ sqlite3 "$DB" "CREATE TABLE IF NOT EXISTS processed_comments (
     prompt TEXT NOT NULL,
     context TEXT,
     autoAccept INTEGER NOT NULL DEFAULT 0,
+    priority INTEGER NOT NULL DEFAULT 3 CHECK(priority BETWEEN 1 AND 5),
     status TEXT NOT NULL DEFAULT 'queued',
     attempts INTEGER NOT NULL DEFAULT 0,
     createdAt TEXT,
@@ -767,6 +768,11 @@ fi
 if ! sqlite3 "$DB" "PRAGMA table_info(processed_comments);" 2>>"$LOG" | grep -q '|autoAccept|'; then
     sqlite3 "$DB" "ALTER TABLE processed_comments ADD COLUMN autoAccept INTEGER NOT NULL DEFAULT 0;" 2>>"$LOG"
     log "migration: added autoAccept column"
+fi
+# Queue priority is independent of task action/agent and defaults to normal (3).
+if ! sqlite3 "$DB" "PRAGMA table_info(processed_comments);" 2>>"$LOG" | grep -q '|priority|'; then
+    sqlite3 "$DB" "ALTER TABLE processed_comments ADD COLUMN priority INTEGER NOT NULL DEFAULT 3 CHECK(priority BETWEEN 1 AND 5);" 2>>"$LOG"
+    log "migration: added task priority column (default=3)"
 fi
 if ! sqlite3 "$DB" "PRAGMA table_info(processed_comments);" 2>>"$LOG" | grep -q '|taskSourceType|'; then
     sqlite3 "$DB" "ALTER TABLE processed_comments ADD COLUMN taskSourceType TEXT;" 2>>"$LOG"
@@ -1502,8 +1508,8 @@ process_repo_body() {
 # original comment is retained separately in conversation_messages.
 group_poll_request_comments() {
   jq -sc '
-    sort_by([.issueNumber, (.action // "IMPLEMENT"), (.agent // ""), (.autoAccept // false), (.created // ""), (.id // "")])
-    | group_by([.issueNumber, (.action // "IMPLEMENT"), (.agent // ""), (.autoAccept // false)])
+    sort_by([.issueNumber, (.action // "IMPLEMENT"), (.agent // ""), (.autoAccept // false), (.priority // 3), (.created // ""), (.id // "")])
+    | group_by([.issueNumber, (.action // "IMPLEMENT"), (.agent // ""), (.autoAccept // false), (.priority // 3)])
     | .[]
     | if length > 1 and .[0].action != "CONTINUE" then .
       else .[] | [.] end
@@ -1594,6 +1600,8 @@ render_poll_request_batch() {
     action="$(jq -r '.action // ""' <<<"$obj")"
     auto_accept=0
     if [ "$(jq -r '.autoAccept // false' <<<"$obj")" = "true" ]; then auto_accept=1; fi
+    priority="$(jq -r '.priority // 3' <<<"$obj")"
+    [[ "$priority" =~ ^[1-5]$ ]] || priority=3
     # A bare trigger ("/manul" with no following text) legitimately yields an
     # empty prompt — the issue/PR body supplies the task via conversation
     # context. Only a bare CONTINUE (no answer) is not a real task.
@@ -1623,7 +1631,7 @@ render_poll_request_batch() {
       action="CONTINUE"
     fi
 
-    ins="$(sqlite3 "$DB" "INSERT OR IGNORE INTO processed_comments(commentId,repository,issueNumber,commentUrl,author,agent,prompt,action,prNumber,status,createdAt,heartbeatAt,leaseExpiresAt,conversationId,baseId,autoAccept) VALUES('$id','$repo',$issue,'$url','$author','$esc_a','$esc','$action',$issue,'queued','$created',NULL,NULL,'$(sql_escape "$conv_id")','$base_id',$auto_accept); SELECT changes();" 2>>"$LOG")"
+    ins="$(sqlite3 "$DB" "INSERT OR IGNORE INTO processed_comments(commentId,repository,issueNumber,commentUrl,author,agent,prompt,action,prNumber,status,createdAt,heartbeatAt,leaseExpiresAt,conversationId,baseId,autoAccept,priority) VALUES('$id','$repo',$issue,'$url','$author','$esc_a','$esc','$action',$issue,'queued','$created',NULL,NULL,'$(sql_escape "$conv_id")','$base_id',$auto_accept,$priority); SELECT changes();" 2>>"$LOG")"
     if [ "${ins:-0}" -gt 0 ]; then
       NEW=$((NEW + 1))
       # Persist every original source comment separately. The task row is
@@ -1653,9 +1661,14 @@ render_poll_request_batch() {
       sqlite3 "$DB" "INSERT OR IGNORE INTO conversations(conversationId, repository, issueNumber, issueUrl, activePrNumber, status, createdAt, updatedAt) VALUES('$conv_id', '$(sql_escape "$repo")', $issue, '$url', NULL, 'OPEN', '$now', '$now');" 2>>"$LOG" || true
       # Task context is materialized after the poll has ingested all
       # available GitHub messages for this repository.
-      log "queued $id on $repo#$issue (agent=${agent:-default}, batched_comments=$batch_size)"
+      log "queued $id on $repo#$issue (priority=$priority, agent=${agent:-default}, batched_comments=$batch_size)"
     fi
   done < <(gh api --paginate "repos/$repo/issues/comments?per_page=100" 2>>"$LOG" | jq -c --arg repo "$repo" --arg trig "$TRIGGER" --arg sigPattern "$SIG_PATTERN" --arg base "$BASELINE" --argjson allowed "$ALLOWED_JSON" --argjson agents "$AGENTS_JSON" --argjson open_prs "$open_prs_json" '
+    def priority_from($line):
+      (try ($line | capture("(^|[[:space:]])priority=(?<value>[0-9]+)([[:space:]]|$)").value | tonumber) catch 3) as $value
+      | if $value >= 1 and $value <= 5 then $value else 3 end;
+    def strip_priority($line):
+      $line | gsub("(^|[[:space:]])priority=[0-9]+([[:space:]]|$)"; " ");
     ($trig | gsub("[\\^$.|?*+()\\[\\]{}]"; "\\\\$&")) as $trig_re
     | .[] | select(.created_at >= $base) | select((.body // "") | test("(^|\\r?\\n)[ \\t]*" + $trig_re + "([ \\t\\r\\n]|$)")) | select((.body // "") | test($sigPattern) | not) | select((.user.type // "User") != "Bot") | select(.user.login as $u | $allowed | index($u)) |
     (.body | split("\n")) as $lines
@@ -1701,8 +1714,9 @@ render_poll_request_batch() {
       agent: ($actx.agent // $agent),
       action: $action,
       autoAccept: $auto_accept,
+      priority: $priority,
       prompt: $actx.prompt,
-      fullBody: (if (($actx.agent // $agent) != "") or $actx.action == "TEAM" then $actx.prompt else (.body | sub("^[ \\t]*" + $trig_re + "([ \\t]*|$)"; "") | sub("^.*?((\\r?\\n)[ \\t]*" + $trig_re + "([ \\t]*|$))"; "") | sub("^[ \\t]+"; "")) end)
+      fullBody: (if (($actx.agent // $agent) != "") or $actx.action == "TEAM" then $actx.prompt else (.body | sub("^[ \\t]*" + $trig_re + "([ \\t]*|$)"; "") | sub("^.*?((\\r?\\n)[ \\t]*" + $trig_re + "([ \\t]*|$))"; "") | sub("^[ \\t]+"; "") | gsub("(^|[[:space:]])priority=[0-9]+([[:space:]]|$)"; " ") | sub("^[[:space:]]+"; "")) end)
     }' 2>>"$LOG" | group_poll_request_comments 2>>"$LOG" || true)
 
   if [ "$TASK_SOURCES_EXPLICIT" -eq 0 ]; then
@@ -1719,6 +1733,8 @@ render_poll_request_batch() {
     action="$(jq -r '.action // ""' <<<"$obj")"
     auto_accept=0
     if [ "$(jq -r '.autoAccept // false' <<<"$obj")" = "true" ]; then auto_accept=1; fi
+    priority="$(jq -r '.priority // 3' <<<"$obj")"
+    [[ "$priority" =~ ^[1-5]$ ]] || priority=3
     # A bare trigger in the issue body legitimately yields an empty prompt —
     # the issue description itself is the task via conversation context.
     if [ -z "$prompt" ] && [ "$action" = "CONTINUE" ]; then continue; fi
@@ -1732,15 +1748,20 @@ render_poll_request_batch() {
     [ "$already_recorded" = "1" ] && continue
     conv_id="$(generate_conversation_id "$repo" "$issue" "issue")" || continue
     base_id="$id"
-    ins="$(sqlite3 "$DB" "INSERT OR IGNORE INTO processed_comments(commentId,repository,issueNumber,commentUrl,author,agent,prompt,action,prNumber,status,createdAt,heartbeatAt,leaseExpiresAt,conversationId,baseId,autoAccept) VALUES('$id','$repo',$issue,'$url','$author','$esc_a','$esc','$action',$issue,'queued','$created',NULL,NULL,'$(sql_escape "$conv_id")','$base_id',$auto_accept); SELECT changes();" 2>>"$LOG")"
+    ins="$(sqlite3 "$DB" "INSERT OR IGNORE INTO processed_comments(commentId,repository,issueNumber,commentUrl,author,agent,prompt,action,prNumber,status,createdAt,heartbeatAt,leaseExpiresAt,conversationId,baseId,autoAccept,priority) VALUES('$id','$repo',$issue,'$url','$author','$esc_a','$esc','$action',$issue,'queued','$created',NULL,NULL,'$(sql_escape "$conv_id")','$base_id',$auto_accept,$priority); SELECT changes();" 2>>"$LOG")"
     if [ "${ins:-0}" -gt 0 ]; then
       NEW=$((NEW + 1))
       sqlite3 "$DB" "INSERT OR IGNORE INTO conversations(conversationId, repository, issueNumber, issueUrl, activePrNumber, status, createdAt, updatedAt) VALUES('$conv_id', '$(sql_escape "$repo")', $issue, '$url', NULL, 'OPEN', '$now', '$now');" 2>>"$LOG" || true
       # Task context is materialized after the poll has ingested all
       # available GitHub messages for this repository.
-      log "queued $id on $repo#$issue (issue body, agent=${agent:-default}, action=${action:-IMPLEMENT})"
+      log "queued $id on $repo#$issue (issue body, priority=$priority, agent=${agent:-default}, action=${action:-IMPLEMENT})"
     fi
   done < <(gh api --paginate "repos/$repo/issues?state=open&since=$BASELINE&per_page=100" 2>>"$LOG" | jq -c --arg repo "$repo" --arg trig "$TRIGGER" --arg sigPattern "$SIG_PATTERN" --arg base "$BASELINE" --argjson allowed "$ALLOWED_JSON" --argjson agents "$AGENTS_JSON" '
+    def priority_from($line):
+      (try ($line | capture("(^|[[:space:]])priority=(?<value>[0-9]+)([[:space:]]|$)").value | tonumber) catch 3) as $value
+      | if $value >= 1 and $value <= 5 then $value else 3 end;
+    def strip_priority($line):
+      $line | gsub("(^|[[:space:]])priority=[0-9]+([[:space:]]|$)"; " ");
     ($trig | gsub("[\\^$.|?*+()\\[\\]{}]"; "\\\\$&")) as $trig_re
     | .[] | select(.pull_request | not) | select(.created_at >= $base) | select((.body // "") | test("(^|\\r?\\n)[ \\t]*" + $trig_re + "([ \\t\\r\\n]|$)")) | select((.body // "") | test($sigPattern) | not) | select((.user.type // "User") != "Bot") | select(.user.login as $u | $allowed | index($u)) |
     (.body | split("\n")) as $lines
@@ -1780,6 +1801,7 @@ render_poll_request_batch() {
       agent: ($actx.agent // $agent),
       action: $action,
       autoAccept: $auto_accept,
+      priority: $priority,
       prompt: $actx.prompt
     }' 2>>"$LOG" || true)
 
@@ -1810,6 +1832,8 @@ render_poll_request_batch() {
     action="$(jq -r '.action // ""' <<<"$obj")"
     auto_accept=0
     if [ "$(jq -r '.autoAccept // false' <<<"$obj")" = "true" ]; then auto_accept=1; fi
+    priority="$(jq -r '.priority // 3' <<<"$obj")"
+    [[ "$priority" =~ ^[1-5]$ ]] || priority=3
     # A bare trigger on a review comment legitimately yields an empty prompt —
     # the review thread supplies the task via conversation context. Only a
     # bare CONTINUE (no answer) is not a real task.
@@ -1843,7 +1867,7 @@ render_poll_request_batch() {
       action="CONTINUE"
     fi
 
-    ins="$(sqlite3 "$DB" "INSERT OR IGNORE INTO processed_comments(commentId,repository,issueNumber,commentUrl,author,agent,prompt,action,prNumber,status,createdAt,heartbeatAt,leaseExpiresAt,conversationId,baseId,autoAccept) VALUES('$id','$repo',$pr_num,'$url','$author','$esc_a','$esc','$action',$pr_num,'queued','$created',NULL,NULL,'$(sql_escape "$conv_id")','$base_id',$auto_accept); SELECT changes();" 2>>"$LOG")"
+    ins="$(sqlite3 "$DB" "INSERT OR IGNORE INTO processed_comments(commentId,repository,issueNumber,commentUrl,author,agent,prompt,action,prNumber,status,createdAt,heartbeatAt,leaseExpiresAt,conversationId,baseId,autoAccept,priority) VALUES('$id','$repo',$pr_num,'$url','$author','$esc_a','$esc','$action',$pr_num,'queued','$created',NULL,NULL,'$(sql_escape "$conv_id")','$base_id',$auto_accept,$priority); SELECT changes();" 2>>"$LOG")"
     if [ "${ins:-0}" -gt 0 ]; then
       NEW=$((NEW + 1))
       raw_id="$(jq -r '.rawId // .id' <<<"$obj")"
@@ -1858,9 +1882,14 @@ render_poll_request_batch() {
           sqlite3 "$DB" "INSERT OR IGNORE INTO conversation_links(conversationId, repo, prNumber, commentId, linkType, createdAt) VALUES('$conv_id', '$(sql_escape "$repo")', $pr_num, '$(sql_escape "$id")', 'review', '$now');" 2>>"$LOG" || true
         fi
       fi
-      log "queued $id on $repo#$pr_num (agent=${agent:-default})"
+      log "queued $id on $repo#$pr_num (priority=$priority, agent=${agent:-default})"
     fi
   done < <(gh api --paginate "repos/$repo/pulls/comments?per_page=100" 2>>"$LOG" | jq -c --arg repo "$repo" --arg trig "$TRIGGER" --arg sigPattern "$SIG_PATTERN" --arg base "$BASELINE" --argjson allowed "$ALLOWED_JSON" --argjson agents "$AGENTS_JSON" '
+    def priority_from($line):
+      (try ($line | capture("(^|[[:space:]])priority=(?<value>[0-9]+)([[:space:]]|$)").value | tonumber) catch 3) as $value
+      | if $value >= 1 and $value <= 5 then $value else 3 end;
+    def strip_priority($line):
+      $line | gsub("(^|[[:space:]])priority=[0-9]+([[:space:]]|$)"; " ");
     ($trig | gsub("[\\^$.|?*+()\\[\\]{}]"; "\\\\$&")) as $trig_re
     | .[] | select((.pull_request_review_id // null) == null) | select(.created_at >= $base) | select((.body // "") | test("(^|\\r?\\n)[ \\t]*" + $trig_re + "([ \\t\\r\\n]|$)")) | select((.body // "") | test($sigPattern) | not) | select((.user.type // "User") != "Bot") | select(.user.login as $u | $allowed | index($u)) |
     (.body | split("\n")) as $lines
@@ -1902,8 +1931,9 @@ render_poll_request_batch() {
       agent: ($actx.agent // $agent),
       action: $action,
       autoAccept: $auto_accept,
+      priority: $priority,
       prompt: $actx.prompt,
-      fullBody: (if (($actx.agent // $agent) != "") or $actx.action == "TEAM" then $actx.prompt else (.body | sub("^[ \\t]*" + $trig_re + "([ \\t]*|$)"; "") | sub("^[ \\t]+"; "")) end),
+      fullBody: (if (($actx.agent // $agent) != "") or $actx.action == "TEAM" then $actx.prompt else (.body | sub("^[ \\t]*" + $trig_re + "([ \\t]*|$)"; "") | sub("^[ \\t]+"; "") | gsub("(^|[[:space:]])priority=[0-9]+([[:space:]]|$)"; " ") | sub("^[[:space:]]+"; "")) end),
       path: (.path // ""),
       line: ((.line // .original_line // "") | tostring),
       diffHunk: (.diff_hunk // ""),
