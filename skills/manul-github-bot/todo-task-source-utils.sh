@@ -726,13 +726,37 @@ todo_task_is_answer_request() {
   grep -Eiq '(^|[[:space:][:punct:]])(what|what.s|which|who|when|where|why|how|is|are|am|can|could|do|does|did|will|would|should|has|have|explain|describe|summari[sz]e|tell[[:space:]]+me|jaki|jaka|jakie|jak|co|kiedy|gdzie|dlaczego|czy|kto|ile|kt[oó]ry|kt[oó]ra|kt[oó]re|wyja[sś]nij|wyt[lł]umacz|opisz|stre[sś][cć]|podsumuj|powiedz|podaj|daj[[:space:]]+zna[cć]|sprawd[zź])([[:space:][:punct:]]|$)|[?？]' <<<"$description"
 }
 
+todo_strip_priority_directives() {
+  # Priority is queue metadata, not agent-facing task text. Strip valid and
+  # malformed directive tokens after the source parser has validated them.
+  sed -E 's/(^|[[:space:]])priority=[^[:space:]]+/ /g' <<<"$1"
+}
+
+todo_task_priority() {
+  # A Todo root may carry its /manul command on any descendant. Treat a
+  # priority directive anywhere in that task tree as the root queue priority.
+  # Conflicting or out-of-range directives fail closed instead of silently
+  # dispatching at normal priority.
+  jq -er '
+    def nodes: ., (.subTasks[]? | nodes);
+    [nodes | (.description // "")
+      | scan("(^|[[:space:]])priority=([^[:space:]]+)")
+      | .[1]] as $values
+    | if ($values | length) == 0 then 3
+      elif (all($values[]; test("^[1-5]$")) and ($values | unique | length) == 1)
+      then ($values[0] | tonumber)
+      else error("Todo task has an invalid or conflicting priority directive (expected one priority=1..5)")
+      end
+  ' <<<"$1"
+}
+
 todo_task_prompt() {
   local task_json="$1" source_id="${2:-}" execution_kind="${3:-repository}"
   local prompt_text steps_json steps_markdown description task_id answer_current_date instance_display_name
   instance_display_name="$(manul_instance_display_name)"
   description="$(jq -r '.description // ""' <<<"$task_json")"
   task_id="$(jq -r '.id // "unknown"' <<<"$task_json")"
-  prompt_text="$(todo_strip_manul_trigger "$description" | sed -E 's#<!-- MANUL_MONITOR_CONTEXT:v1:[a-z0-9][a-z0-9-]{0,62}:[A-Za-z0-9_-]{32,64} -->##g')"
+  prompt_text="$(todo_strip_priority_directives "$(todo_strip_manul_trigger "$description")" | sed -E 's#<!-- MANUL_MONITOR_CONTEXT:v1:[a-z0-9][a-z0-9-]{0,62}:[A-Za-z0-9_-]{32,64} -->##g')"
   steps_json="$(todo_task_steps_json "$task_json" "$source_id")"
   steps_markdown="$(jq -r '
     to_entries[]
@@ -788,7 +812,7 @@ todo_task_monitor_context_id() {
 
 todo_task_to_source_json() {
   local task_json="$1" source_type="$2" resolution_json="${3-}"
-  local repository execution_kind task_id fingerprint source_id source_url title body prompt ids created updated matched_alias project_skill_context resolution_method action target_repositories_json target_repository_count target_repository instance_trigger monitor_id
+  local repository execution_kind task_id fingerprint source_id source_url title body prompt ids created updated matched_alias project_skill_context resolution_method action target_repositories_json target_repository_count target_repository instance_trigger monitor_id priority
   [ -n "$resolution_json" ] || resolution_json='{}'
   repository="$(jq -r '.repository // empty' <<<"$resolution_json")"
   execution_kind="$(jq -r '.executionKind // "repository"' <<<"$resolution_json")"
@@ -803,6 +827,7 @@ todo_task_to_source_json() {
   case "$execution_kind" in repository|answer) ;; *) return 2 ;; esac
   task_id="$(jq -r '.id // empty' <<<"$task_json")"
   [[ "$task_id" =~ ^[0-9]+$ ]] || return 1
+  priority="$(todo_task_priority "$task_json")" || return 1
   monitor_id="$(todo_task_monitor_context_id "$task_json")" || return 1
   fingerprint="$(todo_task_fingerprint "$task_json")" || return 1
   source_id="${task_id}@${fingerprint}"
@@ -812,6 +837,7 @@ todo_task_to_source_json() {
     *) return 2 ;;
   esac
   title="$(jq -r '.description // "Todo task"' <<<"$task_json" | sed -E 's#<!-- MANUL_MONITOR_CONTEXT:v1:[a-z0-9][a-z0-9-]{0,62}:[A-Za-z0-9_-]{32,64} -->##g')"
+  title="$(todo_strip_priority_directives "$title" | sed -E 's/^[[:space:]]+|[[:space:]]+$//g')"
   body="$title"
   prompt="$(todo_task_prompt "$task_json" "$source_id" "$execution_kind")"
   instance_trigger="$(todo_instance_trigger)"
@@ -894,6 +920,7 @@ todo_task_to_source_json() {
       body:$body,
       prompt:$prompt,
       action:$action,
+      priority:$priority,
       createdAt:$created,
       updatedAt:$updated,
       state:"OPEN",
