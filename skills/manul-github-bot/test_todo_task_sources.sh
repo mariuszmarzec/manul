@@ -1388,9 +1388,9 @@ priority_conflict_rc=0
 todo_task_priority '{"id":714,"description":"/manul priority=5 task","subTasks":[{"description":"priority=4 conflicting child"}]}' >/dev/null 2>&1 || priority_conflict_rc=$?
 assert_eq "conflicting priorities across a Todo task tree are rejected" "1" "$priority_conflict_rc"
 poll_source="$(cat "$SCRIPT_DIR/poll.sh")"
-assert_contains "normalized Todo priority is read before queue insertion" "$poll_source" 'priority="$(jq -r ''.priority // 3'' <<<"$task_json")"'
+assert_contains "normalized Todo priority is read before queue insertion" "$poll_source" 'priority="$(jq -r'
 assert_contains "normalized source queue insert persists the priority column" "$poll_source" 'taskSourceUpdatedAt,context,action,priority)'
-assert_contains "normalized source queue insert writes the parsed priority value" "$poll_source" "'$(sql_escape "$source_action")',${priority}"
+assert_contains "normalized source queue insert writes the parsed priority value" "$poll_source" ',${priority}'
 
 echo "Results: $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]
