@@ -1374,7 +1374,7 @@ priority_resolution='{"repository":"owner/local","executionKind":"repository","m
 priority_source_local="$(todo_task_to_source_json "$priority_task" todo_local_mcp "$priority_resolution")"
 assert_eq "local Todo intake propagates priority=5 into normalized source metadata" "5" "$(jq -r '.priority' <<<"$priority_source_local")"
 assert_not_contains "local Todo prompt strips the root priority directive" "$(jq -r '.prompt' <<<"$priority_source_local")" "priority=5"
-assert_not_contains "local Todo prompt strips nested priority directives" "$(jq -r '.prompt' <<<"$priority_source_local")" "priority=5"
+assert_contains "local Todo prompt preserves nested step instructions after stripping queue metadata" "$(jq -r '.prompt' <<<"$priority_source_local")" "implement the nested step"
 assert_not_contains "local Todo source title strips queue metadata" "$(jq -r '.title' <<<"$priority_source_local")" "priority=5"
 priority_source_remote="$(todo_task_to_source_json "$priority_task" todo_remote_mcp "$priority_resolution")"
 assert_eq "remote Todo intake propagates the same priority=5" "5" "$(jq -r '.priority' <<<"$priority_source_remote")"
