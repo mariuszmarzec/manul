@@ -67,6 +67,10 @@ Duplicate submission claims are serialized in SQLite. A queued duplicate reuses 
 
 ### `manul-status.sh`
 
+Human-readable text output converts UTC timestamps to the machine's local timezone.
+The wide list labels the agent-start column `AGENT-STARTED (LOCAL)`; JSON output
+continues to expose the original UTC timestamp unchanged.
+
 ```bash
 manul-status.sh --status STATUS
 manul-status.sh --task TASK_ID
