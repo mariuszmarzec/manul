@@ -551,7 +551,8 @@ if [ "$LIST_MODE" = true ]; then
       [ ${#status} -le "$status_width" ] || status_width=${#status}
       [ ${#attempts} -le "$attempts_width" ] || attempts_width=${#attempts}
       [ ${#pre_execution_failures} -le "$pre_execution_failures_width" ] || pre_execution_failures_width=${#pre_execution_failures}
-      [ ${#agent_started_at} -le "$agent_started_at_width" ] || agent_started_at_width=${#agent_started_at}
+      agent_started_local="$(format_local_timestamp "$agent_started_at")"
+      [ ${#agent_started_local} -le "$agent_started_at_width" ] || agent_started_at_width=${#agent_started_local}
       [ ${#created} -le "$created_width" ] || created_width=${#created}
     done <<< "$RESULTS"
 
