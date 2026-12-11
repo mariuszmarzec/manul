@@ -104,10 +104,11 @@ echo
 #   sqlite3   - manul.db (native ext4 I/O, concurrent access)
 #   curl      - HTTP used by manul-comments-remove.sh
 #   python3   - lifecycle SQLite/JSON helpers and OpenCode stderr redaction
+#   flock     - shared poll/dispatch/daemon locking and safe administrative resets
 #   zsh       - loads the operator's ~/.zshrc for unattended Manul entrypoints
 # The configured automation.agentRuntime selects the one required agent binary.
 MISSING_DEPS=()
-for cmd in bash zsh git gh jq sqlite3 curl crontab python3; do
+for cmd in bash zsh git gh jq sqlite3 curl crontab python3 flock; do
     if ! command -v "$cmd" >/dev/null 2>&1; then
         MISSING_DEPS+=("$cmd")
     fi
@@ -117,7 +118,7 @@ if [ "${#MISSING_DEPS[@]}" -gt 0 ]; then
     echo "Install them before running this installer." >&2
     exit 1
 fi
-echo "Prerequisites OK: bash zsh git gh jq sqlite3 curl crontab python3"
+echo "Prerequisites OK: bash zsh git gh jq sqlite3 curl crontab python3 flock"
 echo
 
 # 2. Ensure runtime directory
