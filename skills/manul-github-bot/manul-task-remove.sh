@@ -66,7 +66,7 @@ read -r -p "Type exactly 'DELETE TASK $TASK_ID' to continue: " CONFIRM
 [[ "$CONFIRM" == "DELETE TASK $TASK_ID" ]] || { echo "Confirmation did not match; nothing changed."; exit 1; }
 
 mkdir -p "$MANUL_DIR/state/backups"
-STAMP="$(date -u '+%Y%m%dT%H%M%SZ')"
+STAMP="$(date -u '+%Y%m%dT%H%M%S%N')"
 BACKUP="$MANUL_DIR/state/backups/manul-before-task-remove-$STAMP.db"
 sqlite3 "$DB" ".timeout 10000" ".backup '$BACKUP'"
 [[ "$(sqlite3 "$BACKUP" 'PRAGMA integrity_check;')" == "ok" ]] || { rm -f "$BACKUP"; echo "Backup integrity check failed; nothing changed." >&2; exit 1; }
@@ -82,7 +82,6 @@ else
 fi
 CHANGES="$(sqlite3 -bail "$DB" <<SQL
 .timeout 10000
-PRAGMA busy_timeout=10000;
 BEGIN IMMEDIATE;
 $DELETE_OUTBOX_SQL
 DELETE FROM processed_comments
