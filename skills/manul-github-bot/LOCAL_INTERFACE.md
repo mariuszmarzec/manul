@@ -102,6 +102,32 @@ Example JSON shape:
 }
 ```
 
+## Remove one task
+
+### `manul-task-remove`
+
+Preview a single task removal (the default is read-only):
+
+```bash
+manul-task-remove TASK_ID
+```
+
+To execute it:
+
+```bash
+manul-task-remove TASK_ID --execute
+```
+
+Execution requires typing the exact confirmation `DELETE TASK TASK_ID`. Before
+changing the database, the command creates a SQLite backup and verifies its
+integrity. It removes the task row and its Todo result-outbox payloads while
+retaining the append-only `task_events` history (including the `TASK_PURGED`
+event). Tasks with children are rejected. Only `completed`, `failed`, and
+`stale` tasks are removable; active states, especially `delivery_pending`, are
+rejected so a pending Todo result is not silently discarded. This command does
+not delete conversation mappings, workspace files, or external GitHub/Todo
+records.
+
 ## Result
 
 ### `manul-result.sh`
