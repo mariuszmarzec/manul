@@ -1469,132 +1469,108 @@ start() {
     # Signal handler: stop all workers on termination
     local stopping=0
     handle_stop() {
-      if [ "$stopping" -eq 1 ]; then
-        return
-      fi
-      stopping=1
-      log "daemon received stop signal, terminating workers"
-      for wp in "${WORKER_PIDS[@]}"; do
-        kill -- "-$wp" 2>/dev/null || kill "$wp" 2>/dev/null || true
-      done
-      if [[ "${poller_pid:-}" =~ ^[1-9][0-9]*$ ]]; then
-        kill -- "-$poller_pid" 2>/dev/null || kill "$poller_pid" 2>/dev/null || true
-      fi
-      wait 2>/dev/null || true
-      rm -f "$PID_FILE" "$POLLER_PID_FILE"
-      flock -u 220 2>/dev/null || true
-      exec 220>&- 2>/dev/null || true
-      lc_log "DAEMON_STOP" "pid=$BASHPID"
-      exit 0
-    }
-    trap handle_stop TERM INT
+  local stop_wait_seconds="${MANUL_STOP_WAIT_SECONDS:-10}"
+  local pid="" poller_pid="" worker_pid="" process_pid="" process_state="" process_args=""
+  local -a managed_pids=() managed_groups=()
+  local attempt alive=0
 
-    # Stay alive as the long-lived daemon process, watching over workers
-    while true; do
-      # Wait for any consumer or the producer to exit so either can be recovered.
-      if [ ${#WORKER_PIDS[@]} -gt 0 ]; then
-        wait -n "${WORKER_PIDS[@]}" "$poller_pid" 2>/dev/null || true
-      else
-        wait "$poller_pid" 2>/dev/null || true
-      fi
-      # Check if we should stop
-      if [ "$stopping" -eq 1 ]; then
-        break
-      fi
-      # Restart any dead workers
-      local new_pids=()
-      for i in "${!WORKER_PIDS[@]}"; do
-if ! kill -0 "${WORKER_PIDS[$i]}" 2>/dev/null; then
-           log "worker $i died (pid=${WORKER_PIDS[$i]}), restarting"
-           setsid nohup "$DAEMON_SCRIPT_ABS" loop --worker="$i" --parent-pid="$master_pid" 220>&- >>"$LOG" 2>&1 &
-          worker_pid=$!
-          echo "$worker_pid" >"$MANUL_DIR/worker-$i.pid"
-          new_pids+=("$worker_pid")
-        else
-          new_pids+=("${WORKER_PIDS[$i]}")
-        fi
-      done
-      WORKER_PIDS=("${new_pids[@]}")
+  [[ "$stop_wait_seconds" =~ ^[0-9]+$ ]] && [ "$stop_wait_seconds" -ge 1 ] || {
+    echo "ERROR: MANUL_STOP_WAIT_SECONDS must be a positive integer" >&2
+    return 2
+  }
 
-      # The poller is supervised independently from the consumer pool.
-      if ! kill -0 "$poller_pid" 2>/dev/null; then
-        log "poller died (pid=$poller_pid), restarting"
-        lc_log "POLLER_RESTART" "previousPid=$poller_pid"
-        setsid nohup "$DAEMON_SCRIPT_ABS" loop --poller --parent-pid="$master_pid" 220>&- >>"$LOG" 2>&1 &
-        poller_pid=$!
-        echo "$poller_pid" >"$POLLER_PID_FILE"
-        log "restarted poller (pid=$poller_pid)"
-      fi
-    done
-  ) &
-  local daemon_pid=$!
-
-  # Parent: we release the lock and return.
-  flock -u 200
-  return 0
-}
-stop() {
-  # Lifecycle marker: this is an INTENTIONAL stop. Remove .enabled so the
-  # watchdog stops trying to restart the daemon (crash recovery never
-  # re-enables automation). Done before the early return so a "not running"
-  # answer still clears a stale marker left by a previous crash.
+  # Disable watchdog recovery before touching any process.
   rm -f "$MANUL_DIR/.enabled"
 
-  # Helpers can survive an old worker even if its PID marker has been removed.
-  # Reap heartbeat subtrees and isolated agent executors before stopping workers.
-  terminate_all_task_heartbeats
-  terminate_all_task_executors
+  # Stop detached task helpers first; these routines validate process identity
+  # and use bounded TERM -> KILL escalation for each task tree.
+  terminate_all_task_heartbeats || log "WARN: one or more task heartbeats could not be stopped"
+  terminate_all_task_executors || log "WARN: one or more task executors could not be stopped"
 
-  if [ ! -f "$PID_FILE" ]; then
-    # A crashed supervisor may have left its producer PID marker behind.
-    if [ -f "$POLLER_PID_FILE" ]; then
-      local orphan_poller_pid orphan_poller_cmdline
-      orphan_poller_pid="$(cat "$POLLER_PID_FILE" 2>/dev/null || true)"
-      if [[ "$orphan_poller_pid" =~ ^[1-9][0-9]*$ ]] && kill -0 "$orphan_poller_pid" 2>/dev/null; then
-        orphan_poller_cmdline="$(ps -ww -p "$orphan_poller_pid" -o command= 2>/dev/null || true)"
-        if [[ "$orphan_poller_cmdline" == *"manul-daemon.sh"* && "$orphan_poller_cmdline" == *"--poller"* ]]; then
-          kill -- "-$orphan_poller_pid" 2>/dev/null || kill "$orphan_poller_pid" 2>/dev/null || true
-        fi
-      fi
-      rm -f "$POLLER_PID_FILE"
+  pid="$(cat "$PID_FILE" 2>/dev/null || true)"
+  if [[ "$pid" =~ ^[1-9][0-9]*$ ]]; then
+    process_args="$(ps -ww -p "$pid" -o command= 2>/dev/null || true)"
+    if [[ "$process_args" == *manul-daemon.sh* ]]; then
+      managed_pids+=("$pid")
+      echo "Stopping Manul supervisor (pid=$pid)..."
+      kill -TERM "$pid" 2>/dev/null || true
+    else
+      log "WARN: ignoring stale/reused daemon PID $pid (command does not identify manul-daemon.sh)"
+      pid=""
     fi
-    echo "not running"
-    return 0
   fi
-  local pid
-  pid="$(cat "$PID_FILE")"
-  # Kill all worker processes
+
+  # Capture and validate every recorded worker/poller before signalling it.
   for pf in "$MANUL_DIR"/worker-*.pid; do
     [ -f "$pf" ] || continue
-    local wpid
-    wpid="$(cat "$pf" 2>/dev/null)"
-    if [ -n "$wpid" ]; then
-      # Worker is a setsid process-group leader. Terminate the whole group so
-      # an in-flight AgentExecutionController/OpenClaw process cannot survive
-      # a daemon restart and keep the singleton task lock occupied.
-      kill -- "-$wpid" 2>/dev/null || kill "$wpid" 2>/dev/null || true
-    fi
-    rm -f "$pf"
-  done
-  kill "$pid" 2>/dev/null
-  # The supervisor normally terminates the poller in its signal handler. Also
-  # reap its process group here in case shutdown races with supervisor exit.
-  if [ -f "$POLLER_PID_FILE" ]; then
-    local poller_pid
-    poller_pid="$(cat "$POLLER_PID_FILE" 2>/dev/null || true)"
-    if [[ "$poller_pid" =~ ^[1-9][0-9]*$ ]] && kill -0 "$poller_pid" 2>/dev/null; then
-      local poller_cmdline
-      poller_cmdline="$(ps -ww -p "$poller_pid" -o command= 2>/dev/null || true)"
-      if [[ "$poller_cmdline" == *"manul-daemon.sh"* && "$poller_cmdline" == *"--poller"* ]]; then
-        kill -- "-$poller_pid" 2>/dev/null || kill "$poller_pid" 2>/dev/null || true
+    worker_pid="$(cat "$pf" 2>/dev/null || true)"
+    [[ "$worker_pid" =~ ^[1-9][0-9]*$ ]] || continue
+    process_args="$(ps -ww -p "$worker_pid" -o command= 2>/dev/null || true)"
+    if [[ "$process_args" == *manul-daemon.sh* && "$process_args" == *loop* ]]; then
+      managed_pids+=("$worker_pid")
+      process_state="$(ps -o pgid= -p "$worker_pid" 2>/dev/null | tr -d '[:space:]')"
+      if [[ "$process_state" =~ ^[0-9]+$ ]] && [ "$process_state" = "$worker_pid" ]; then
+        managed_groups+=("$worker_pid")
+        kill -TERM -- "-$worker_pid" 2>/dev/null || true
+      else
+        kill -TERM "$worker_pid" 2>/dev/null || true
       fi
     fi
-    rm -f "$POLLER_PID_FILE"
+  done
+
+  poller_pid="$(cat "$POLLER_PID_FILE" 2>/dev/null || true)"
+  if [[ "$poller_pid" =~ ^[1-9][0-9]*$ ]]; then
+    process_args="$(ps -ww -p "$poller_pid" -o command= 2>/dev/null || true)"
+    if [[ "$process_args" == *manul-daemon.sh* && "$process_args" == *--poller* ]]; then
+      managed_pids+=("$poller_pid")
+      process_state="$(ps -o pgid= -p "$poller_pid" 2>/dev/null | tr -d '[:space:]')"
+      if [[ "$process_state" =~ ^[0-9]+$ ]] && [ "$process_state" = "$poller_pid" ]; then
+        managed_groups+=("$poller_pid")
+        kill -TERM -- "-$poller_pid" 2>/dev/null || true
+      else
+        kill -TERM "$poller_pid" 2>/dev/null || true
+      fi
+    fi
   fi
-  wait 2>/dev/null || true
-  rm -f "$PID_FILE"
-  lc_log "DAEMON_STOP" "pid=$pid"
-  echo "manul daemon stopped (pid $pid)"
+
+  # Do not report success merely because the PID file disappeared. Wait for
+  # the supervisor, producer and every consumer to actually exit.
+  for ((attempt=0; attempt<stop_wait_seconds*10; attempt++)); do
+    alive=0
+    for process_pid in "${managed_pids[@]}"; do
+      process_state="$(ps -o stat= -p "$process_pid" 2>/dev/null | awk 'NR==1 {print $1}')"
+      [ -n "$process_state" ] && [[ "$process_state" != Z* ]] && alive=1
+    done
+    [ "$alive" -eq 0 ] && break
+    sleep 0.1
+  done
+
+  if [ "$alive" -eq 1 ]; then
+    log "WARN: Manul processes still alive after TERM timeout; escalating to KILL"
+    for process_pid in "${managed_pids[@]}"; do
+      process_state="$(ps -o stat= -p "$process_pid" 2>/dev/null | awk 'NR==1 {print $1}')"
+      if [ -n "$process_state" ] && [[ "$process_state" != Z* ]]; then
+        kill -KILL "$process_pid" 2>/dev/null || true
+      fi
+    done
+    for worker_pid in "${managed_groups[@]}"; do
+      kill -KILL -- "-$worker_pid" 2>/dev/null || true
+    done
+  fi
+
+  # Verify shutdown independently of PID-file state.
+  sleep 0.2
+  for process_pid in "${managed_pids[@]}"; do
+    process_state="$(ps -o stat= -p "$process_pid" 2>/dev/null | awk 'NR==1 {print $1}')"
+    if [ -n "$process_state" ] && [[ "$process_state" != Z* ]]; then
+      echo "ERROR: Manul process $process_pid is still alive after TERM/KILL; preserving PID files" >&2
+      return 1
+    fi
+  done
+
+  rm -f "$PID_FILE" "$POLLER_PID_FILE" "$MANUL_DIR"/worker-*.pid
+  lc_log "DAEMON_STOP" "pid=${pid:-missing} verified=true"
+  echo "Manul daemon stopped; all recorded supervisor/worker/poller processes exited"
 }
 
 status() {
