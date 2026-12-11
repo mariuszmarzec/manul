@@ -1469,6 +1469,71 @@ start() {
     # Signal handler: stop all workers on termination
     local stopping=0
     handle_stop() {
+      if [ "$stopping" -eq 1 ]; then
+        return
+      fi
+      stopping=1
+      log "daemon received stop signal, terminating workers"
+      for wp in "${WORKER_PIDS[@]}"; do
+        kill -- "-$wp" 2>/dev/null || kill "$wp" 2>/dev/null || true
+      done
+      if [[ "${poller_pid:-}" =~ ^[1-9][0-9]*$ ]]; then
+        kill -- "-$poller_pid" 2>/dev/null || kill "$poller_pid" 2>/dev/null || true
+      fi
+      wait 2>/dev/null || true
+      rm -f "$PID_FILE" "$POLLER_PID_FILE"
+      flock -u 220 2>/dev/null || true
+      exec 220>&- 2>/dev/null || true
+      lc_log "DAEMON_STOP" "pid=$BASHPID"
+      exit 0
+    }
+    trap handle_stop TERM INT
+
+    # Stay alive as the long-lived daemon process, watching over workers
+    while true; do
+      # Wait for any consumer or the producer to exit so either can be recovered.
+      if [ ${#WORKER_PIDS[@]} -gt 0 ]; then
+        wait -n "${WORKER_PIDS[@]}" "$poller_pid" 2>/dev/null || true
+      else
+        wait "$poller_pid" 2>/dev/null || true
+      fi
+      # Check if we should stop
+      if [ "$stopping" -eq 1 ]; then
+        break
+      fi
+      # Restart any dead workers
+      local new_pids=()
+      for i in "${!WORKER_PIDS[@]}"; do
+if ! kill -0 "${WORKER_PIDS[$i]}" 2>/dev/null; then
+           log "worker $i died (pid=${WORKER_PIDS[$i]}), restarting"
+           setsid nohup "$DAEMON_SCRIPT_ABS" loop --worker="$i" --parent-pid="$master_pid" 220>&- >>"$LOG" 2>&1 &
+          worker_pid=$!
+          echo "$worker_pid" >"$MANUL_DIR/worker-$i.pid"
+          new_pids+=("$worker_pid")
+        else
+          new_pids+=("${WORKER_PIDS[$i]}")
+        fi
+      done
+      WORKER_PIDS=("${new_pids[@]}")
+
+      # The poller is supervised independently from the consumer pool.
+      if ! kill -0 "$poller_pid" 2>/dev/null; then
+        log "poller died (pid=$poller_pid), restarting"
+        lc_log "POLLER_RESTART" "previousPid=$poller_pid"
+        setsid nohup "$DAEMON_SCRIPT_ABS" loop --poller --parent-pid="$master_pid" 220>&- >>"$LOG" 2>&1 &
+        poller_pid=$!
+        echo "$poller_pid" >"$POLLER_PID_FILE"
+        log "restarted poller (pid=$poller_pid)"
+      fi
+    done
+  ) &
+  local daemon_pid=$!
+
+  # Parent: we release the lock and return.
+  flock -u 200
+  return 0
+}
+stop() {
   local stop_wait_seconds="${MANUL_STOP_WAIT_SECONDS:-10}"
   local pid="" poller_pid="" worker_pid="" process_pid="" process_state="" process_args=""
   local -a managed_pids=() managed_groups=()
@@ -1479,11 +1544,7 @@ start() {
     return 2
   }
 
-  # Disable watchdog recovery before touching any process.
   rm -f "$MANUL_DIR/.enabled"
-
-  # Stop detached task helpers first; these routines validate process identity
-  # and use bounded TERM -> KILL escalation for each task tree.
   terminate_all_task_heartbeats || log "WARN: one or more task heartbeats could not be stopped"
   terminate_all_task_executors || log "WARN: one or more task executors could not be stopped"
 
@@ -1495,12 +1556,11 @@ start() {
       echo "Stopping Manul supervisor (pid=$pid)..."
       kill -TERM "$pid" 2>/dev/null || true
     else
-      log "WARN: ignoring stale/reused daemon PID $pid (command does not identify manul-daemon.sh)"
+      log "WARN: ignoring stale/reused daemon PID $pid"
       pid=""
     fi
   fi
 
-  # Capture and validate every recorded worker/poller before signalling it.
   for pf in "$MANUL_DIR"/worker-*.pid; do
     [ -f "$pf" ] || continue
     worker_pid="$(cat "$pf" 2>/dev/null || true)"
@@ -1533,8 +1593,6 @@ start() {
     fi
   fi
 
-  # Do not report success merely because the PID file disappeared. Wait for
-  # the supervisor, producer and every consumer to actually exit.
   for ((attempt=0; attempt<stop_wait_seconds*10; attempt++)); do
     alive=0
     for process_pid in "${managed_pids[@]}"; do
@@ -1558,7 +1616,6 @@ start() {
     done
   fi
 
-  # Verify shutdown independently of PID-file state.
   sleep 0.2
   for process_pid in "${managed_pids[@]}"; do
     process_state="$(ps -o stat= -p "$process_pid" 2>/dev/null | awk 'NR==1 {print $1}')"
@@ -1568,8 +1625,6 @@ start() {
     fi
   done
 
-  # The PID table is not the final authority: verify the supervisor's
-  # lifetime lock is actually released before declaring shutdown complete.
   mkdir -p "$(dirname "$DAEMON_OWNER_LOCK_FILE")"
   exec 219>"$DAEMON_OWNER_LOCK_FILE"
   if ! flock -w 2 219; then
