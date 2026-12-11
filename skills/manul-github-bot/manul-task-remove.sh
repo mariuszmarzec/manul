@@ -74,20 +74,27 @@ chmod 600 "$BACKUP"
 
 # The BEFORE DELETE trigger appends TASK_PURGED to task_events. Keep that
 # audit trail, but remove pending/delivered Todo result payloads for this task.
-sqlite3 -bail "$DB" <<SQL
+OUTBOX_EXISTS="$(sqlite3 -readonly "$DB" "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='manul_todo_result_outbox';")"
+if [[ "$OUTBOX_EXISTS" == "1" ]]; then
+  DELETE_OUTBOX_SQL="DELETE FROM manul_todo_result_outbox WHERE taskId='$SAFE_ID';"
+else
+  DELETE_OUTBOX_SQL=""
+fi
+CHANGES="$(sqlite3 -bail "$DB" <<SQL
 .timeout 10000
 PRAGMA busy_timeout=10000;
 BEGIN IMMEDIATE;
-CREATE TEMP TABLE _manul_remove_guard AS
-  SELECT 1 AS ok FROM processed_comments
-  WHERE commentId='$SAFE_ID' AND status IN ('completed','failed','stale');
-SELECT CASE WHEN (SELECT COUNT(*) FROM _manul_remove_guard)=1
-  THEN 1 ELSE RAISE(ABORT, 'task changed or is no longer removable') END;
-DELETE FROM manul_todo_result_outbox WHERE taskId='$SAFE_ID'
-  AND EXISTS (SELECT 1 FROM sqlite_master WHERE type='table' AND name='manul_todo_result_outbox');
-DELETE FROM processed_comments WHERE commentId='$SAFE_ID';
+$DELETE_OUTBOX_SQL
+DELETE FROM processed_comments
+WHERE commentId='$SAFE_ID' AND status IN ('completed','failed','stale');
+SELECT changes();
 COMMIT;
 SQL
+)"
+if [[ "$CHANGES" != "1" ]]; then
+  echo "Task changed or is no longer removable; no task row was deleted. Backup retained at: $BACKUP" >&2
+  exit 1
+fi
 
 echo "Removed task '$TASK_ID'. Lifecycle history was retained."
 echo "Verified backup: $BACKUP"
