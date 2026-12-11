@@ -911,6 +911,7 @@ todo_task_to_source_json() {
     --argjson resolution "$resolution_json" \
     --argjson taskId "$task_id" \
     --argjson stepIds "$ids" \
+    --argjson priority "$priority" \
     --arg monitorId "$monitor_id" \
     '{
       taskSourceType:$type,
