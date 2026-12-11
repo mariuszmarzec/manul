@@ -104,18 +104,18 @@ Example JSON shape:
 
 ## Remove one task
 
-### `manul-task-remove`
+### `manul --task-remove`
 
 Preview a single task removal (the default is read-only):
 
 ```bash
-manul-task-remove TASK_ID
+manul --task-remove TASK_ID
 ```
 
 To execute it:
 
 ```bash
-manul-task-remove TASK_ID --execute
+manul --task-remove TASK_ID --execute
 ```
 
 Execution requires typing the exact confirmation `DELETE TASK TASK_ID`. Before
