@@ -400,18 +400,18 @@ test_status() {
     ALTER TABLE processed_comments ADD COLUMN preExecutionFailures INTEGER NOT NULL DEFAULT 0;
     ALTER TABLE processed_comments ADD COLUMN agentStartedAt TEXT;
     UPDATE processed_comments
-    SET preExecutionFailures=3, agentStartedAt='2026-10-30T14:00:00Z'
+    SET preExecutionFailures=3, agentStartedAt='2026-10-30 14:00:00'
     WHERE commentId='todo-local-status';
   "
   OUTPUT=$(MANUL_DIR="$MANUL_DIR" bash "$SCRIPT_DIR/manul-status.sh" --list --json 2>&1)
-  if printf '%s' "$OUTPUT" | jq -e 'any(.[]; .taskId == "todo-local-status" and .preExecutionFailures == 3 and .agentStartedAt == "2026-10-30T14:00:00Z")' >/dev/null 2>&1; then
+  if printf '%s' "$OUTPUT" | jq -e 'any(.[]; .taskId == "todo-local-status" and .preExecutionFailures == 3 and .agentStartedAt == "2026-10-30 14:00:00")' >/dev/null 2>&1; then
     pass "List JSON exposes pre-execution failures and agent start timestamp"
   else
     fail "List JSON exposes pre-execution failures and agent start timestamp" "preExecutionFailures=3 and agentStartedAt timestamp" "$OUTPUT"
   fi
 
   OUTPUT=$(MANUL_DIR="$MANUL_DIR" bash "$SCRIPT_DIR/manul-status.sh" todo-local-status --json 2>&1)
-  if printf '%s' "$OUTPUT" | jq -e '.preExecutionFailures == 3 and .agentStartedAt == "2026-10-30T14:00:00Z"' >/dev/null 2>&1; then
+  if printf '%s' "$OUTPUT" | jq -e '.preExecutionFailures == 3 and .agentStartedAt == "2026-10-30 14:00:00"' >/dev/null 2>&1; then
     pass "Single-task JSON exposes recovery diagnostics"
   else
     fail "Single-task JSON exposes recovery diagnostics" "preExecutionFailures=3 and agentStartedAt timestamp" "$OUTPUT"
