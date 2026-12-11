@@ -1568,8 +1568,20 @@ start() {
     fi
   done
 
+  # The PID table is not the final authority: verify the supervisor's
+  # lifetime lock is actually released before declaring shutdown complete.
+  mkdir -p "$(dirname "$DAEMON_OWNER_LOCK_FILE")"
+  exec 219>"$DAEMON_OWNER_LOCK_FILE"
+  if ! flock -w 2 219; then
+    echo "ERROR: daemon-owner lock is still held; refusing to report Manul stopped" >&2
+    exec 219>&-
+    return 1
+  fi
+  flock -u 219 || true
+  exec 219>&-
+
   rm -f "$PID_FILE" "$POLLER_PID_FILE" "$MANUL_DIR"/worker-*.pid
-  lc_log "DAEMON_STOP" "pid=${pid:-missing} verified=true"
+  lc_log "DAEMON_STOP" "pid=${pid:-missing} verified=true owner_lock_released=true"
   echo "Manul daemon stopped; all recorded supervisor/worker/poller processes exited"
 }
 
