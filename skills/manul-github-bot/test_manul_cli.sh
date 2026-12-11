@@ -400,38 +400,38 @@ test_status() {
     ALTER TABLE processed_comments ADD COLUMN preExecutionFailures INTEGER NOT NULL DEFAULT 0;
     ALTER TABLE processed_comments ADD COLUMN agentStartedAt TEXT;
     UPDATE processed_comments
-    SET preExecutionFailures=3, agentStartedAt='2026-10-30T14:00:00Z'
+    SET preExecutionFailures=3, agentStartedAt='2026-10-30 14:00:00'
     WHERE commentId='todo-local-status';
   "
   OUTPUT=$(MANUL_DIR="$MANUL_DIR" bash "$SCRIPT_DIR/manul-status.sh" --list --json 2>&1)
-  if printf '%s' "$OUTPUT" | jq -e 'any(.[]; .taskId == "todo-local-status" and .preExecutionFailures == 3 and .agentStartedAt == "2026-10-30T14:00:00Z")' >/dev/null 2>&1; then
+  if printf '%s' "$OUTPUT" | jq -e 'any(.[]; .taskId == "todo-local-status" and .preExecutionFailures == 3 and .agentStartedAt == "2026-10-30 14:00:00")' >/dev/null 2>&1; then
     pass "List JSON exposes pre-execution failures and agent start timestamp"
   else
     fail "List JSON exposes pre-execution failures and agent start timestamp" "preExecutionFailures=3 and agentStartedAt timestamp" "$OUTPUT"
   fi
 
   OUTPUT=$(MANUL_DIR="$MANUL_DIR" bash "$SCRIPT_DIR/manul-status.sh" todo-local-status --json 2>&1)
-  if printf '%s' "$OUTPUT" | jq -e '.preExecutionFailures == 3 and .agentStartedAt == "2026-10-30T14:00:00Z"' >/dev/null 2>&1; then
+  if printf '%s' "$OUTPUT" | jq -e '.preExecutionFailures == 3 and .agentStartedAt == "2026-10-30 14:00:00"' >/dev/null 2>&1; then
     pass "Single-task JSON exposes recovery diagnostics"
   else
     fail "Single-task JSON exposes recovery diagnostics" "preExecutionFailures=3 and agentStartedAt timestamp" "$OUTPUT"
   fi
 
-  OUTPUT=$(MANUL_DIR="$MANUL_DIR" bash "$SCRIPT_DIR/manul-status.sh" --list --wide 2>&1)
+  OUTPUT=$(TZ=Europe/Warsaw MANUL_DIR="$MANUL_DIR" bash "$SCRIPT_DIR/manul-status.sh" --list --wide 2>&1)
   if printf '%s' "$OUTPUT" | grep -q "PRE-EXEC" \
-    && printf '%s' "$OUTPUT" | grep -q "AGENT-STARTED" \
-    && printf '%s' "$OUTPUT" | grep -q "2026-10-30T14:00:00Z"; then
-    pass "Text list displays both recovery diagnostics"
+    && printf '%s' "$OUTPUT" | grep -q "AGENT-STARTED (LOCAL)" \
+    && printf '%s' "$OUTPUT" | grep -q "2026-10-30 15:00:00 CET"; then
+    pass "Wide text list converts UTC agent start time to local timezone"
   else
-    fail "Text list displays both recovery diagnostics" "PRE-EXEC, AGENT-STARTED and timestamp" "$OUTPUT"
+    fail "Wide text list converts UTC agent start time to local timezone" "PRE-EXEC, AGENT-STARTED (LOCAL), 2026-10-30 15:00:00 CET" "$OUTPUT"
   fi
 
-  OUTPUT=$(MANUL_DIR="$MANUL_DIR" bash "$SCRIPT_DIR/manul-status.sh" todo-local-status 2>&1)
+  OUTPUT=$(TZ=Europe/Warsaw MANUL_DIR="$MANUL_DIR" bash "$SCRIPT_DIR/manul-status.sh" todo-local-status 2>&1)
   if printf '%s' "$OUTPUT" | grep -q "preExecutionFailures: 3" \
-    && printf '%s' "$OUTPUT" | grep -q "agentStartedAt: 2026-10-30T14:00:00Z"; then
-    pass "Single-task text displays both recovery diagnostics"
+    && printf '%s' "$OUTPUT" | grep -q "agentStartedAt (local): 2026-10-30 15:00:00 CET"; then
+    pass "Single-task text converts UTC agent start time to local timezone"
   else
-    fail "Single-task text displays both recovery diagnostics" "both diagnostic fields" "$OUTPUT"
+    fail "Single-task text converts UTC agent start time to local timezone" "both diagnostics with local timestamp" "$OUTPUT"
   fi
 
   # Test 2: Filter by status
