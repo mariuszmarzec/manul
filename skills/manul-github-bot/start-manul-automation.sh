@@ -153,9 +153,16 @@ case "${1:-}" in
         # watchdog stops trying to restart the daemon. Done before the daemon
         # stop so a "not running" answer still clears a stale marker.
         rm -f "$MANUL_DIR/.enabled"
-        "$DAEMON" stop
+        if ! "$DAEMON" stop; then
+            log "ERROR: Manul daemon did not confirm a complete shutdown"
+            exit 1
+        fi
+        if "$DAEMON" status 2>/dev/null | grep -q '^running'; then
+            log "ERROR: Manul daemon is still running after stop"
+            exit 1
+        fi
         remove_watchdog_cron
-        log "Manul automation stopped"
+        log "Manul automation stopped (daemon shutdown verified)"
         ;;
     status)
         echo "=== Manul Automation Status ==="
