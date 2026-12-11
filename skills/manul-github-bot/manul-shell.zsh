@@ -99,7 +99,7 @@ manul-ensure-runtime() {
     fi
 }
 # Remove legacy aliases before defining the canonical functions.
-unalias manul manul-status manul-comments-remove manul-task-remove manul-monitor 2>/dev/null || true
+unalias manul manul-status manul-comments-remove manul-monitor 2>/dev/null || true
 
 # manul is the intentional lifecycle entrypoint.
 # With no arguments it starts Manul; explicit subcommands are passed through.
@@ -147,6 +147,12 @@ manul() {
         return $?
     fi
 
+    if [[ "$action" == "--task-remove" ]]; then
+        manul-ensure-runtime || return $?
+        "$MANUL_CANONICAL_DIR/manul-task-remove.sh" "$@"
+        return $?
+    fi
+
     if [[ "$action" == "--prompt" || "$action" == "--agent" || "$action" == "--timeout" || "$action" == "--json" || "$action" == "--help" || "$action" == "-h" ]]; then
         manul-ensure-runtime || return $?
         "$MANUL_CANONICAL_DIR/manul-query.sh" "$action" "$@"
@@ -161,6 +167,7 @@ manul() {
         start|stop|restart|status) ;;
         *)
             echo "Usage: manul [--start|--stop|--restart|--status|--update]" >&2
+            echo "       manul --task-remove TASK_ID [--execute]" >&2
             echo "       manul [--new=<name>|--remove=<name> [--yes]]" >&2
             echo "       manul [start|stop|restart|status|update]" >&2
             return 2
@@ -213,10 +220,6 @@ manul-comments-remove() {
     "$MANUL_CANONICAL_DIR/manul-comments-remove.sh" "$@"
 }
 
-manul-task-remove() {
-    manul-ensure-runtime || return $?
-    "$MANUL_CANONICAL_DIR/manul-task-remove.sh" "$@"
-}
 
 
 manul-monitor() {
