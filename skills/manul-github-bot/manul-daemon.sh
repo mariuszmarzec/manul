@@ -4406,6 +4406,36 @@ poll_once() {
   retry_pending_todo_result_updates || log "WARN: Todo result outbox retry cycle failed"
 }
 
+task_progress_summary() {
+  local prompt="${1:-}" summary="" limit=240 prefix remainder next_word
+  summary="$(printf '%s\n' "$prompt" | awk '
+    {
+      line=$0
+      sub(/^[[:space:]]+/, "", line)
+      sub(/[[:space:]]+$/, "", line)
+      if (line == "" || line == "## Todo task" ||
+          line == "## Ordered subtask steps" ||
+          line ~ /^\*\*Todo task ID:\*\*/) {
+        next
+      }
+      print line
+      exit
+    }
+  ')"
+  summary="$(printf '%s' "$summary" | tr '\r\n\t' ' ' | sed -E 's/[[:space:]]+/ /g; s/^ +//; s/ +$//')"
+  if [ "${#summary}" -gt "$limit" ]; then
+    prefix="${summary:0:$limit}"
+    if [[ "$prefix" == *" "* ]]; then
+      summary="${prefix% *}…"
+    else
+      remainder="${summary:$limit}"
+      next_word="${remainder%% *}"
+      summary="${prefix}${next_word}…"
+    fi
+  fi
+  printf '%s' "$summary"
+}
+
 task_execution_kind_from_context() {
   local context="${1:-}" kind="repository"
   if [ -n "$context" ]; then
@@ -6103,7 +6133,7 @@ TEAM_CHECKPOINT_PROTOCOL
      local TRIGGERER="$AUTHOR"
      local SOURCE_LINK="$COMMENT_URL"
      local TASK_SUMMARY
-     TASK_SUMMARY="$(printf '%s' "$TASK_PROMPT" | head -1 | cut -c1-80)"
+     TASK_SUMMARY="$(task_progress_summary "$TASK_PROMPT")"
      local start_conv_id
      start_conv_id="$(sqlite3 "$DB" "SELECT conversationId FROM processed_comments WHERE commentId='$safe_comment_id' LIMIT 1;" 2>/dev/null || echo "")"
      local start_event_data
