@@ -76,7 +76,7 @@ chmod 600 "$BACKUP"
 # audit trail, but remove pending/delivered Todo result payloads for this task.
 OUTBOX_EXISTS="$(sqlite3 -readonly "$DB" "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='manul_todo_result_outbox';")"
 if [[ "$OUTBOX_EXISTS" == "1" ]]; then
-  DELETE_OUTBOX_SQL="DELETE FROM manul_todo_result_outbox WHERE taskId='$SAFE_ID';"
+  DELETE_OUTBOX_SQL="DELETE FROM manul_todo_result_outbox WHERE taskId='$SAFE_ID' AND EXISTS (SELECT 1 FROM processed_comments WHERE commentId='$SAFE_ID' AND status IN ('completed','failed','stale'));"
 else
   DELETE_OUTBOX_SQL=""
 fi
