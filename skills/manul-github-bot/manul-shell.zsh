@@ -99,7 +99,7 @@ manul-ensure-runtime() {
     fi
 }
 # Remove legacy aliases before defining the canonical functions.
-unalias manul manul-status manul-comments-remove manul-monitor 2>/dev/null || true
+unalias manul manul-status manul-comments-remove manul-task-remove manul-monitor 2>/dev/null || true
 
 # manul is the intentional lifecycle entrypoint.
 # With no arguments it starts Manul; explicit subcommands are passed through.
@@ -211,6 +211,11 @@ manul-register-instance-status-command() {
 manul-comments-remove() {
     manul-ensure-runtime || return $?
     "$MANUL_CANONICAL_DIR/manul-comments-remove.sh" "$@"
+}
+
+manul-task-remove() {
+    manul-ensure-runtime || return $?
+    "$MANUL_CANONICAL_DIR/manul-task-remove.sh" "$@"
 }
 
 
