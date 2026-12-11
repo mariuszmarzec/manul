@@ -358,6 +358,23 @@ task_source_label() {
   esac
 }
 
+# Convert UTC timestamps (including timezone-less SQLite datetime values) to local time for human-readable output. JSON remains unchanged.
+format_local_timestamp() {
+  local value="$1"
+  [ -n "$value" ] || return 0
+  python3 -c '
+import datetime
+import sys
+value = sys.argv[1].strip()
+if value.endswith(("Z", "z")):
+    value = value[:-1] + "+00:00"
+parsed = datetime.datetime.fromisoformat(value.replace(" ", "T", 1))
+if parsed.tzinfo is None:
+    parsed = parsed.replace(tzinfo=datetime.timezone.utc)
+print(parsed.astimezone().strftime("%Y-%m-%d %H:%M:%S %Z"))
+' "$value" 2>/dev/null || printf '%s' "$value"
+}
+
 task_source_record_id() {
   local source_type="$1" source_id="$2"
   case "$source_type" in
@@ -506,7 +523,7 @@ if [ "$LIST_MODE" = true ]; then
     header_status="STATUS"
     header_attempts="ATTEMPTS"
     header_pre_execution_failures="PRE-EXEC"
-    header_agent_started_at="AGENT-STARTED"
+    header_agent_started_at="AGENT-STARTED (LOCAL)"
     header_created="CREATED"
 
     task_id_width=${#header_task_id}
@@ -565,6 +582,7 @@ if [ "$LIST_MODE" = true ]; then
       if [ "$issue" != "0" ]; then
         repo_reference="$repo#$issue"
       fi
+      agent_started_local="$(format_local_timestamp "$agent_started_at")"
       printf "%-*s  %-*s  %-*s  %-*s  %-*s  %-*s  %-*s  %-*s  %s\n" \
         "$task_id_width" "$tid" \
         "$repo_issue_width" "$repo_reference" \
@@ -573,7 +591,7 @@ if [ "$LIST_MODE" = true ]; then
         "$status_width" "$status" \
         "$attempts_width" "$attempts" \
         "$pre_execution_failures_width" "$pre_execution_failures" \
-        "$agent_started_at_width" "$agent_started_at" "$created"
+        "$agent_started_at_width" "$agent_started_local" "$created"
     done <<< "$RESULTS"
   else
     # Compact, terminal-friendly output is the default. Keep every row below
@@ -713,7 +731,7 @@ else
     [ -n "$parent" ] && echo "  parentTaskId:   $parent"
     echo "  attempts:       ${attempts:-0}"
     echo "  preExecutionFailures: ${pre_execution_failures:-0}"
-    [ -n "$agent_started_at" ] && echo "  agentStartedAt: $agent_started_at"
+    [ -n "$agent_started_at" ] && echo "  agentStartedAt (local): $(format_local_timestamp "$agent_started_at")"
     echo "  createdAt:      ${created:-}"
     [ -n "$started" ] && echo "  startedAt:      $started"
     [ -n "$worker" ] && echo "  workerId:       $worker"
