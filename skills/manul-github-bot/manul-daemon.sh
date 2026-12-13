@@ -2149,7 +2149,7 @@ publish_terminal_lifecycle_comment() {
     flock -u "$lock_fd" || true; exec {lock_fd}>&-; return 0
   fi
   task_status="$(sqlite3 -readonly "$DB" "SELECT status FROM processed_comments WHERE commentId='$safe_task_id' LIMIT 1;" 2>/dev/null || true)"
-  if [ "$task_status" = "killed" ] || [ -z "$task_status" ]; then
+  if [ "$task_status" = "killed" ]; then
     sqlite3 "$DB" "DELETE FROM manul_terminal_lifecycle_outbox WHERE taskId='$safe_task_id' AND attempt=$attempt AND eventType='$safe_event' AND postedAt IS NULL;" 2>>"$LOG" || true
     lc_log "TERMINAL_COMMENT_SUPPRESSED" "task=$task_id attempt=$attempt event=$event_type reason=task_killed"
     flock -u "$lock_fd" || true; exec {lock_fd}>&-; return 0
