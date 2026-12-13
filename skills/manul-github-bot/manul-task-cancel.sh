@@ -65,6 +65,16 @@ CREATE TABLE IF NOT EXISTS manul_control_commands (
 );
 INSERT OR IGNORE INTO manul_control_commands(commentId, repository, issueNumber, command, actor, status)
 VALUES('$safe_comment', '$safe_repo', $ISSUE, 'cancel', '$safe_actor', 'accepted');
+CREATE TRIGGER IF NOT EXISTS prevent_enqueue_cancelled_issue
+BEFORE INSERT ON processed_comments
+FOR EACH ROW
+WHEN NEW.issueNumber > 0 AND EXISTS (
+  SELECT 1 FROM task_cancellations
+  WHERE lower(repository)=lower(NEW.repository) AND issueNumber=NEW.issueNumber
+)
+BEGIN
+  SELECT RAISE(IGNORE);
+END;
 INSERT OR IGNORE INTO task_cancellations(repository, issueNumber, sourceCommentId, actor)
 VALUES('$safe_repo', $ISSUE, '$safe_comment', '$safe_actor');
 SELECT commentId
@@ -97,8 +107,8 @@ for task_id in $task_ids; do
 
   record="$(cat "$pid_file" 2>/dev/null || true)"
   IFS='|' read -r pid pgid started <<<"$record"
-  [[ "${pid:-}" =~ ^[2-9][0-9]*$ ]] || continue
-  [[ "${pgid:-}" =~ ^[2-9][0-9]*$ ]] || continue
+  [[ "${pid:-}" =~ ^[0-9]+$ ]] && [ "$pid" -gt 1 ] || continue
+  [[ "${pgid:-}" =~ ^[0-9]+$ ]] && [ "$pgid" -gt 1 ] || continue
   [ "$pgid" = "$pid" ] || continue
   [ -n "${started:-}" ] || continue
 
