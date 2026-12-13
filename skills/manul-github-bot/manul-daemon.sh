@@ -642,6 +642,35 @@ update_task_completion() {
   log "ERROR: Task $comment_id update failed (changes=$changes, previous=$current_status)"
   return 1
 }
+# Finish a worker after an operator-issued cancellation. The poller has already
+# committed status='cancelled' before signalling the isolated runtime, so neither
+# completion nor failure delivery may take place from this path.
+finish_cancelled_task() {
+  local comment_id="$1"
+  log "dispatch: task $comment_id was cancelled by an operator; skipping result delivery and retries"
+  lc_log "TASK_CANCELLED" "task=$comment_id repo=${REPO:-unknown}"
+  if [ -n "${PR_GUARD_DIR:-}" ] && [ -n "${WORKDIR:-}" ]; then
+    workspace_remove_proactive_pr_push_guard "$WORKDIR" "$PR_GUARD_DIR" || true
+    rm -rf -- "$PR_GUARD_DIR" 2>/dev/null || true
+  fi
+  archive_task_artifacts "$comment_id" "${STDOUT_FILE:-}" "${STDERR_FILE:-}" "${TASK_PROMPT_FILE:-}" || true
+  rm -f "${TASK_PROMPT_FILE:-}" "${STDOUT_FILE:-}" "${STDERR_FILE:-}"
+  stop_heartbeat "$comment_id"
+  if [ -n "${WORKSPACE_ID:-}" ]; then
+    workspace_release "$WORKSPACE_ID" "$comment_id" || log "WARN: workspace release after cancellation did not match task $comment_id"
+  fi
+  if [ "${TASK_EXECUTION_KIND:-repository}" = "repository" ] && [ -n "${REPO:-}" ]; then
+    release_task_repo_lock "$REPO"
+  fi
+  if [ "${TASK_EXECUTION_KIND:-}" = "report_only" ] && [ -n "${REPORT_ONLY_DIR:-}" ]; then
+    report_only_workspace_cleanup "$REPORT_ONLY_DIR" || true
+  fi
+  if [ "${TASK_EXECUTION_KIND:-}" = "answer" ] && [ -n "${ANSWER_DIR:-}" ]; then
+    answer_workspace_cleanup "$ANSWER_DIR" || true
+  fi
+  release_task_lock
+  set_activity "none" "idle"
+}
 # Finalization verification: ensure heartbeat and locks don't revert completion
 # FIX: Stop any lingering heartbeat BEFORE verifying finalization.
 # The old code compared heartbeat PID vs daemon PID and could fail when
@@ -6222,6 +6251,13 @@ TEAM_CHECKPOINT_PROTOCOL
      executor_output="$(cat "$executor_result_file" 2>/dev/null || true)"
      rm -f "$executor_pid_file" "$executor_result_file"
 
+     local post_executor_status
+     post_executor_status="$(sqlite3 "$DB" "SELECT status FROM processed_comments WHERE commentId='$safe_comment_id' LIMIT 1;" 2>/dev/null || true)"
+     if [ "$post_executor_status" = "cancelled" ]; then
+       finish_cancelled_task "$COMMENT_ID"
+       return 0
+     fi
+
      cd "$prev_dir" 2>/dev/null || log "WARN: failed to restore working directory"
 
 # Persist session id for continuation attempts
@@ -6422,6 +6458,13 @@ TEAM_CHECKPOINT_PROTOCOL
           local delivery_mode="implementation"
      if [ "$TASK_ACTION" = "VERIFY" ]; then delivery_mode="comment_only"; fi
      evaluate_task_completion "$REPO" "$ISSUE_NUM" "$COMMENT_ID" "$safe_comment_id" "$current_attempt" "$rc" "$STDOUT_FILE" "$DB" "$REPO_DIR" "$WORKDIR" "$CLAIM_TOKEN" "$INITIAL_HEAD" "$INITIAL_BRANCH" "$INITIAL_BASE_BRANCH" "$exec_summary" "$exec_failure_code" "$PR_HEAD_BRANCH" "" "$delivery_mode" "$TASK_SOURCE_TYPE" "$TASK_EXECUTION_KIND" "$TEAM_TASK_BRANCH" "$TASK_ACTION"
+
+    local post_evaluation_status
+    post_evaluation_status="$(sqlite3 "$DB" "SELECT status FROM processed_comments WHERE commentId='$safe_comment_id' LIMIT 1;" 2>/dev/null || true)"
+    if [ "$post_evaluation_status" = "cancelled" ]; then
+      finish_cancelled_task "$COMMENT_ID"
+      return 0
+    fi
 
     # A structured TASK_NEEDS_USER result pauses this task without entering the
     # worker failure/retry path. The daemon asks the user and then waits for an
