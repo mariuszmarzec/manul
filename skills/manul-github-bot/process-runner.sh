@@ -250,6 +250,41 @@ ProcessRunner.run() {
                             fi
                         fi
                     fi
+
+                    # Close the launch-vs-cancel race. If the poller committed
+                    # the tombstone after the pre-launch check but before this
+                    # PID record became visible, the poller may have observed
+                    # no runtime file. Re-check after publishing the exact
+                    # process identity and terminate only the verified group.
+                    if [ -n "$idle_runner_pid" ] && [ -n "$idle_registered_record" ] &&
+                       [ -n "\${MANUL_TASK_ID:-}" ] && [ -n "\${MANUL_TASK_DB:-}" ] &&
+                       [ -f "$MANUL_TASK_DB" ] && command -v sqlite3 >/dev/null 2>&1; then
+                        local post_register_task_status
+                        post_register_task_status="$(sqlite3 "$MANUL_TASK_DB" "SELECT status FROM processed_comments WHERE commentId='$(printf '%s' "$MANUL_TASK_ID" | sed "s/'/''/g")' LIMIT 1;" 2>/dev/null || true)"
+                        if [ "$post_register_task_status" = "cancelled" ]; then
+                            printf 'ProcessRunner: task %s was cancelled during process startup; stopping runtime group %s\n' "$MANUL_TASK_ID" "$idle_pgid" >>"$err_file"
+                            kill -TERM -- "-$idle_pgid" 2>/dev/null || true
+                            sleep 0.2
+                            local registered_pgid registered_started registered_state
+                            registered_pgid="$(ps -o pgid= -p "$idle_runner_pid" 2>/dev/null | tr -d '[:space:]' || true)"
+                            registered_started="$(ps -o lstart= -p "$idle_runner_pid" 2>/dev/null | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//' || true)"
+                            registered_state="$(ps -o stat= -p "$idle_runner_pid" 2>/dev/null | tr -d '[:space:]' || true)"
+                            if [ "$registered_pgid" = "$idle_pgid" ] &&
+                               [ "$registered_started" = "$idle_started" ] &&
+                               [ -n "$registered_state" ] &&
+                               [[ "$registered_state" != Z* ]] && [[ "$registered_state" != X* ]]; then
+                                kill -KILL -- "-$idle_pgid" 2>/dev/null || true
+                            fi
+                            wait "$idle_runner_pid" 2>/dev/null || true
+                            if [ "$(cat "$pid_file" 2>/dev/null || true)" = "$idle_registered_record" ]; then
+                                rm -f -- "$pid_file"
+                            fi
+                            idle_runner_pid=""
+                            idle_registered_record=""
+                            ProcessRunner_Rc=130
+                        fi
+                    fi
+
                     idle_last_progress="$(date +%s)"
                     idle_tool_started=""
                     idle_step_started=""
