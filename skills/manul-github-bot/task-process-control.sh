@@ -420,9 +420,16 @@ task_worker_marker_clear_if_released() {
 terminate_task_worker_for_task() {
   local worker_pid="$1" task_id="$2"
   local worker_args worker_pgid
-  local descendants=() process_pid attempt alive=0
+  local descendants=() process_pid attempt alive=0 marker marker_task_id
   [[ "$worker_pid" =~ ^[1-9][0-9]*$ ]] || return 0
-  if ! task_worker_owns_task "$worker_pid" "$task_id" && ! task_heartbeat_is_alive "$task_id" "$worker_pid"; then
+  marker="$(task_worker_marker_path "$worker_pid")"
+  if [ -f "$marker" ]; then
+    marker_task_id="$(cat "$marker" 2>/dev/null || true)"
+    if [ "$marker_task_id" != "$task_id" ]; then
+      log "worker stop skipped for task $task_id: worker $worker_pid is marked as executing another task (${marker_task_id:-unknown})"
+      return 0
+    fi
+  elif ! task_heartbeat_is_alive "$task_id" "$worker_pid"; then
     log "worker stop skipped for task $task_id: worker $worker_pid is no longer proven to own this task"
     return 0
   fi

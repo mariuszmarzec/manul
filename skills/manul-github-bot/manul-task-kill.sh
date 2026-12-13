@@ -137,8 +137,12 @@ fi
 # A worker marker exists from before the queued->running claim CAS. For
 # pre-marker installations, create it only when the heartbeat proves both the
 # exact worker PID and the exact Manul loop process.
-if [[ "$WORKER_PID" =~ ^[1-9][0-9]*$ ]] && task_heartbeat_is_alive "$TASK_ID" "$WORKER_PID"; then
-  printf '%s\n' "$TASK_ID" >"$(task_worker_marker_path "$WORKER_PID")"
+if [[ "$WORKER_PID" =~ ^[1-9][0-9]*$ ]]; then
+  WORKER_MARKER="$(task_worker_marker_path "$WORKER_PID")"
+  # Only synthesize a legacy marker when no newer task marker already exists.
+  if [[ ! -e "$WORKER_MARKER" ]] && task_heartbeat_is_alive "$TASK_ID" "$WORKER_PID"; then
+    printf '%s\n' "$TASK_ID" >"$WORKER_MARKER"
+  fi
 fi
 
 # Queued claims can be killed between the consumer's marker write and its DB
@@ -163,8 +167,11 @@ terminate_task_executor "$TASK_ID"
 # heartbeat identity fallback ensure the consumer PID cannot be confused with
 # a recycled PID or another worker.
 if [[ "$WORKER_PID" =~ ^[1-9][0-9]*$ ]]; then
-  if ! task_worker_owns_task "$WORKER_PID" "$TASK_ID" && task_heartbeat_is_alive "$TASK_ID" "$WORKER_PID"; then
-    printf '%s\n' "$TASK_ID" >"$(task_worker_marker_path "$WORKER_PID")"
+  if ! task_worker_owns_task "$WORKER_PID" "$TASK_ID"; then
+    WORKER_MARKER="$(task_worker_marker_path "$WORKER_PID")"
+    if [[ ! -e "$WORKER_MARKER" ]] && task_heartbeat_is_alive "$TASK_ID" "$WORKER_PID"; then
+      printf '%s\n' "$TASK_ID" >"$WORKER_MARKER"
+    fi
   fi
   terminate_task_heartbeat_for_claim "$TASK_ID" "$WORKER_PID" || log "WARN: heartbeat cleanup reported an error for $TASK_ID"
   terminate_task_worker_for_task "$WORKER_PID" "$TASK_ID" || log "ERROR: consumer worker cleanup reported an error for $TASK_ID"

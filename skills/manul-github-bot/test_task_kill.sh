@@ -4,7 +4,7 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 TEST_DIR="$(mktemp -d)"
-trap 'if [[ -n "${WORKER_PID:-}" ]]; then kill -KILL "$WORKER_PID" 2>/dev/null || true; wait "$WORKER_PID" 2>/dev/null || true; fi; rm -rf "$TEST_DIR"' EXIT
+trap 'for pid in "${WORKER_PID:-}" "${OTHER_WORKER_PID:-}"; do if [[ -n "$pid" ]]; then kill -KILL "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; fi; done; rm -rf "$TEST_DIR"' EXIT
 
 export HOME="$TEST_DIR/home"
 export MANUL_DIR="$HOME/.manul"
@@ -116,6 +116,25 @@ wait "$WORKER_PID" 2>/dev/null || true
 WORKER_PID=""
 pass "force kill terminates only the owning consumer worker"
 assert_eq "2" "$(grep -c 'TASK_KILLED' "$LIFECYCLE_LOG")" "both operator kills are written to lifecycle log"
+
+# A stale DB workerPid must not allow an old heartbeat to kill a consumer that
+# has already moved on to another task. The live task marker is authoritative.
+sqlite3 "$DB" "INSERT INTO processed_comments(commentId,repository,issueNumber,status,attempts,workerPid,claimToken) VALUES ('running-stale-owner','owner/repo',4,'running',1,0,'old-worker-token');"
+bash "$FAKE_DAEMON" loop --worker=18 &
+OTHER_WORKER_PID=$!
+sleep 0.1
+printf '%s\n' another-task >"$MANUL_STATE_DIR/worker-$OTHER_WORKER_PID.task"
+sqlite3 "$DB" "UPDATE processed_comments SET workerPid=$OTHER_WORKER_PID WHERE commentId='running-stale-owner';"
+bash "$SCRIPT_DIR/manul-task-kill.sh" running-stale-owner --reason "stale PID must not stop another task" >/dev/null
+assert_eq killed "$(sqlite3 "$DB" "SELECT status FROM processed_comments WHERE commentId='running-stale-owner';")" "stale ownership claim is still force-killed"
+if ! task_process_is_running "$OTHER_WORKER_PID"; then
+  fail "force kill stopped a consumer now marked as running another task"
+fi
+assert_eq another-task "$(cat "$MANUL_STATE_DIR/worker-$OTHER_WORKER_PID.task")" "unrelated worker task marker is preserved"
+kill -TERM "$OTHER_WORKER_PID" 2>/dev/null || true
+wait "$OTHER_WORKER_PID" 2>/dev/null || true
+OTHER_WORKER_PID=""
+pass "force kill never terminates a worker whose marker belongs to another task"
 
 bash "$SCRIPT_DIR/manul-task-kill.sh" queued-kill >/dev/null
 if bash "$SCRIPT_DIR/manul-task-kill.sh" completed-keep >/dev/null 2>&1; then
