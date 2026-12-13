@@ -747,7 +747,7 @@ todo_task_priority() {
       then ($values[0] | tonumber)
       else error("Todo task has an invalid or conflicting priority directive (expected one priority=1..5)")
       end
-  ' <<<"$1"
+  ' <<<"$1" || return 1
 }
 
 todo_task_prompt() {
