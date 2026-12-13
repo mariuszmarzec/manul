@@ -39,6 +39,7 @@ CREATE TABLE processed_comments (
   processedAt TEXT,
   heartbeatAt TEXT,
   leaseExpiresAt TEXT,
+  nextAttemptAt TEXT,
   workerPid INTEGER,
   claimToken TEXT,
   agentStartedAt TEXT,
