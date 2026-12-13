@@ -221,8 +221,18 @@ ProcessRunner.run() {
                         mkdir -p "$(dirname -- "$pid_file")" || ProcessRunner_Rc=127
                         idle_pgid="$(ps -o pgid= -p "$idle_runner_pid" 2>/dev/null | tr -d '[:space:]' || true)"
                         idle_started="$(ps -o lstart= -p "$idle_runner_pid" 2>/dev/null | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//' || true)"
-                        if [ "$idle_pgid" != "$idle_runner_pid" ] || [ -z "$idle_started" ] || [ "${ProcessRunner_Rc:-}" = "127" ]; then
-                            printf '%s\n' "ProcessRunner: could not safely register the isolated runtime process group; stopping it" >>"$err_file"
+                        if [ "${ProcessRunner_Rc:-}" = "127" ]; then
+                            printf '%s\n' "ProcessRunner: could not prepare the isolated runtime PID record" >>"$err_file"
+                            kill -TERM -- "-$idle_runner_pid" 2>/dev/null || true
+                            wait "$idle_runner_pid" 2>/dev/null || true
+                            idle_runner_pid=""
+                        elif [ -z "$idle_pgid" ] && ! kill -0 "$idle_runner_pid" 2>/dev/null; then
+                            # Very short commands may finish before ps can
+                            # inspect the background PID. No live process group
+                            # remains to cancel, so preserve the real exit code.
+                            idle_registered_record=""
+                        elif [ "$idle_pgid" != "$idle_runner_pid" ] || [ -z "$idle_started" ]; then
+                            printf '%s\n' "ProcessRunner: could not safely verify the isolated runtime process group; stopping it" >>"$err_file"
                             kill -TERM -- "-$idle_runner_pid" 2>/dev/null || true
                             wait "$idle_runner_pid" 2>/dev/null || true
                             idle_runner_pid=""
