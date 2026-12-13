@@ -34,6 +34,13 @@ if [ -z "$CTX_FILE" ] || [ ! -f "$CTX_FILE" ]; then
   exit 2
 fi
 
+# Carry the durable task identity through every adapter/ProcessRunner call.
+TASK_ID="$(jq -r '.taskId // .task_id // empty' "$CTX_FILE" 2>/dev/null || true)"
+if [ -n "$TASK_ID" ]; then
+  export MANUL_TASK_ID="$TASK_ID"
+  export MANUL_TASK_DB="$MANUL_DB"
+fi
+
 if [ -n "$PID_FILE" ]; then
   mkdir -p "$(dirname "$PID_FILE")"
   printf '%s\n' "$BASHPID" > "$PID_FILE"
