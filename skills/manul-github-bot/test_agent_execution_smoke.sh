@@ -116,10 +116,15 @@ export OPENCLAW_BIN="$FAKE_BIN/openclaw"
 export SMOKE_PROOF_FILE="$PROOF_FILE"
 export PATH="$FAKE_BIN:$PATH"
 
-# Require the production daemon to close its dispatcher-lock descriptor before
-# launching the isolated executor.
-if ! grep -Fq 'setsid --wait "$DAEMON_SCRIPT_DIR/agent-task-runner.sh" "$EXEC_CTX_FILE" "$executor_pid_file" 210>&-' "$SCRIPT_DIR/manul-daemon.sh"; then
-  echo "FAIL: daemon must close dispatcher lock FD 210 before launching the isolated executor" >&2
+# The daemon delegates task runner startup to the shared task-control
+# helper. Verify both the production dispatch call and the helper's inherited
+# lock descriptor closure: the dispatcher lock must never leak to an executor.
+if ! grep -Fq 'task_launch_runner "$DB" "$COMMENT_ID" "$CLAIM_TOKEN" "$CURRENT_WORKER_PID"' "$SCRIPT_DIR/manul-daemon.sh"; then
+  echo "FAIL: daemon must use the claim-gated task runner launcher" >&2
+  exit 1
+fi
+if ! grep -Fq 'setsid --wait "$runner_script" "$context_file" "$pid_file" 210>&- 218>&-' "$SCRIPT_DIR/task-process-control.sh"; then
+  echo "FAIL: task runner launcher must close dispatcher and task-control lock FDs" >&2
   exit 1
 fi
 if ! grep -Fq -- '--arg agent "${AGENT:-}"' "$SCRIPT_DIR/manul-daemon.sh"; then
