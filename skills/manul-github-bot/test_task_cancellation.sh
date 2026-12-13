@@ -107,6 +107,47 @@ set -e
 [ ! -e "$marker" ] || fail "ProcessRunner launched a subprocess after cancellation"
 pass "ProcessRunner refuses new subprocess launches after cancellation"
 
+# Reproduce cancellation landing between ProcessRunner's first status check
+# and publication of its task-scoped PID record. Either the cancel helper sees
+# the newly published record, or ProcessRunner's post-registration check sees
+# the tombstone and stops the group itself.
+sqlite3 "$DB" "INSERT INTO processed_comments(commentId, repository, issueNumber, status) VALUES ('cancel-race', 'owner/repo', 193, 'running');"
+race_pid_file="$(MANUL_DIR="$MANUL_DIR" bash -c 'source "$1/manul-paths.sh"; manul_task_file_path "$MANUL_TASKS_DIR" cancel-race runtime.pid' _ "$SCRIPT_DIR")"
+(
+  MANUL_TASK_ID=cancel-race MANUL_TASK_DB="$DB" MANUL_DIR="$MANUL_DIR" \
+  bash -c '
+    set -euo pipefail
+    source "$1/manul-paths.sh"
+    source "$1/process-runner.sh"
+    ProcessRunner_TmpStdout="$3/cancel-race.stdout"
+    ProcessRunner_TmpStderr="$3/cancel-race.stderr"
+    ProcessRunner.run --idle-timeout 30 --pid-file "$2" --cwd "$3" -- sh -c "exec sleep 60"
+  ' _ "$SCRIPT_DIR" "$race_pid_file" "$TEST_DIR"
+) >"$TEST_DIR/cancel-race.result" 2>&1 &
+race_runner_pid=$!
+for _ in {1..100}; do
+  [ -s "$race_pid_file" ] && break
+  kill -0 "$race_runner_pid" 2>/dev/null || break
+  sleep 0.02
+done
+[ -s "$race_pid_file" ] || fail "runtime PID record did not appear during cancellation race"
+race_record="$(cat "$race_pid_file")"
+race_leader="\${race_record%%|*}"
+race_group="$(printf '%s' "$race_record" | cut -d'|' -f2)"
+bash "$SCRIPT_DIR/manul-task-cancel.sh" \
+  --db "$DB" --runtime-dir "$MANUL_DIR" --repo owner/repo --issue 193 \
+  --comment-id 90002 --actor operator >/dev/null
+set +e
+wait "$race_runner_pid"
+race_runner_rc=$?
+set -e
+[ "$(sqlite3 "$DB" "SELECT status FROM processed_comments WHERE commentId='cancel-race';")" = "cancelled" ] || fail "race cancellation tombstone was lost"
+if ps -eo pgid=,stat= | awk -v target="$race_group" '$1 == target && $2 !~ /^[ZX]/ { found=1 } END { exit(found ? 0 : 1) }'; then
+  fail "runtime group survived cancellation race (leader=$race_leader rc=$race_runner_rc)"
+fi
+[ ! -e "$race_pid_file" ] || fail "runtime PID record remained after race cancellation"
+pass "cancel racing with ProcessRunner startup cannot leave a runtime group alive"
+
 # Poller order is a safety invariant: cancellation handling must precede the
 # closed/merged issue filters in the ordinary issue-comment loop.
 poll_source="$(cat "$SCRIPT_DIR/poll.sh")"
