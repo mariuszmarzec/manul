@@ -16,7 +16,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-TERMINAL = {"completed", "failed", "skipped", "cancelled"}
+TERMINAL = {"completed", "failed", "skipped", "cancelled", "killed"}
 SUPPORTED_PROVIDERS = {"github_issues", "todo_local_mcp", "todo_remote_mcp"}
 
 
@@ -159,7 +159,7 @@ def task_execution(db: sqlite3.Connection, provider: str, source_id: str) -> dic
     if row is None:
         return {"status": "pending"}
     status = row["status"]
-    if status not in {"completed", "failed", "stale", "blocked_user", "queued", "running", "waiting_children", "skipped", "cancelled"}:
+    if status not in {"completed", "failed", "stale", "blocked_user", "queued", "running", "waiting_children", "skipped", "cancelled", "killed"}:
         normalized = "pending"
     elif status == "waiting_children":
         normalized = "waiting"
@@ -255,6 +255,8 @@ def completion_guard(args: argparse.Namespace) -> int:
                     item_status = "completed"
                 elif any(status == "failed" for status in executions) and all(status in TERMINAL for status in executions):
                     item_status = "failed"
+                elif any(status == "killed" for status in executions) and all(status in TERMINAL for status in executions):
+                    item_status = "killed"
                 elif any(status == "blocked_user" for status in executions):
                     item_status = "waiting_user"
                 elif all(status in TERMINAL for status in executions):
@@ -264,7 +266,7 @@ def completion_guard(args: argparse.Namespace) -> int:
             item["status"] = item_status
             if item_status not in TERMINAL:
                 all_terminal = False
-            if item_status in {"failed", "cancelled"}:
+            if item_status in {"failed", "cancelled", "killed"}:
                 item_failures = True
 
         data = state.get("data")
@@ -318,7 +320,7 @@ def completion_guard(args: argparse.Namespace) -> int:
         should_requeue = bool(pending) or all_terminal
         action = "queued" if should_requeue else "parked"
         if should_requeue:
-            phase = "replanning" if item_failures or any(event.get("status") in {"failed", "cancelled"} for event in pending) else "integration"
+            phase = "replanning" if item_failures or any(event.get("status") in {"failed", "cancelled", "killed"} for event in pending) else "integration"
             state["status"], state["phase"] = "active", phase
         else:
             phase = "waiting_children"
@@ -421,6 +423,10 @@ def reconcile(args: argparse.Namespace) -> int:
                         status in TERMINAL for status in executions
                     ):
                         item_status = "failed"
+                    elif any(status == "killed" for status in executions) and all(
+                        status in TERMINAL for status in executions
+                    ):
+                        item_status = "killed"
                     elif any(status == "blocked_user" for status in executions):
                         item_status = "waiting_user"
                     elif all(status in TERMINAL for status in executions):
@@ -480,7 +486,7 @@ def reconcile(args: argparse.Namespace) -> int:
                 # batched into a single parent run.
                 state["status"] = "active"
                 pending_failure = any(
-                    isinstance(event, dict) and event.get("status") in {"failed", "cancelled"}
+                    isinstance(event, dict) and event.get("status") in {"failed", "cancelled", "killed"}
                     for event in pending_events
                 )
                 phase = "replanning" if pending_failure else "integration"

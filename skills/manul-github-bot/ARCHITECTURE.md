@@ -197,6 +197,8 @@ running
   |
   +--> completed
   |
+  +--> killed (terminal; never retried or recovered)
+  |
   +--> failed
   |
   +--> blocked_user
@@ -205,6 +207,15 @@ running
 ```
 
 The daemon claims queued tasks, assigns worker ownership, starts a heartbeat, executes the agent, verifies the execution result, and performs terminal state transitions.
+
+The operator can force-kill a queued or active task with `manul --task-kill TASK_ID`.
+The kill path atomically revokes the SQLite claim and lease, serializes against
+preflight/executor startup with a task-scoped lock, terminates the owning worker
+and detached runner process trees, and cancels pending result-delivery outbox
+records. A database trigger makes `killed` terminal: retry, watchdog and worker
+finalization paths cannot move it back to a runnable state. The append-only
+event ledger records `TASK_KILLED`; killed rows are retained with other terminal
+tasks. Child tasks are independent and are not implicitly killed.
 
 SQLite is the authoritative task state. Files such as logs, PID markers and transient execution output are operational artifacts, not alternative sources of truth.
 

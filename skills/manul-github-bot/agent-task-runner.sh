@@ -27,6 +27,7 @@ source "$SCRIPT_DIR/manul-paths.sh"
 source "$SCRIPT_DIR/process-runner.sh"
 source "$SCRIPT_DIR/agent-executor.sh"
 source "$SCRIPT_DIR/agent-execution-controller.sh"
+source "$SCRIPT_DIR/task-process-control.sh"
 
 CTX_FILE="${1:-}"
 if [ -z "$CTX_FILE" ] || [ ! -f "$CTX_FILE" ]; then
@@ -37,6 +38,20 @@ fi
 if [ -n "$PID_FILE" ]; then
   mkdir -p "$(dirname "$PID_FILE")"
   printf '%s\n' "$BASHPID" > "$PID_FILE"
+fi
+
+# Standard task contexts carry the DB claim identity. A revoked claim means
+# this runner must never invoke the model/runtime, even if it was spawned by a
+# worker that was concurrently force-killed.
+TASK_ID="$(jq -r '.taskId // empty' "$CTX_FILE" 2>/dev/null || true)"
+TASK_DB="$(jq -r '.database // empty' "$CTX_FILE" 2>/dev/null || true)"
+TASK_CLAIM_TOKEN="$(jq -r '.claimToken // empty' "$CTX_FILE" 2>/dev/null || true)"
+TASK_WORKER_PID="$(jq -r '.workerPid // 0' "$CTX_FILE" 2>/dev/null || true)"
+if [ -n "$TASK_ID" ] && [ -n "$TASK_DB" ] && [ -n "$TASK_CLAIM_TOKEN" ] &&
+   [[ "$TASK_WORKER_PID" =~ ^[1-9][0-9]*$ ]] &&
+   ! task_claim_is_current "$TASK_DB" "$TASK_ID" "$TASK_CLAIM_TOKEN" "$TASK_WORKER_PID"; then
+  printf '{"status":"CANCELLED","summary":"Task claim was revoked before the agent runtime started."}\n'
+  exit 0
 fi
 
 AgentExecutionController.execute "$CTX_FILE"

@@ -523,6 +523,15 @@ The daemon verifies this marker against GitHub before accepting completion.
 
 Lifecycle comments are separate daemon responsibilities.
 
+## Force-kill a task
+
+Use `manul --task-kill TASK_ID` for an irreversible operator stop. It changes
+the task to terminal `killed`, revokes its claim/lease, terminates the owning
+worker and task runner trees, cancels pending delivery payloads, and prevents
+watchdog/retry/finalization code from re-queuing the task. An optional
+`--reason TEXT` is retained in the task result summary. Child tasks are not
+implicitly killed.
+
 ## Queue reset and source replay
 
 Use `manul-queue-reset.sh --dry-run` to inspect replayable unfinished tasks. The normal `manul-queue-reset.sh --execute` mode asks for `RESET QUEUE`, creates a verified SQLite backup, removes replayable `queued`, `failed`, and `stale` task records plus their trigger-message dedupe rows, and invokes `poll.sh` once. It preserves running/completed/blocked/manual task rows, conversation mappings, workspace state, and the install baseline.
@@ -763,7 +772,8 @@ history. See `MONITORS.md` for the complete contract.
 | `manul-pr-watcher.sh` | Discover and deduplicate proactive PR comments/replies without a task-source dependency |
 | `manul-monitor.sh` / `manul-monitor.py` | Manage monitor definitions, schedule detached runs, deduplicate events and publish outputs |
 | `manul-result-feedback.sh` | Publish structured task lifecycle/result events |
-| `manul-result.sh` | Read completed/failed task results |
+| `manul-result.sh` | Read completed/failed/killed task results |
+| `manul-task-kill.sh` | Force-kill one queued or active task and stop its worker/runner processes |
 | `manul-status.sh` | Inspect task state, logs and durable lifecycle event history |
 | `manul-doctor.py` | Run read-only health checks for runtime, processes, SQLite, event store, workspaces and task leases |
 | `manul-submit.sh` | Submit local tasks |

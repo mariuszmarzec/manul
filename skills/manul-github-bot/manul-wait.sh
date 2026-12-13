@@ -93,6 +93,15 @@ while [ "$elapsed" -lt "$TIMEOUT" ]; do
         fi
         exit 0
         ;;
+      killed)
+        output="$(jq -nc --arg taskId "$TASK_ID" '{taskId:$taskId,status:"killed",message:"Task was force-killed and will not be retried automatically"}')"
+        if [ "$JSON_OUTPUT" = true ]; then
+          echo "$output" | jq .
+        else
+          echo "Task $TASK_ID was force-killed"
+        fi
+        exit 1
+        ;;
       failed)
         output="{\"taskId\": \"$TASK_ID\", \"status\": \"failed\"}"
         if [ "$JSON_OUTPUT" = true ]; then

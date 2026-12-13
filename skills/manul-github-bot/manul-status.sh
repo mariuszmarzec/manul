@@ -16,7 +16,7 @@
 #   --event-since D   Inclusive lifecycle event start time (ISO-8601; date-only is UTC midnight)
 #   --event-until D   Inclusive lifecycle event end time (ISO-8601; date-only is UTC midnight)
 #   --limit N         Maximum lifecycle events to show (default: 100; max: 1000)
-#   --status S       Filter by status (queued, running, waiting_children, blocked_user, delivery_pending, completed, failed, stale)
+#   --status S       Filter by status (queued, running, waiting_children, blocked_user, delivery_pending, completed, failed, stale, killed)
 #   --log            Show daemon.log instead of task status
 #   --tail N         Number of log lines to show (default: 100)
 #   --tail=N         Same as --tail N
@@ -46,7 +46,7 @@
 #   {
 #     "taskId": "string",
 #     "conversationId": "string",
-#     "status": "queued|running|waiting_children|blocked_user|delivery_pending|completed|failed|stale",
+#     "status": "queued|running|waiting_children|blocked_user|delivery_pending|completed|failed|stale|killed",
 #     "repo": "string",
 #     "issue": number,
 #     "attempts": number,
@@ -422,9 +422,9 @@ if [ "$LIST_MODE" = true ]; then
       WHERE_CLAUSE="WHERE status='$(sql_escape "$FILTER_STATUS")' AND COALESCE(processedAt, createdAt) >= datetime('now', '-$local_retention_days days')"
     fi
   elif [ "$HISTORY_MODE" = true ]; then
-    WHERE_CLAUSE="WHERE status IN ('completed', 'failed', 'stale') AND COALESCE(processedAt, createdAt) >= datetime('now', '-$local_retention_days days')"
+    WHERE_CLAUSE="WHERE status IN ('completed', 'failed', 'stale', 'killed') AND COALESCE(processedAt, createdAt) >= datetime('now', '-$local_retention_days days')"
   else
-    WHERE_CLAUSE="WHERE (status IN ('queued', 'running', 'waiting_children', 'blocked_user', 'delivery_pending') OR (status IN ('completed', 'failed', 'stale') AND COALESCE(processedAt, createdAt) >= datetime('now', '-$local_retention_days days')))"
+    WHERE_CLAUSE="WHERE (status IN ('queued', 'running', 'waiting_children', 'blocked_user', 'delivery_pending') OR (status IN ('completed', 'failed', 'stale', 'killed') AND COALESCE(processedAt, createdAt) >= datetime('now', '-$local_retention_days days')))"
   fi
 
   # Source columns were added with task-source support. Keep status readable
@@ -631,6 +631,7 @@ if [ "$LIST_MODE" = true ]; then
         running) short_status="RUNNING" ;;
         failed) short_status="FAILED" ;;
         stale) short_status="STALE" ;;
+        killed) short_status="KILLED" ;;
         *) short_status="$status" ;;
       esac
 

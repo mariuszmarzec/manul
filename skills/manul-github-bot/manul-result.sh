@@ -19,7 +19,7 @@
 #   {
 #     "taskId": "string",
 #     "conversationId": "string",
-#     "status": "completed|failed",
+#     "status": "completed|failed|killed",
 #     "success": boolean,
 #     "summary": "string|null",
 #     "changedFiles": ["string"]|null,
@@ -73,7 +73,7 @@ RESULT="$(sqlite3 "$DB" "
   SELECT commentId, status, conversationId, attempts, processedAt,
          prompt, COALESCE(resultSummary, context) as summary_data
   FROM processed_comments
-  WHERE commentId='$ESCAPED_TASK_ID' AND status IN ('completed', 'failed', 'blocked_user');
+  WHERE commentId='$ESCAPED_TASK_ID' AND status IN ('completed', 'failed', 'blocked_user', 'killed');
 " 2>/dev/null)" || {
   echo "Error: Failed to query task result" >&2
   exit 1
@@ -102,6 +102,8 @@ else
 fi
 if [ "$status" = "blocked_user" ]; then
   ERROR="${summary_data:-"Task is blocked waiting for user input"}"
+elif [ "$status" = "killed" ]; then
+  ERROR="${summary_data:-"Task was force-killed by the operator and will not be retried"}"
 fi
 
 if [ "$OUTPUT_FORMAT" = "json" ]; then

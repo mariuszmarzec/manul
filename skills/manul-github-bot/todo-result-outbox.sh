@@ -71,7 +71,7 @@ todo_result_outbox_is_delivered() {
 retry_pending_todo_result_updates() {
   local only_task_id="${1:-}" only_source_type="${2:-}" only_source_id="${3:-}" only_status="${4:-}"
   local lock_path lock_fd where_sql rows row row_id task_id source_type source_id result_status summary
-  local delivery_receipt delivery_rc delivery_error previous_attempts delay safe_error transaction
+  local delivery_receipt delivery_rc delivery_error previous_attempts delay safe_error transaction task_state
   ensure_todo_result_outbox_table || return 1
   mkdir -p "$MANUL_DIR/state" || return 1
   lock_path="$MANUL_DIR/state/todo-result-outbox.lock"
@@ -95,6 +95,9 @@ retry_pending_todo_result_updates() {
         SELECT 1 FROM processed_comments p
         WHERE p.commentId=manul_todo_result_outbox.taskId AND p.status='delivery_pending'
       ))
+    ) AND EXISTS (
+      SELECT 1 FROM processed_comments p
+      WHERE p.commentId=manul_todo_result_outbox.taskId AND p.status <> 'killed'
     )"
   fi
 
@@ -113,9 +116,22 @@ retry_pending_todo_result_updates() {
     result_status="$(jq -r '.resultStatus' <<<"$row")"
     summary="$(jq -r '.summary' <<<"$row")"
 
+    task_state="$(sqlite3 "$DB" "SELECT status FROM processed_comments WHERE commentId='$(sql_escape "$task_id")' LIMIT 1;" 2>/dev/null || true)"
+    if [ "$task_state" = "killed" ] || [ -z "$task_state" ]; then
+      sqlite3 "$DB" "DELETE FROM manul_todo_result_outbox WHERE id=$row_id AND deliveredAt IS NULL;" >/dev/null 2>>"$LOG" || true
+      lc_log "TODO_RESULT_SUPPRESSED_KILLED" "task=$task_id outbox_id=$row_id"
+      continue
+    fi
+
     delivery_rc=0
     delivery_receipt="$(task_source_publish_update "$CONFIG" "$source_type" "$source_id" "$result_status" "$summary" 2>&1)" || delivery_rc=$?
     delivery_error="$delivery_receipt"
+    task_state="$(sqlite3 "$DB" "SELECT status FROM processed_comments WHERE commentId='$(sql_escape "$task_id")' LIMIT 1;" 2>/dev/null || true)"
+    if [ "$task_state" = "killed" ] || [ -z "$task_state" ]; then
+      sqlite3 "$DB" "DELETE FROM manul_todo_result_outbox WHERE id=$row_id AND deliveredAt IS NULL;" >/dev/null 2>>"$LOG" || true
+      lc_log "TODO_RESULT_SUPPRESSED_KILLED" "task=$task_id outbox_id=$row_id stage=after_publish"
+      continue
+    fi
     if [ "$delivery_rc" -eq 0 ] && [ "$result_status" = "completed" ]; then
       task_source_complete "$CONFIG" "$source_type" "$source_id" >>"$LOG" 2>&1 || {
         delivery_rc=$?
@@ -123,6 +139,12 @@ retry_pending_todo_result_updates() {
       }
     fi
 
+    task_state="$(sqlite3 "$DB" "SELECT status FROM processed_comments WHERE commentId='$(sql_escape "$task_id")' LIMIT 1;" 2>/dev/null || true)"
+    if [ "$task_state" = "killed" ] || [ -z "$task_state" ]; then
+      sqlite3 "$DB" "DELETE FROM manul_todo_result_outbox WHERE id=$row_id AND deliveredAt IS NULL;" >/dev/null 2>>"$LOG" || true
+      lc_log "TODO_RESULT_SUPPRESSED_KILLED" "task=$task_id outbox_id=$row_id stage=before_ack"
+      continue
+    fi
     if [ "$delivery_rc" -eq 0 ]; then
       transaction="BEGIN IMMEDIATE;
         UPDATE manul_todo_result_outbox

@@ -94,6 +94,21 @@ assert_eq "task start is recorded" "1" \
   "$(sqlite3 "$DB" "SELECT COUNT(*) FROM task_events WHERE taskId='new-task' AND eventType='TASK_STARTED' AND fromStatus='queued' AND toStatus='running';")"
 assert_eq "task completion is recorded" "1" \
   "$(sqlite3 "$DB" "SELECT COUNT(*) FROM task_events WHERE taskId='new-task' AND eventType='TASK_COMPLETED' AND toStatus='completed';")"
+
+sqlite3 -bail "$DB" <<'SQL'
+INSERT INTO processed_comments
+  (commentId, repository, issueNumber, status, attempts, createdAt)
+VALUES ('killed-task', 'owner/repo', 13, 'queued', 0, '2026-12-02T10:02:00Z');
+UPDATE processed_comments SET status='killed', processedAt='2026-12-02T10:03:00Z'
+WHERE commentId='killed-task';
+SQL
+assert_eq "force kill is recorded as TASK_KILLED" "1" \
+  "$(sqlite3 "$DB" "SELECT COUNT(*) FROM task_events WHERE taskId='killed-task' AND eventType='TASK_KILLED' AND fromStatus='queued' AND toStatus='killed';")"
+if sqlite3 "$DB" "UPDATE processed_comments SET status='queued' WHERE commentId='killed-task';" >/dev/null 2>&1; then
+  fail "killed tasks must reject every status transition back to the queue"
+fi
+pass "killed tasks are protected from automatic resurrection"
+
 assert_eq "task purge is recorded before row deletion" "1" \
   "$(sqlite3 "$DB" "SELECT COUNT(*) FROM task_events WHERE taskId='new-task' AND eventType='TASK_PURGED' AND fromStatus='completed';")"
 assert_eq "deleted task history remains queryable" "4" \
