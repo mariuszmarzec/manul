@@ -79,7 +79,12 @@ VALUES (1,'running-kill',1,'TASK_DONE','pending',NULL),
        (2,'running-kill',1,'TASK_FAILED','delivered','2026-12-01T10:00:00Z');
 SQL
 
-bash "$SCRIPT_DIR/manul-task-kill.sh" queued-kill --reason "cancel queued work" >/dev/null
+if ! bash "$SCRIPT_DIR/manul-task-kill.sh" queued-kill --reason "cancel queued work" > /dev/null 2>"$TEST_DIR/killer.stderr"; then
+  echo "FAIL: queued task kill command returned non-zero" >&2
+  cat "$TEST_DIR/killer.stderr" >&2 || true
+  cat "$LOG" >&2 || true
+  exit 1
+fi
 assert_eq killed "$(sqlite3 "$DB" "SELECT status FROM processed_comments WHERE commentId='queued-kill';")" "queued task becomes terminal killed"
 assert_eq "1" "$(sqlite3 "$DB" "SELECT COUNT(*) FROM task_events WHERE taskId='queued-kill' AND eventType='TASK_KILLED';")" "queued kill is recorded in task event history"
 if sqlite3 "$DB" "UPDATE processed_comments SET status='queued' WHERE commentId='queued-kill';" >/dev/null 2>&1; then
