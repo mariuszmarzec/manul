@@ -99,6 +99,14 @@ COMMIT;
 SQL
 )"
 
+process_group_has_live_members() {
+  local target_pgid="$1"
+  ps -eo pgid=,stat= 2>/dev/null | awk -v target="$target_pgid" '
+    $1 == target && $2 !~ /^[ZX]/ { found=1 }
+    END { exit(found ? 0 : 1) }
+  '
+}
+
 stopped_groups=0
 for task_id in $task_ids; do
   [ -n "$task_id" ] || continue
@@ -120,14 +128,14 @@ for task_id in $task_ids; do
 
   if kill -TERM -- "-$pgid" 2>/dev/null; then
     for _ in {1..30}; do
-      kill -0 -- "-$pgid" 2>/dev/null || break
+      process_group_has_live_members "$pgid" || break
       sleep 0.1
     done
-    if kill -0 -- "-$pgid" 2>/dev/null; then
+    if process_group_has_live_members "$pgid"; then
       kill -KILL -- "-$pgid" 2>/dev/null || true
       sleep 0.1
     fi
-    if ! kill -0 -- "-$pgid" 2>/dev/null; then
+    if ! process_group_has_live_members "$pgid"; then
       stopped_groups=$((stopped_groups + 1))
       [ "$(cat "$pid_file" 2>/dev/null || true)" != "$record" ] || rm -f -- "$pid_file"
     else
