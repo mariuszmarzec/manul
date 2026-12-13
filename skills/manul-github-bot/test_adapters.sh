@@ -1691,7 +1691,7 @@ MOCK
   rc=$?
   assert_json_status "$out" "FAILED" "OpenCode provider.internal connection error is reported"
   [ "$rc" -eq 1 ] && ok "provider.internal connection failure remains retryable" || fail "Provider internal rc=$rc"
-  printf '%s' "$out" | jq -e '.failure_code == "PROVIDER_TRANSIENT_ERROR" and .diagnostics.provider_failure_class == "transient" and .error_type == "provider.internal"' >/dev/null \
+  printf '%s' "$out" | jq -e '.failure_code == "PROVIDER_TRANSIENT_ERROR" and .diagnostics.provider_failure_class == "transient" and .diagnostics.error_type == "provider.internal"' >/dev/null \
     && ok "provider.internal connection failure is classified as transient" \
     || fail "Provider internal classification missing: $out"
 }
