@@ -146,7 +146,7 @@ ProcessRunner.run() {
 
     # Cancellation is authoritative across adapter boundaries: a process
     # runner must not start a new subprocess after the task tombstone commits.
-    if [ -n "\${MANUL_TASK_ID:-}" ] && [ -n "\${MANUL_TASK_DB:-}" ] &&
+    if [ -n "${MANUL_TASK_ID:-}" ] && [ -n "${MANUL_TASK_DB:-}" ] &&
        [ -f "$MANUL_TASK_DB" ] && command -v sqlite3 >/dev/null 2>&1; then
         local task_sql_id task_status
         task_sql_id="$(printf '%s' "$MANUL_TASK_ID" | sed "s/'/''/g")"
@@ -221,7 +221,7 @@ ProcessRunner.run() {
                         mkdir -p "$(dirname -- "$pid_file")" || ProcessRunner_Rc=127
                         idle_pgid="$(ps -o pgid= -p "$idle_runner_pid" 2>/dev/null | tr -d '[:space:]' || true)"
                         idle_started="$(ps -o lstart= -p "$idle_runner_pid" 2>/dev/null | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//' || true)"
-                        if [ "$idle_pgid" != "$idle_runner_pid" ] || [ -z "$idle_started" ] || [ "\${ProcessRunner_Rc:-}" = "127" ]; then
+                        if [ "$idle_pgid" != "$idle_runner_pid" ] || [ -z "$idle_started" ] || [ "${ProcessRunner_Rc:-}" = "127" ]; then
                             printf '%s\n' "ProcessRunner: could not safely register the isolated runtime process group; stopping it" >>"$err_file"
                             kill -TERM -- "-$idle_runner_pid" 2>/dev/null || true
                             wait "$idle_runner_pid" 2>/dev/null || true
@@ -229,7 +229,7 @@ ProcessRunner.run() {
                             ProcessRunner_Rc=127
                         else
                             idle_registered_record="$idle_runner_pid|$idle_pgid|$idle_started"
-                            local pid_tmp="\${pid_file}.tmp.$"
+                            local pid_tmp="${pid_file}.tmp.$"
                             if ! (umask 077; printf '%s\n' "$idle_registered_record" >"$pid_tmp" && mv -f -- "$pid_tmp" "$pid_file"); then
                                 rm -f -- "$pid_tmp" 2>/dev/null || true
                                 kill -TERM -- "-$idle_runner_pid" 2>/dev/null || true
