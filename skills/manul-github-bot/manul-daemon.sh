@@ -6516,6 +6516,10 @@ TEAM_CHECKPOINT_PROTOCOL
     # post_github_comment only mutates a local variable and loses the event.
     local task_final_status
     task_final_status="$(sqlite3 "$DB" "SELECT status FROM processed_comments WHERE commentId='$safe_comment_id' LIMIT 1;" 2>/dev/null || echo "")"
+    if [ "$task_final_status" = "cancelled" ]; then
+      finish_cancelled_task "$COMMENT_ID"
+      return 0
+    fi
     local lifecycle_conv_id
     lifecycle_conv_id="$(sqlite3 "$DB" "SELECT conversationId FROM processed_comments WHERE commentId='$safe_comment_id' LIMIT 1;" 2>/dev/null || echo "")"
     local lifecycle_pr_num
