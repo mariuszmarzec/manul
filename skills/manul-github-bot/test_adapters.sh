@@ -25,6 +25,7 @@ ISOLATED_ENV_VARS=(
   AGENT_RUNTIME ROLE_RUNTIME MANUL_ROLE_RUNTIME
   OPENCODE_CONFIG OPENCODE_CONFIG_CONTENT OPENCODE_CONFIG_DIR OPENCODE_BIN OPENCODE_API_KEY
   OPENCLAW_BIN CODEX_BIN CLAUDE_BIN CLAUDE_CODE_BIN
+  FREELLMAPI_API_KEY FREELLMAPI_BASE_URL LITELLM_API_BASE LITELLM_API_KEY LITELLM_MASTER_KEY
   TODO_LOCAL_MCP_TOKEN TODO_LOCAL_MCP_URL TODO_LOCAL_MCP_AVAILABLE TODO_LOCAL_MCP_CONNECTED
   CARACAL_HOME CARACAL_ENV_FILE CARACAL_MCP_URL CARACAL_ACCESS_TOKEN CARACAL_RESOLVE_LIVE CARACAL_MCP_REQUIRED
   FITEO_BASE_URL FITEO_PAT FITEO_MANUL_PAT FITEO_MANUL_SHARE_USER_ID
@@ -1671,6 +1672,30 @@ MOCK
     || fail "Provider transient classification missing: $out"
 }
 
+test_opencode_provider_internal_connection_error() {
+  local tmp out rc
+  tmp="$(mktemp -d)"
+  trap 'rm -rf "$tmp"' RETURN
+  mkdir -p "$tmp/bin"
+  cat >"$tmp/bin/opencode" <<'MOCK'
+#!/usr/bin/env bash
+printf '%s\n' '{"type":"error","timestamp":1000,"sessionID":"ses_provider_internal","error":{"name":"provider.internal","message":"litellm.InternalServerError: InternalServerError - OpenAIException - Connection error"}}'
+exit 1
+MOCK
+  chmod +x "$tmp/bin/opencode"
+  printf '%s\n' 'Do the task' >"$tmp/prompt"
+  out="$(PATH="$tmp/bin:$PATH" OPENCODE_BIN="$tmp/bin/opencode" AGENT_RUNTIME=opencode MANUL_DIR="$tmp/runtime" \
+    bash "$SCRIPT_DIR/opencode-adapter.sh" --task-id provider-internal --prompt "$tmp/prompt" \
+      --workspace "$tmp" --attempt 1 --timeout 30 --session-id "" \
+      --stdout-file "$tmp/stdout" --stderr-file "$tmp/stderr" 2>/dev/null)"
+  rc=$?
+  assert_json_status "$out" "FAILED" "OpenCode provider.internal connection error is reported"
+  [ "$rc" -eq 1 ] && ok "provider.internal connection failure remains retryable" || fail "Provider internal rc=$rc"
+  printf '%s' "$out" | jq -e '.failure_code == "PROVIDER_TRANSIENT_ERROR" and .diagnostics.provider_failure_class == "transient" and .error_type == "provider.internal"' >/dev/null \
+    && ok "provider.internal connection failure is classified as transient" \
+    || fail "Provider internal classification missing: $out"
+}
+
 test_opencode_permission_blocked() {
   local tmp
   tmp="$(mktemp -d)"
@@ -2440,6 +2465,7 @@ test_opencode_waiting_for_team_rejects_conflicting_markers
 test_opencode_failure
 test_opencode_provider_configuration_error
 test_opencode_provider_transient_error
+test_opencode_provider_internal_connection_error
 test_opencode_permission_blocked
 test_opencode_permission_recovery
 test_opencode_missing
