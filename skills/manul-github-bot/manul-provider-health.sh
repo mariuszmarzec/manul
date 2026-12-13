@@ -38,8 +38,14 @@ fi
 probe() {
   local name="$1" url="$2" api_key="${3:-}" code="000"
   local -a args=(--silent --show-error --connect-timeout 2 --max-time 5 --output /dev/null --write-out '%{http_code}')
-  [ -n "$api_key" ] && args+=(--header "Authorization: Bearer $api_key")
-  code="$(curl "${args[@]}" "$url" 2>/dev/null)" || code="${code:-000}"
+  if [ -n "$api_key" ]; then
+    # Feed credentials via curl's stdin config, not argv/process listings.
+    local escaped_key
+    escaped_key="$(printf '%s' "$api_key" | sed 's/\\/\\\\/g; s/"/\\"/g')"
+    code="$(printf 'header = "Authorization: Bearer %s"\n' "$escaped_key" | curl "${args[@]}" --config - "$url" 2>/dev/null)" || code="${code:-000}"
+  else
+    code="$(curl "${args[@]}" "$url" 2>/dev/null)" || code="${code:-000}"
+  fi
   if [[ "$code" =~ ^2[0-9][0-9]$ ]]; then
     return 0
   fi
