@@ -1919,9 +1919,6 @@ render_poll_request_batch() {
     [ -n "$obj" ] || continue
     id="$(jq -r '.id' <<<"$obj")"
     pr_num="$(jq -r '.issueNumber' <<<"$obj")"
-    [ -n "${OPEN_PRS[$pr_num]:-}" ] || continue
-    [ -n "${MERGED_PRS[$pr_num]:-}" ] && continue
-    [ -n "${CLOSED_PRS[$pr_num]:-}" ] && continue
     url="$(jq -r '.url' <<<"$obj")"
     author="$(jq -r '.author' <<<"$obj")"
     created="$(jq -r '.created' <<<"$obj")"
@@ -1929,10 +1926,13 @@ render_poll_request_batch() {
     if handle_task_cancel_control "$prompt" "$repo" "$id" "$author"; then
       continue
     fi
-    if task_issue_is_cancelled "$repo" "$issue"; then
-      log "ignored PR review task on cancelled issue $repo#$issue"
+    if task_issue_is_cancelled "$repo" "$pr_num"; then
+      log "ignored PR review task on cancelled issue $repo#$pr_num"
       continue
     fi
+    [ -n "${OPEN_PRS[$pr_num]:-}" ] || continue
+    [ -n "${MERGED_PRS[$pr_num]:-}" ] && continue
+    [ -n "${CLOSED_PRS[$pr_num]:-}" ] && continue
     agent="$(jq -r '.agent // ""' <<<"$obj")"
     action="$(jq -r '.action // ""' <<<"$obj")"
     auto_accept=0
