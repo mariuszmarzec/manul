@@ -27,7 +27,7 @@
 #   # ProcessRunner.run returns the fixture output instead of spawning.
 #
 # Public API:
-#   ProcessRunner.run [--timeout N] [--idle-timeout N] [--idle-jsonl-file PATH] [--idle-tool-timeout N] [--idle-step-timeout N] [--cwd PATH] [--env K=V ...] <COMMAND> [ARGS...]
+#   ProcessRunner.run [--timeout N] [--idle-timeout N] [--idle-jsonl-file PATH] [--idle-tool-timeout N] [--idle-step-timeout N] [--pid-file PATH] [--cwd PATH] [--env K=V ...] <COMMAND> [ARGS...]
 #     → stdout: protocol line exit_code|duration|interrupted|timed_out[|timeout_reason]
 #     → adapter stdout/stderr are captured in caller-supplied files when present
 #
@@ -90,7 +90,7 @@ ProcessRunner.override() {
 }
 
 ProcessRunner.run() {
-    local timeout="" idle_timeout="" idle_jsonl_file="" idle_tool_timeout="" idle_step_timeout="" cwd="" env_args=() cmd_args=()
+    local timeout="" idle_timeout="" idle_jsonl_file="" idle_tool_timeout="" idle_step_timeout="" pid_file="" cwd="" env_args=() cmd_args=()
     ProcessRunner_Rc=""
     ProcessRunner_Interrupted="false"
     ProcessRunner_TimedOut="false"
@@ -107,6 +107,7 @@ ProcessRunner.run() {
             --idle-jsonl-file) idle_jsonl_file="$2"; shift 2 ;;
             --idle-tool-timeout) idle_tool_timeout="$2"; shift 2 ;;
             --idle-step-timeout) idle_step_timeout="$2"; shift 2 ;;
+            --pid-file) pid_file="$2"; shift 2 ;;
             --cwd)     cwd="$2";     shift 2 ;;
             --env)     env_args+=("$2"); shift 2 ;;
             --)        shift; cmd_args+=("$@"); break ;;
@@ -143,6 +144,19 @@ ProcessRunner.run() {
     local start_ts end_ts dur
     start_ts="$(_process_runner_now)"
 
+    # Cancellation is authoritative across adapter boundaries: a process
+    # runner must not start a new subprocess after the task tombstone commits.
+    if [ -n "\${MANUL_TASK_ID:-}" ] && [ -n "\${MANUL_TASK_DB:-}" ] &&
+       [ -f "$MANUL_TASK_DB" ] && command -v sqlite3 >/dev/null 2>&1; then
+        local task_sql_id task_status
+        task_sql_id="$(printf '%s' "$MANUL_TASK_ID" | sed "s/'/''/g")"
+        task_status="$(sqlite3 "$MANUL_TASK_DB" "SELECT status FROM processed_comments WHERE commentId='$task_sql_id' LIMIT 1;" 2>/dev/null || true)"
+        if [ "$task_status" = "cancelled" ]; then
+            printf 'ProcessRunner: task %s is cancelled; refusing to launch another subprocess\n' "$MANUL_TASK_ID" >&2
+            ProcessRunner_Rc=130
+        fi
+    fi
+
     local full_cmd=("${cmd_args[@]}")
     if [ ${#full_cmd[@]} -eq 0 ]; then
         echo "ProcessRunner: missing command" >&2
@@ -172,7 +186,9 @@ ProcessRunner.run() {
 
     local old_pwd
     old_pwd="$(pwd)"
-    if [ -n "$cwd" ] && [ ! -d "$cwd" ]; then
+    if [ "${ProcessRunner_Rc:-}" = "130" ]; then
+        : # Cancellation won the launch race; do not start a child process.
+    elif [ -n "$cwd" ] && [ ! -d "$cwd" ]; then
         echo "ProcessRunner: working directory does not exist: $cwd" >&2
         ProcessRunner_Rc=66
     else
@@ -198,8 +214,32 @@ ProcessRunner.run() {
                     ProcessRunner_Rc=127
                 fi
                 if [ -z "${ProcessRunner_Rc:-}" ]; then
-                    local idle_runner_pid idle_last_progress idle_now idle_out_size idle_err_size idle_prev_out idle_prev_err idle_state idle_pgid idle_tool_status idle_tool_started idle_step_status idle_step_started idle_output_changed
+                    local idle_runner_pid idle_last_progress idle_now idle_out_size idle_err_size idle_prev_out idle_prev_err idle_state idle_pgid idle_tool_status idle_tool_started idle_step_status idle_step_started idle_output_changed idle_registered_record idle_started
                     idle_runner_pid=$!
+                    idle_registered_record=""
+                    if [ -n "$pid_file" ]; then
+                        mkdir -p "$(dirname -- "$pid_file")" || ProcessRunner_Rc=127
+                        idle_pgid="$(ps -o pgid= -p "$idle_runner_pid" 2>/dev/null | tr -d '[:space:]' || true)"
+                        idle_started="$(ps -o lstart= -p "$idle_runner_pid" 2>/dev/null | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//' || true)"
+                        if [ "$idle_pgid" != "$idle_runner_pid" ] || [ -z "$idle_started" ] || [ "\${ProcessRunner_Rc:-}" = "127" ]; then
+                            printf '%s\n' "ProcessRunner: could not safely register the isolated runtime process group; stopping it" >>"$err_file"
+                            kill -TERM -- "-$idle_runner_pid" 2>/dev/null || true
+                            wait "$idle_runner_pid" 2>/dev/null || true
+                            idle_runner_pid=""
+                            ProcessRunner_Rc=127
+                        else
+                            idle_registered_record="$idle_runner_pid|$idle_pgid|$idle_started"
+                            local pid_tmp="\${pid_file}.tmp.$"
+                            if ! (umask 077; printf '%s\n' "$idle_registered_record" >"$pid_tmp" && mv -f -- "$pid_tmp" "$pid_file"); then
+                                rm -f -- "$pid_tmp" 2>/dev/null || true
+                                kill -TERM -- "-$idle_runner_pid" 2>/dev/null || true
+                                wait "$idle_runner_pid" 2>/dev/null || true
+                                idle_runner_pid=""
+                                idle_registered_record=""
+                                ProcessRunner_Rc=127
+                            fi
+                        fi
+                    fi
                     idle_last_progress="$(date +%s)"
                     idle_tool_started=""
                     idle_step_started=""
@@ -211,7 +251,7 @@ ProcessRunner.run() {
                     fi
                     idle_prev_out="$(stat -c '%s' "$out_file" 2>/dev/null || echo 0)"
                     idle_prev_err="$(stat -c '%s' "$err_file" 2>/dev/null || echo 0)"
-                    while :; do
+                    while [ -n "$idle_runner_pid" ]; do
                         sleep 1
                         idle_state="$(ps -o stat= -p "$idle_runner_pid" 2>/dev/null | tr -d '[:space:]')"
                         case "$idle_state" in ""|*Z*) break ;; esac
@@ -374,10 +414,13 @@ ProcessRunner.run() {
                             break
                         fi
                     done
-                    if [ "${ProcessRunner_IdleTimedOut:-false}" != "true" ] && [ "${ProcessRunner_ToolIdleTimedOut:-false}" != "true" ] && [ "${ProcessRunner_StepIdleTimedOut:-false}" != "true" ]; then
+                    if [ -n "$idle_runner_pid" ] && [ "${ProcessRunner_IdleTimedOut:-false}" != "true" ] && [ "${ProcessRunner_ToolIdleTimedOut:-false}" != "true" ] && [ "${ProcessRunner_StepIdleTimedOut:-false}" != "true" ]; then
                         wait "$idle_runner_pid"
                         ProcessRunner_Rc=$?
                         if [ "$ProcessRunner_Rc" -eq 124 ]; then ProcessRunner_TimedOut="true"; fi
+                    fi
+                    if [ -n "$pid_file" ] && [ -n "$idle_registered_record" ] && [ "$(cat "$pid_file" 2>/dev/null || true)" = "$idle_registered_record" ]; then
+                        rm -f -- "$pid_file"
                     fi
                 fi
             elif [ -n "$timeout" ] && [ "$timeout" -gt 0 ] 2>/dev/null; then
