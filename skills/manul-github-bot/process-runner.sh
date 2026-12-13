@@ -223,7 +223,7 @@ ProcessRunner.run() {
                         idle_started="$(ps -o lstart= -p "$idle_runner_pid" 2>/dev/null | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//' || true)"
                         if [ "${ProcessRunner_Rc:-}" = "127" ]; then
                             printf '%s\n' "ProcessRunner: could not prepare the isolated runtime PID record" >>"$err_file"
-                            kill -TERM -- "-$idle_runner_pid" 2>/dev/null || true
+                            if [ "$idle_pgid" = "$idle_runner_pid" ]; then kill -TERM -- "-$idle_runner_pid" 2>/dev/null || true; else kill -TERM "$idle_runner_pid" 2>/dev/null || true; fi
                             wait "$idle_runner_pid" 2>/dev/null || true
                             idle_runner_pid=""
                         elif [ -z "$idle_pgid" ] && ! kill -0 "$idle_runner_pid" 2>/dev/null; then
@@ -233,7 +233,7 @@ ProcessRunner.run() {
                             idle_registered_record=""
                         elif [ "$idle_pgid" != "$idle_runner_pid" ] || [ -z "$idle_started" ]; then
                             printf '%s\n' "ProcessRunner: could not safely verify the isolated runtime process group; stopping it" >>"$err_file"
-                            kill -TERM -- "-$idle_runner_pid" 2>/dev/null || true
+                            kill -TERM "$idle_runner_pid" 2>/dev/null || true
                             wait "$idle_runner_pid" 2>/dev/null || true
                             idle_runner_pid=""
                             ProcessRunner_Rc=127
