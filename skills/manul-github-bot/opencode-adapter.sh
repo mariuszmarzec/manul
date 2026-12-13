@@ -2038,13 +2038,13 @@ case "$_status" in
         case "$error_type" in
             RUNTIME_PERMISSION_BLOCKED) failure_code="RUNTIME_PERMISSION_BLOCKED" ;;
             PermissionError)           failure_code="RUNTIME_PERMISSION_BLOCKED" ;;
-            ProviderError)
+            ProviderError|provider.internal|provider_internal|provider.internal_error|provider_internal_error|InternalServerError|internalservererror)
                 if [[ "$error_status" =~ ^(401|403|404)$ ]] ||
                    printf '%s' "$error_message" | grep -Eiq 'unauthori[sz]ed|forbidden|invalid.{0,32}(api[ _-]?key|token|credential)|no[ _-]?route|route.{0,32}(not found|unavailable)|model.{0,32}(not found|unknown|invalid|does not exist)|deployment.{0,32}(not found|unknown)|provider.{0,32}(not found|not configured)'; then
                     failure_code="PROVIDER_CONFIGURATION_ERROR"
                     provider_failure_class="permanent_configuration"
                 elif [[ "$error_status" =~ ^(408|425|429|5[0-9][0-9])$ ]] ||
-                     printf '%s' "$error_message" | grep -Eiq 'timeout|timed out|connection (reset|refused|closed)|temporarily unavailable|rate.?limit|overload(ed)?|try again|service unavailable|gateway timeout'; then
+                     printf '%s' "$error_message" | grep -Eiq 'timeout|timed out|connection (error|reset|refused|closed|aborted)|failed to connect|could not connect|network unreachable|temporary failure in name resolution|temporarily unavailable|upstream.{0,32}unavailable|rate.?limit|overload(ed)?|try again|service unavailable|gateway timeout'; then
                     failure_code="PROVIDER_TRANSIENT_ERROR"
                     provider_failure_class="transient"
                 else
