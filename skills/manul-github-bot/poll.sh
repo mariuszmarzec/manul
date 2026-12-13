@@ -750,6 +750,65 @@ sqlite3 "$DB" "CREATE TABLE IF NOT EXISTS processed_comments (
     claimToken TEXT
 );" 2>>"$LOG"
 # migration for existing DBs (pre-agent column)
+# Native control commands are consumed by the poller and never enter the agent queue.
+sqlite3 "$DB" "CREATE TABLE IF NOT EXISTS task_cancellations (
+    repository TEXT NOT NULL,
+    issueNumber INTEGER NOT NULL,
+    sourceCommentId TEXT NOT NULL,
+    actor TEXT,
+    cancelledAt TEXT NOT NULL DEFAULT (datetime('now')),
+    PRIMARY KEY(repository, issueNumber)
+);
+CREATE TABLE IF NOT EXISTS manul_control_commands (
+    commentId TEXT PRIMARY KEY,
+    repository TEXT NOT NULL,
+    issueNumber INTEGER NOT NULL,
+    command TEXT NOT NULL,
+    actor TEXT,
+    status TEXT NOT NULL,
+    createdAt TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE TRIGGER IF NOT EXISTS prevent_enqueue_cancelled_issue
+BEFORE INSERT ON processed_comments
+FOR EACH ROW
+WHEN NEW.issueNumber > 0 AND EXISTS (
+  SELECT 1 FROM task_cancellations
+  WHERE lower(repository)=lower(NEW.repository) AND issueNumber=NEW.issueNumber
+)
+BEGIN
+  SELECT RAISE(IGNORE);
+END;" 2>>"$LOG"
+
+task_issue_is_cancelled() {
+  local target_repo target_issue
+  target_repo="$(sql_escape "${1,,}")"
+  target_issue="$(sql_num "${2:-0}")"
+  [ "${target_issue:-0}" -gt 0 ] || return 1
+  [ "$(sqlite3 "$DB" "SELECT 1 FROM task_cancellations WHERE lower(repository)=lower('$target_repo') AND issueNumber=$target_issue LIMIT 1;" 2>>"$LOG")" = "1" ]
+}
+
+# Return 0 whenever the prompt is a cancellation control command (including a
+# malformed one). Valid commands are handled synchronously and never queued.
+handle_task_cancel_control() {
+  local command_text="$1" target_repo="$2" source_comment_id="$3" actor="$4"
+  local trimmed safe_repo safe_comment target output
+  trimmed="$(printf '%s' "$command_text" | tr -d '\r' | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//')"
+  [[ "$trimmed" == cancel=* ]] || return 1
+  safe_repo="$(sql_escape "${target_repo,,}")"
+  safe_comment="$(sql_escape "$source_comment_id")"
+  if [[ "$trimmed" =~ ^cancel=([1-9][0-9]*)$ ]]; then
+    target="${BASH_REMATCH[1]}"
+    if output="$(bash "$SCRIPT_DIR/manul-task-cancel.sh" --db "$DB" --runtime-dir "$MANUL_DIR" --repo "$target_repo" --issue "$target" --comment-id "$source_comment_id" --actor "$actor" 2>&1)"; then
+      log "$output"
+    else
+      log "ERROR: /manul cancel=$target failed for $target_repo (source comment $source_comment_id): $output"
+    fi
+  else
+    sqlite3 "$DB" "INSERT OR IGNORE INTO manul_control_commands(commentId, repository, issueNumber, command, actor, status) VALUES('$safe_comment','$safe_repo',0,'cancel','$(sql_escape "$actor")','rejected');" 2>>"$LOG" || true
+    log "WARN: rejected malformed /manul cancellation command on $target_repo (source comment $source_comment_id)"
+  fi
+  return 0
+}
 if ! sqlite3 "$DB" "PRAGMA table_info(processed_comments);" 2>>"$LOG" | grep -q '|agent|'; then
     sqlite3 "$DB" "ALTER TABLE processed_comments ADD COLUMN agent TEXT;" 2>>"$LOG"
     log "migration: added agent column"
@@ -1513,10 +1572,13 @@ process_repo_body() {
 # original comment is retained separately in conversation_messages.
 group_poll_request_comments() {
   jq -sc '
-    sort_by([.issueNumber, (.action // "IMPLEMENT"), (.agent // ""), (.autoAccept // false), (.priority // 3), (.created // ""), (.id // "")])
-    | group_by([.issueNumber, (.action // "IMPLEMENT"), (.agent // ""), (.autoAccept // false), (.priority // 3)])
+    sort_by([.issueNumber, (.action // "IMPLEMENT"), (.agent // ""), (.autoAccept // false), (.priority // 3),
+      (if ((.prompt // "") | test("^[[:space:]]*cancel=")) then (.id // "") else "" end),
+      (.created // ""), (.id // "")])
+    | group_by([.issueNumber, (.action // "IMPLEMENT"), (.agent // ""), (.autoAccept // false), (.priority // 3),
+      (if ((.prompt // "") | test("^[[:space:]]*cancel=")) then (.id // "") else "" end)])
     | .[]
-    | if length > 1 and .[0].action != "CONTINUE" then .
+    | if length > 1 and .[0].action != "CONTINUE" and ((.[0].prompt // "") | test("^[[:space:]]*cancel=") | not) then .
       else .[] | [.] end
   '
 }
@@ -1541,6 +1603,10 @@ filter_new_poll_request_members() {
         FROM conversation_links
         WHERE linkType='REQUEST_BATCH_MEMBER'
           AND commentId IN ('$(sql_escape "$member_id")', '$(sql_escape "$member_raw_id")')
+        UNION ALL
+        SELECT 1
+        FROM manul_control_commands
+        WHERE commentId IN ('$(sql_escape "$member_id")', '$(sql_escape "$member_raw_id")')
       )
       LIMIT 1;
     " 2>>"$LOG")" || return 1
@@ -1594,6 +1660,16 @@ render_poll_request_batch() {
     batch_size="$(jq -r '.batchSize // 1' <<<"$obj")"
     id="$(jq -r '.id' <<<"$obj")"
     issue="$(jq -r '.issueNumber' <<<"$obj")"
+    control_prompt="$(jq -r '.[0].prompt // ""' <<<"$batch_members")"
+    control_comment_id="$(jq -r '.[0].rawId // .[0].id' <<<"$batch_members")"
+    control_actor="$(jq -r '.[0].author // ""' <<<"$batch_members")"
+    if handle_task_cancel_control "$control_prompt" "$repo" "$control_comment_id" "$control_actor"; then
+      continue
+    fi
+    if task_issue_is_cancelled "$repo" "$issue"; then
+      log "ignored new /manul request on cancelled issue $repo#$issue"
+      continue
+    fi
     [ -n "${CLOSED_ISSUES[$issue]:-}" ] && continue
     [ -n "${MERGED_PRS[$issue]:-}" ] && continue
     [ -n "${CLOSED_PRS[$issue]:-}" ] && continue
@@ -1739,6 +1815,13 @@ render_poll_request_batch() {
     author="$(jq -r '.author' <<<"$obj")"
     created="$(jq -r '.created' <<<"$obj")"
     prompt="$(jq -r '.prompt' <<<"$obj")"
+    if handle_task_cancel_control "$prompt" "$repo" "$id" "$author"; then
+      continue
+    fi
+    if task_issue_is_cancelled "$repo" "$issue"; then
+      log "ignored issue-body task on cancelled issue $repo#$issue"
+      continue
+    fi
     agent="$(jq -r '.agent // ""' <<<"$obj")"
     action="$(jq -r '.action // ""' <<<"$obj")"
     auto_accept=0
@@ -1843,6 +1926,13 @@ render_poll_request_batch() {
     author="$(jq -r '.author' <<<"$obj")"
     created="$(jq -r '.created' <<<"$obj")"
     prompt="$(jq -r '.prompt' <<<"$obj")"
+    if handle_task_cancel_control "$prompt" "$repo" "$id" "$author"; then
+      continue
+    fi
+    if task_issue_is_cancelled "$repo" "$issue"; then
+      log "ignored PR review task on cancelled issue $repo#$issue"
+      continue
+    fi
     agent="$(jq -r '.agent // ""' <<<"$obj")"
     action="$(jq -r '.action // ""' <<<"$obj")"
     auto_accept=0
