@@ -23,6 +23,12 @@ Supported commands parsed from a `/manul` command are:
 
 Every task uses automation.agentRuntime (default openclaw), whether or not a canonical role is explicit.
 
+### Provider availability before dispatch
+
+When `FREELLMAPI_BASE_URL` is configured, the dispatcher checks its OpenAI-compatible `/v1/models` route (using `FREELLMAPI_API_KEY` when configured). When `LITELLM_API_BASE` is configured, it also checks the LiteLLM proxy's `/health/liveliness` route. These checks are bounded and cached briefly. If a configured endpoint is unavailable or rejects its credentials, the dispatcher leaves queued tasks untouched and returns without claiming work or incrementing attempts. GitHub polling and control commands are separate from this gate, so cancellation remains available while provider work is paused. If neither endpoint is configured, the gate is skipped. These are service-availability checks, not per-model inference health checks; actual provider failures are still classified from runtime diagnostics.
+
+OpenCode errors named `ProviderError`, `provider.internal` or `InternalServerError` are normalized into provider failures. Connection errors, timeouts, rate limits and HTTP 5xx responses are retryable transient failures; authentication, invalid route/model and HTTP 401/403/404 failures are permanent configuration failures.
+
 A `priority=N` directive may appear anywhere on a `/manul` command line. Valid values are 1–5, with 5 highest and 3 the default. It is stored as structured queue metadata and removed from the task prompt. The dispatcher selects eligible queued tasks by `priority DESC, rowid ASC`: higher priority first, then FIFO by actual insertion into the local queue. A newly queued high-priority task does not preempt work already running; it is selected before lower-priority queued work when a worker becomes available. Values outside 1–5 are rejected.
 
 ### Poll-cycle comment batching
