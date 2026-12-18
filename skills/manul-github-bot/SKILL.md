@@ -46,6 +46,17 @@ Read these files before making architectural changes:
 - `ARCHITECTURE.md` — ownership/dependency model;
 - `CONTRACTS.md` — behavioural invariants.
 
+## Provider availability and queued work
+
+When using FreeLLMAPI behind LiteLLM, make the configured endpoints available in the environment loaded by Manul:
+
+- `FREELLMAPI_BASE_URL` — the FreeLLMAPI OpenAI-compatible base URL (normally ending in `/v1`);
+- `FREELLMAPI_API_KEY` — the FreeLLMAPI key, when that endpoint requires one;
+- `LITELLM_API_BASE` — the LiteLLM proxy base URL (normally ending in `/v1`).
+
+Before claiming a queued task, the daemon checks the configured FreeLLMAPI models endpoint and LiteLLM liveness endpoint. A failed check pauses LLM dispatch without consuming task attempts; the dispatcher checks again after a short cache window. The independent GitHub poller continues to run, so control commands such as `/manul cancel=190` remain available during an upstream outage. When neither base URL is configured, this preflight is skipped and existing runtime behaviour is preserved.
+
+The preflight verifies service availability, not every configured model deployment. Runtime-level `provider.internal` connection errors and other transient upstream failures are classified separately from invalid keys/routes/models so recoverable outages do not collapse into generic runtime failures.
 ## Current runtime
 
 The current implementation uses:
