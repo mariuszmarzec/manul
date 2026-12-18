@@ -27,7 +27,7 @@
 #   # ProcessRunner.run returns the fixture output instead of spawning.
 #
 # Public API:
-#   ProcessRunner.run [--timeout N] [--idle-timeout N] [--idle-jsonl-file PATH] [--idle-tool-timeout N] [--idle-step-timeout N] [--cwd PATH] [--env K=V ...] <COMMAND> [ARGS...]
+#   ProcessRunner.run [--timeout N] [--idle-timeout N] [--idle-jsonl-file PATH] [--idle-tool-timeout N] [--idle-step-timeout N] [--pid-file PATH] [--cwd PATH] [--env K=V ...] <COMMAND> [ARGS...]
 #     → stdout: protocol line exit_code|duration|interrupted|timed_out[|timeout_reason]
 #     → adapter stdout/stderr are captured in caller-supplied files when present
 #
@@ -62,6 +62,17 @@ ProcessRunner_Interrupted=""
 ProcessRunner_ManagedStdout=""
 ProcessRunner_ManagedStderr=""
 
+_process_runner_pid_record_matches() {
+    local runtime_pid="$1" expected_pgid="$2" expected_started="$3"
+    local actual_pgid actual_started
+    [[ "$runtime_pid" =~ ^[0-9]+$ ]] || return 1
+    [[ "$expected_pgid" =~ ^[0-9]+$ ]] || return 1
+    [ "$runtime_pid" -gt 1 ] 2>/dev/null || return 1
+    actual_pgid="$(ps -o pgid= -p "$runtime_pid" 2>/dev/null | tr -d '[:space:]' || true)"
+    actual_started="$(ps -o lstart= -p "$runtime_pid" 2>/dev/null | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//' || true)"
+    [ "$actual_pgid" = "$expected_pgid" ] && [ "$actual_started" = "$expected_started" ]
+}
+
 _process_runner_now() {
     python3 -c 'import time; print(time.time())' 2>/dev/null \
         || date +%s.%N
@@ -90,7 +101,7 @@ ProcessRunner.override() {
 }
 
 ProcessRunner.run() {
-    local timeout="" idle_timeout="" idle_jsonl_file="" idle_tool_timeout="" idle_step_timeout="" cwd="" env_args=() cmd_args=()
+    local timeout="" idle_timeout="" idle_jsonl_file="" idle_tool_timeout="" idle_step_timeout="" pid_file="" cwd="" env_args=() cmd_args=()
     ProcessRunner_Rc=""
     ProcessRunner_Interrupted="false"
     ProcessRunner_TimedOut="false"
@@ -107,6 +118,7 @@ ProcessRunner.run() {
             --idle-jsonl-file) idle_jsonl_file="$2"; shift 2 ;;
             --idle-tool-timeout) idle_tool_timeout="$2"; shift 2 ;;
             --idle-step-timeout) idle_step_timeout="$2"; shift 2 ;;
+            --pid-file) pid_file="$2"; shift 2 ;;
             --cwd)     cwd="$2";     shift 2 ;;
             --env)     env_args+=("$2"); shift 2 ;;
             --)        shift; cmd_args+=("$@"); break ;;
@@ -143,6 +155,19 @@ ProcessRunner.run() {
     local start_ts end_ts dur
     start_ts="$(_process_runner_now)"
 
+    # Cancellation is authoritative across adapter boundaries: a process
+    # runner must not start a new subprocess after the task tombstone commits.
+    if [ -n "${MANUL_TASK_ID:-}" ] && [ -n "${MANUL_TASK_DB:-}" ] &&
+       [ -f "$MANUL_TASK_DB" ] && command -v sqlite3 >/dev/null 2>&1; then
+        local task_sql_id task_status
+        task_sql_id="$(printf '%s' "$MANUL_TASK_ID" | sed "s/'/''/g")"
+        task_status="$(sqlite3 "$MANUL_TASK_DB" "SELECT status FROM processed_comments WHERE commentId='$task_sql_id' LIMIT 1;" 2>/dev/null || true)"
+        if [ "$task_status" = "cancelled" ]; then
+            printf 'ProcessRunner: task %s is cancelled; refusing to launch another subprocess\n' "$MANUL_TASK_ID" >&2
+            ProcessRunner_Rc=130
+        fi
+    fi
+
     local full_cmd=("${cmd_args[@]}")
     if [ ${#full_cmd[@]} -eq 0 ]; then
         echo "ProcessRunner: missing command" >&2
@@ -172,7 +197,9 @@ ProcessRunner.run() {
 
     local old_pwd
     old_pwd="$(pwd)"
-    if [ -n "$cwd" ] && [ ! -d "$cwd" ]; then
+    if [ "${ProcessRunner_Rc:-}" = "130" ]; then
+        : # Cancellation won the launch race; do not start a child process.
+    elif [ -n "$cwd" ] && [ ! -d "$cwd" ]; then
         echo "ProcessRunner: working directory does not exist: $cwd" >&2
         ProcessRunner_Rc=66
     else
@@ -192,14 +219,113 @@ ProcessRunner.run() {
                 # Isolate the runtime in its own process group so an idle timeout
                 # cannot signal the Manul supervisor or sibling tasks.
                 if command -v setsid >/dev/null 2>&1; then
-                    setsid timeout -k 60 "${timeout:-2147483647}" "${exec_cmd[@]}" <&0 >>"$out_file" 2>>"$err_file" &
+                    if [ -n "$pid_file" ]; then
+                        mkdir -p "$(dirname -- "$pid_file")" || ProcessRunner_Rc=127
+                        if [ -z "${ProcessRunner_Rc:-}" ]; then
+                            rm -f -- "$pid_file"
+                            # setsid may fork when its caller is already a process
+                            # group leader. Record identity from a wrapper that is
+                            # definitely inside the new session, then exec timeout
+                            # in-place so PID/PGID/start-time remain stable.
+                            setsid --wait bash -c '
+                                pid_file="$1"
+                                shift
+                                timeout_value="$1"
+                                shift
+                                runtime_pid="$BASHPID"
+                                runtime_pgid="$(ps -o pgid= -p "$runtime_pid" 2>/dev/null | tr -d "[:space:]")"
+                                runtime_started="$(ps -o lstart= -p "$runtime_pid" 2>/dev/null | sed -E "s/^[[:space:]]+//; s/[[:space:]]+$//")"
+                                if [ "$runtime_pgid" != "$runtime_pid" ] || [ -z "$runtime_started" ]; then
+                                    echo "ProcessRunner: runtime wrapper could not verify its isolated process group" >&2
+                                    exit 127
+                                fi
+                                runtime_record="$runtime_pid|$runtime_pgid|$runtime_started"
+                                runtime_tmp="${pid_file}.tmp.$runtime_pid"
+                                if ! (umask 077; printf "%s\n" "$runtime_record" >"$runtime_tmp" && mv -f -- "$runtime_tmp" "$pid_file"); then
+                                    rm -f -- "$runtime_tmp" 2>/dev/null || true
+                                    echo "ProcessRunner: runtime wrapper could not publish its PID record" >&2
+                                    exit 127
+                                fi
+                                exec timeout -k 60 "$timeout_value" "$@"
+                            ' manul-process-runner "$pid_file" "${timeout:-2147483647}" "${exec_cmd[@]}" <&0 >>"$out_file" 2>>"$err_file" &
+                        fi
+                    else
+                        setsid timeout -k 60 "${timeout:-2147483647}" "${exec_cmd[@]}" <&0 >>"$out_file" 2>>"$err_file" &
+                    fi
                 else
                     printf '%s\n' "ProcessRunner: --idle-timeout requires setsid; runtime was not launched" >>"$err_file"
                     ProcessRunner_Rc=127
                 fi
                 if [ -z "${ProcessRunner_Rc:-}" ]; then
-                    local idle_runner_pid idle_last_progress idle_now idle_out_size idle_err_size idle_prev_out idle_prev_err idle_state idle_pgid idle_tool_status idle_tool_started idle_step_status idle_step_started idle_output_changed
+                    local idle_runner_pid idle_last_progress idle_now idle_out_size idle_err_size idle_prev_out idle_prev_err idle_state idle_pgid idle_runtime_pid idle_tool_status idle_tool_started idle_step_status idle_step_started idle_output_changed idle_registered_record idle_started
                     idle_runner_pid=$!
+                    idle_registered_record=""
+                    idle_runtime_pid=""
+                    idle_pgid=""
+                    idle_started=""
+                    if [ -n "$pid_file" ]; then
+                        local pid_record_wait
+                        for pid_record_wait in {1..100}; do
+                            [ -s "$pid_file" ] && break
+                            kill -0 "$idle_runner_pid" 2>/dev/null || break
+                            sleep 0.01
+                        done
+                        if [ -s "$pid_file" ]; then
+                            idle_registered_record="$(cat "$pid_file" 2>/dev/null || true)"
+                            IFS='|' read -r idle_runtime_pid idle_pgid idle_started <<<"$idle_registered_record"
+                            if ! [[ "$idle_runtime_pid" =~ ^[0-9]+$ ]] ||
+                               [ "$idle_runtime_pid" -le 1 ] ||
+                               [ "$idle_pgid" != "$idle_runtime_pid" ] ||
+                               [ -z "$idle_started" ]; then
+                                printf '%s\n' "ProcessRunner: runtime wrapper wrote an invalid isolated process identity" >>"$err_file"
+                                kill -TERM "$idle_runner_pid" 2>/dev/null || true
+                                wait "$idle_runner_pid" 2>/dev/null || true
+                                idle_runner_pid=""
+                                idle_registered_record=""
+                                ProcessRunner_Rc=127
+                            fi
+                        else
+                            # A wrapper that exits without publishing an identity
+                            # never starts the model command. Preserve its exit code.
+                            wait "$idle_runner_pid" || ProcessRunner_Rc=$?
+                            idle_runner_pid=""
+                        fi
+                    fi
+
+                    # Close the launch-vs-cancel race. If the poller committed
+                    # the tombstone after the pre-launch check but before this
+                    # PID record became visible, the poller may have observed
+                    # no runtime file. Re-check after publishing the exact
+                    # process identity and terminate only the verified group.
+                    if [ -n "$idle_runner_pid" ] && [ -n "$idle_registered_record" ] &&
+                       [ -n "${MANUL_TASK_ID:-}" ] && [ -n "${MANUL_TASK_DB:-}" ] &&
+                       [ -f "$MANUL_TASK_DB" ] && command -v sqlite3 >/dev/null 2>&1; then
+                        local post_register_task_status
+                        post_register_task_status="$(sqlite3 "$MANUL_TASK_DB" "SELECT status FROM processed_comments WHERE commentId='$(printf '%s' "$MANUL_TASK_ID" | sed "s/'/''/g")' LIMIT 1;" 2>/dev/null || true)"
+                        if [ "$post_register_task_status" = "cancelled" ]; then
+                            printf 'ProcessRunner: task %s was cancelled during process startup; stopping runtime group %s\n' "$MANUL_TASK_ID" "$idle_pgid" >>"$err_file"
+                            kill -TERM -- "-$idle_pgid" 2>/dev/null || true
+                            sleep 0.2
+                            local registered_pgid registered_started registered_state
+                            registered_pgid="$(ps -o pgid= -p "$idle_runtime_pid" 2>/dev/null | tr -d '[:space:]' || true)"
+                            registered_started="$(ps -o lstart= -p "$idle_runtime_pid" 2>/dev/null | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//' || true)"
+                            registered_state="$(ps -o stat= -p "$idle_runtime_pid" 2>/dev/null | tr -d '[:space:]' || true)"
+                            if [ "$registered_pgid" = "$idle_pgid" ] &&
+                               [ "$registered_started" = "$idle_started" ] &&
+                               [ -n "$registered_state" ] &&
+                               [[ "$registered_state" != Z* ]] && [[ "$registered_state" != X* ]]; then
+                                kill -KILL -- "-$idle_pgid" 2>/dev/null || true
+                            fi
+                            wait "$idle_runner_pid" 2>/dev/null || true
+                            if [ "$(cat "$pid_file" 2>/dev/null || true)" = "$idle_registered_record" ]; then
+                                rm -f -- "$pid_file"
+                            fi
+                            idle_runner_pid=""
+                            idle_registered_record=""
+                            ProcessRunner_Rc=130
+                        fi
+                    fi
+
                     idle_last_progress="$(date +%s)"
                     idle_tool_started=""
                     idle_step_started=""
@@ -211,7 +337,7 @@ ProcessRunner.run() {
                     fi
                     idle_prev_out="$(stat -c '%s' "$out_file" 2>/dev/null || echo 0)"
                     idle_prev_err="$(stat -c '%s' "$err_file" 2>/dev/null || echo 0)"
-                    while :; do
+                    while [ -n "$idle_runner_pid" ]; do
                         sleep 1
                         idle_state="$(ps -o stat= -p "$idle_runner_pid" 2>/dev/null | tr -d '[:space:]')"
                         case "$idle_state" in ""|*Z*) break ;; esac
@@ -260,9 +386,9 @@ ProcessRunner.run() {
                                 [ -n "$idle_tool_started" ] || idle_tool_started="$idle_now"
                                 if [ "$((idle_now - idle_tool_started))" -ge "$idle_tool_timeout" ]; then
                                     printf 'ProcessRunner: OpenCode JSONL tool call remained active without completion for %ss; terminating isolated runtime process group\n' "$idle_tool_timeout" >>"$err_file"
-                                    idle_pgid="$(ps -o pgid= -p "$idle_runner_pid" 2>/dev/null | tr -d '[:space:]')"
-                                    if [ "$idle_pgid" = "$idle_runner_pid" ]; then
-                                        kill -TERM -- "-$idle_runner_pid" 2>/dev/null || true
+                                    if [ -z "$idle_registered_record" ]; then idle_pgid="$(ps -o pgid= -p "$idle_runner_pid" 2>/dev/null | tr -d '[:space:]')"; fi
+                                    if { [ -n "$idle_registered_record" ] && _process_runner_pid_record_matches "$idle_runtime_pid" "$idle_pgid" "$idle_started"; } || { [ -z "$idle_registered_record" ] && [ "$idle_pgid" = "$idle_runner_pid" ]; }; then
+                                        kill -TERM -- "-$idle_pgid" 2>/dev/null || true
                                     else
                                         kill -TERM "$idle_runner_pid" 2>/dev/null || true
                                     fi
@@ -271,8 +397,8 @@ ProcessRunner.run() {
                                     case "$idle_state" in
                                         ""|*Z*) ;;
                                         *)
-                                            if [ "$idle_pgid" = "$idle_runner_pid" ]; then
-                                                kill -KILL -- "-$idle_runner_pid" 2>/dev/null || true
+                                            if { [ -n "$idle_registered_record" ] && _process_runner_pid_record_matches "$idle_runtime_pid" "$idle_pgid" "$idle_started"; } || { [ -z "$idle_registered_record" ] && [ "$idle_pgid" = "$idle_runner_pid" ]; }; then
+                                                kill -KILL -- "-$idle_pgid" 2>/dev/null || true
                                             else
                                                 kill -KILL "$idle_runner_pid" 2>/dev/null || true
                                             fi
@@ -311,9 +437,9 @@ ProcessRunner.run() {
                             [ -n "$idle_step_started" ] || idle_step_started="$idle_now"
                             if [ "$((idle_now - idle_step_started))" -ge "$idle_step_timeout" ]; then
                                 printf 'ProcessRunner: OpenCode step remained unfinished without output for %ss; terminating isolated runtime process group\n' "$idle_step_timeout" >>"$err_file"
-                                idle_pgid="$(ps -o pgid= -p "$idle_runner_pid" 2>/dev/null | tr -d '[:space:]')"
-                                if [ "$idle_pgid" = "$idle_runner_pid" ]; then
-                                    kill -TERM -- "-$idle_runner_pid" 2>/dev/null || true
+                                if [ -z "$idle_registered_record" ]; then idle_pgid="$(ps -o pgid= -p "$idle_runner_pid" 2>/dev/null | tr -d '[:space:]')"; fi
+                                if { [ -n "$idle_registered_record" ] && _process_runner_pid_record_matches "$idle_runtime_pid" "$idle_pgid" "$idle_started"; } || { [ -z "$idle_registered_record" ] && [ "$idle_pgid" = "$idle_runner_pid" ]; }; then
+                                    kill -TERM -- "-$idle_pgid" 2>/dev/null || true
                                 else
                                     kill -TERM "$idle_runner_pid" 2>/dev/null || true
                                 fi
@@ -322,8 +448,8 @@ ProcessRunner.run() {
                                 case "$idle_state" in
                                     ""|*Z*) ;;
                                     *)
-                                        if [ "$idle_pgid" = "$idle_runner_pid" ]; then
-                                            kill -KILL -- "-$idle_runner_pid" 2>/dev/null || true
+                                        if { [ -n "$idle_registered_record" ] && _process_runner_pid_record_matches "$idle_runtime_pid" "$idle_pgid" "$idle_started"; } || { [ -z "$idle_registered_record" ] && [ "$idle_pgid" = "$idle_runner_pid" ]; }; then
+                                            kill -KILL -- "-$idle_pgid" 2>/dev/null || true
                                         else
                                             kill -KILL "$idle_runner_pid" 2>/dev/null || true
                                         fi
@@ -349,9 +475,9 @@ ProcessRunner.run() {
                             else
                                 printf 'ProcessRunner: no stdout/stderr progress for %ss; terminating isolated runtime process group\n' "$idle_timeout" >>"$err_file"
                             fi
-                            idle_pgid="$(ps -o pgid= -p "$idle_runner_pid" 2>/dev/null | tr -d '[:space:]')"
-                            if [ "$idle_pgid" = "$idle_runner_pid" ]; then
-                                kill -TERM -- "-$idle_runner_pid" 2>/dev/null || true
+                            if [ -z "$idle_registered_record" ]; then idle_pgid="$(ps -o pgid= -p "$idle_runner_pid" 2>/dev/null | tr -d '[:space:]')"; fi
+                            if { [ -n "$idle_registered_record" ] && _process_runner_pid_record_matches "$idle_runtime_pid" "$idle_pgid" "$idle_started"; } || { [ -z "$idle_registered_record" ] && [ "$idle_pgid" = "$idle_runner_pid" ]; }; then
+                                kill -TERM -- "-$idle_pgid" 2>/dev/null || true
                             else
                                 kill -TERM "$idle_runner_pid" 2>/dev/null || true
                             fi
@@ -360,8 +486,8 @@ ProcessRunner.run() {
                             case "$idle_state" in
                                 ""|*Z*) ;;
                                 *)
-                                    if [ "$idle_pgid" = "$idle_runner_pid" ]; then
-                                        kill -KILL -- "-$idle_runner_pid" 2>/dev/null || true
+                                    if { [ -n "$idle_registered_record" ] && _process_runner_pid_record_matches "$idle_runtime_pid" "$idle_pgid" "$idle_started"; } || { [ -z "$idle_registered_record" ] && [ "$idle_pgid" = "$idle_runner_pid" ]; }; then
+                                        kill -KILL -- "-$idle_pgid" 2>/dev/null || true
                                     else
                                         kill -KILL "$idle_runner_pid" 2>/dev/null || true
                                     fi
@@ -374,10 +500,13 @@ ProcessRunner.run() {
                             break
                         fi
                     done
-                    if [ "${ProcessRunner_IdleTimedOut:-false}" != "true" ] && [ "${ProcessRunner_ToolIdleTimedOut:-false}" != "true" ] && [ "${ProcessRunner_StepIdleTimedOut:-false}" != "true" ]; then
+                    if [ -n "$idle_runner_pid" ] && [ "${ProcessRunner_IdleTimedOut:-false}" != "true" ] && [ "${ProcessRunner_ToolIdleTimedOut:-false}" != "true" ] && [ "${ProcessRunner_StepIdleTimedOut:-false}" != "true" ]; then
                         wait "$idle_runner_pid"
                         ProcessRunner_Rc=$?
                         if [ "$ProcessRunner_Rc" -eq 124 ]; then ProcessRunner_TimedOut="true"; fi
+                    fi
+                    if [ -n "$pid_file" ] && [ -n "$idle_registered_record" ] && [ "$(cat "$pid_file" 2>/dev/null || true)" = "$idle_registered_record" ]; then
+                        rm -f -- "$pid_file"
                     fi
                 fi
             elif [ -n "$timeout" ] && [ "$timeout" -gt 0 ] 2>/dev/null; then

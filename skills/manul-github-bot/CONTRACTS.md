@@ -20,8 +20,11 @@ Supported commands parsed from a `/manul` command are:
 | `/manul verify <prompt>` | `VERIFY` |
 | `/manul status` | query conversation status |
 | `/manul close` | close a conversation |
+| `/manul cancel=<issue_number>` | synchronously cancel every active task scoped to this repository and issue/PR |
 
 Every task uses automation.agentRuntime (default openclaw), whether or not a canonical role is explicit.
+
+Cancellation is a native poller control command, not an agent prompt. It is accepted only from an author in the repository's `allowedUsers` list, and `<issue_number>` is the human-visible GitHub issue/PR number in the repository where the command was posted. The poller handles it before closed/merged issue filters and task batching. In one SQLite transaction Manul records an issue-scoped cancellation tombstone and moves all active tasks for that exact repository/issue to `cancelled`; a database trigger prevents later producers or racing poll cycles from enqueueing more work for that target. The runtime process group is terminated only after its PID, PGID and process start identity match the task-scoped record. A cancelled task cannot emit `TASK_DONE`, retry, or be resumed by later comments. Cancellation prevents further work but does not roll back external side effects that were already accepted by another system.
 
 A `priority=N` directive may appear anywhere on a `/manul` command line. Valid values are 1–5, with 5 highest and 3 the default. It is stored as structured queue metadata and removed from the task prompt. The dispatcher selects eligible queued tasks by `priority DESC, rowid ASC`: higher priority first, then FIFO by actual insertion into the local queue. A newly queued high-priority task does not preempt work already running; it is selected before lower-priority queued work when a worker becomes available. Values outside 1–5 are rejected.
 

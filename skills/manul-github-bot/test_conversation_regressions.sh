@@ -34,6 +34,7 @@ test_context_message_does_not_suppress_new_trigger() {
     CREATE TABLE processed_comments(commentId TEXT PRIMARY KEY);
     CREATE TABLE conversation_messages(commentId TEXT, messageType TEXT);
     CREATE TABLE conversation_links(commentId TEXT, taskCommentId TEXT, linkType TEXT);
+    CREATE TABLE manul_control_commands(commentId TEXT PRIMARY KEY);
   "
 
   DB="$db"

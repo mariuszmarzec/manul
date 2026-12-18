@@ -30,6 +30,16 @@ The agent's public identity, generated prompt, lifecycle/status messages, and To
 
 The top-level configuration key `mode` controls attribution behavior. It defaults to `bot`. In `human` mode, the active instance does not append its signature, does not publish lifecycle/status/error comments, and AI-created commits must not contain a `Co-authored-by` trailer. The agent still posts its actual user-facing result comment.
 
+## Cancel work for one issue or PR
+
+Post this command as an authorized user in the target repository's issue/PR conversation:
+
+```text
+/manul cancel=190
+```
+
+Use the human-visible issue/PR number. The command is handled by the poller before ordinary task discovery, including for closed issues and merged/closed PRs. It cancels all active tasks for that exact repository and issue, stops their isolated runtime process groups, and records a durable tombstone so later polls and other task producers cannot recreate work for the same target. This is terminal: a later `/manul run` comment does not revive that issue's task scope. To request new work after cancelling, open a new issue. The command cannot undo an external operation that another system accepted before cancellation was processed.
+
 Read these files before making architectural changes:
 
 - `AGENTS.md` — agent guardrails;
