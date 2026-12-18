@@ -51,11 +51,11 @@ if grep -Fq 'read and follow `~/.agents/skills/feature-branching-strategy/SKILL.
   echo "FAIL: generated task prompt still directs agents to read a global skill path" >&2
   exit 1
 fi
-if grep -Fq 'Your skills are available at: ~/.agents/skills' "$SCRIPT_DIR/manul-daemon.sh"; then
-  echo "FAIL: generated task prompt still advertises the global skills directory" >&2
+if ! grep -Fq '~/.agents/skills/<skill-id>/**' "$SCRIPT_DIR/manul-daemon.sh"; then
+  echo "FAIL: generated task prompt does not document the narrow OpenCode skill exception" >&2
   exit 1
 fi
-for protected_path in 'configured Manul workspace tree' '~/.agents/**' '~/.config/opencode/**'; do
+for protected_path in 'configured Manul workspace tree' '~/.agents/agents/**' '~/.config/opencode/**'; do
   if ! grep -Fq "$protected_path" "$SCRIPT_DIR/manul-daemon.sh"; then
     echo "FAIL: generated task prompt does not protect $protected_path" >&2
     exit 1

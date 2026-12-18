@@ -5720,12 +5720,16 @@ __RELATED_UNAVAILABLE__
 
 All repository file access must stay inside the exact task workspace root above. Run primary-repository build, test, git, commit, push, and PR commands from the primary checkout at `__WORKDIR__`. Related checkouts, if listed, are read-only context. Do not edit, commit, branch, or push a related checkout by default. If the task genuinely requires changing another repository, stop and request an explicit delivery policy for that repository/branch/PR before changing it. If a required related repository is unavailable, report the exact repository and blocker; do not search for its shared cache or another task's checkout.
 
-Treat local Manul/OpenCode/operator state as outside the task boundary. The configured Manul workspace tree is private runtime state: only the exact task workspace root shown above and its descendants are permitted. Every sibling workspace is forbidden, even read-only, as are shared repository caches, databases, prompts, logs, runtime artifacts, adapters, and symlink targets outside this task root. Do NOT read, list, search, probe, enumerate, or follow them through shell commands, file tools, skill tools, subagents, or indirect access. Also do NOT read, list, search, probe, or follow paths in:
+Treat local Manul/OpenCode/operator state as outside the task boundary. The configured Manul workspace tree is private runtime state: only the exact task workspace root shown above and its descendants are permitted. Every sibling workspace is forbidden, even read-only, as are shared repository caches, databases, prompts, logs, runtime artifacts, adapters, and symlink targets outside this task root.
+
+There is one narrow, read-only reference exception for OpenCode: installed skills under the canonical `~/.agents/skills/<skill-id>/**` directories. Load an installed skill through OpenCode's native `skill` tool using its skill ID; do not manually enumerate or browse the global tree. Read a supporting file only when the loaded skill directs you to it, and only inside that same skill's directory. Never edit, write, delete, move, or use shell commands/symlinks to access skill files. Other runtimes may use only skill content explicitly supplied in the task prompt/context or present inside the assigned workspace.
+
+Do NOT read, list, search, probe, enumerate, or follow forbidden paths through shell commands, file tools, skill tools, subagents, symlinks, or indirect access. In particular, do NOT read, list, search, probe, or follow:
 - ~/.config/opencode/** (provider configuration and permissions)
-- ~/.agents/** or other global agent/skill directories
+- ~/.agents/agents/** or other global agent-definition directories
 - daemon logs, process environments, agent runtime internals, or other tasks' workspaces
 
-Do not use shell commands, file tools, skill tools, symlinks, or indirect access to bypass this boundary. Do not attempt to diagnose or prove runtime routing from inside the implementation session. Manul/operator diagnostics must gather that evidence separately, outside this agent run.
+Do not use shell commands, file tools, skill tools, symlinks, or indirect access to bypass these boundaries. Do not attempt to diagnose or prove runtime routing from inside the implementation session. Manul/operator diagnostics must gather that evidence separately, outside this agent run.
 
 If information is missing, first seek it through authorized sources: the assigned workspace, related repositories explicitly checked out INSIDE that workspace, the authoritative GitHub issue/PR and its comments/history, repository history, or approved public documentation. If the required information still cannot be obtained, ask the user for the specific missing input using the structured TASK_NEEDS_USER flow; summarize what you checked and why the answer matters. Do NOT search another task's workspace or request broader filesystem permissions as a workaround. Do not change runtime configuration or access permissions to get around this boundary.
 
@@ -5809,7 +5813,7 @@ PROMPT_APPEND
 - Before creating a branch, use a verified existing task PR branch supplied above when present; continue on that exact branch and update that same PR.
 - Only when no verified existing task PR branch was supplied, create a new branch. If the chosen name already exists locally or remotely, add a plain numeric suffix such as `-2`, `-3` until unique; never use task or attempt identifiers.
 - Verify `git -C "$WORKDIR" branch --show-current` equals the selected branch before modifying files. If fetching or branch preparation fails, do not continue with edits or commits; report the cause. Never overwrite an unverified branch from an earlier attempt.
-- For repository changes: follow repository-local branching guidance or skill content explicitly supplied in the task context; do not inspect global skill directories. Do not read `~/.agents/**` or any global skill directory; the task-access boundary above takes precedence.
+- For repository changes: follow repository-local conventions and skill guidance made available by your runtime. OpenCode may load a relevant installed skill through its native `skill` tool; do not inspect or enumerate global skill directories manually. Do not read `~/.agents/agents/**` or other global agent-definition paths.
 - If the task explicitly requires another branch as the base, including another feature branch, update that exact remote base before creating your branch and reflect that base in the PR.
 - Never commit or push repository changes directly to the prepared/base/default branch
 PROMPT_APPEND
@@ -5842,7 +5846,7 @@ PROMPT_APPEND
     cat >> "$TASK_PROMPT_FILE" <<'PROMPT_APPEND'
 
 ## Skills
-Use relevant repository-local instructions and skills available within the assigned workspace. Do not browse or load global skills from `~/.agents/**`; only use externally provided skill content if it is explicitly included in this task prompt/context. If an unavailable external skill is essential, report the missing input rather than searching outside the workspace.
+Use relevant repository-local instructions and skills first. When a relevant global skill is available through the runtime's skill-loading capability, load it by its skill identifier instead of manually browsing global directories. For OpenCode, installed skill directories under `~/.agents/skills/<skill-id>/**` are read-only references: load a skill through the native `skill` tool and read supporting files only from that skill's own directory when its instructions require them. Do not write to the skill tree or use shell commands/symlinks to access it. Never read `~/.agents/agents/**`, `~/.config/opencode/**`, or other global runtime paths. Runtimes without native skill loading must use only skill content explicitly included in the task prompt/context or present in the assigned workspace.
 PROMPT_APPEND
 
     # Substitute all single-line placeholders with actual runtime values

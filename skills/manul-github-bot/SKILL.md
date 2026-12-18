@@ -13,7 +13,7 @@ It watches configured repositories, reacts to `/manul` in issue bodies, issue/PR
 
 - creates or resumes a task;
 - prepares an isolated workspace;
-- gives the agent a task-scoped workspace root, a separate primary checkout, and read-only related repository checkouts; private runtime/global-skill directories and other tasks’ workspaces remain off-limits;
+- gives the agent a task-scoped workspace root, a separate primary checkout, and read-only related repository checkouts; private runtime state and other tasks’ workspaces remain off-limits, while OpenCode receives narrowly-scoped read-only references to individual installed skill directories;
 - lets the agent determine whether the request is informational or requires repository changes;
 - executes the task through the current agent runtime;
 - verifies the result;
@@ -188,7 +188,12 @@ authorization and a separate delivery policy.
 The workspace root is the security and lifecycle boundary. Never grant agents
 access to all of `~/.manul/**`: they may access only the exact leased workspace
 and descendants, not sibling workspaces, shared repository caches, logs, DB,
-configuration, adapters, or global skills. Related-repository paths are
+configuration, or adapters. OpenCode additionally receives read-only access
+only to individual installed skill directories under
+`~/.agents/skills/<skill-id>/**`, through the native `skill` tool and scoped
+supporting-file reads. It cannot edit those files or use shell commands to
+browse them. Global agent definitions, OpenCode configuration, and all other
+global paths remain outside the boundary. Related-repository paths are
 normalized to GitHub `owner/repository` identifiers; traversal and symlink
 escapes are rejected.
 
