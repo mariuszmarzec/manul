@@ -221,7 +221,7 @@ ProcessRunner.run() {
                 if command -v setsid >/dev/null 2>&1; then
                     if [ -n "$pid_file" ]; then
                         mkdir -p "$(dirname -- "$pid_file")" || ProcessRunner_Rc=127
-                        if [ -z "\${ProcessRunner_Rc:-}" ]; then
+                        if [ -z "${ProcessRunner_Rc:-}" ]; then
                             rm -f -- "$pid_file"
                             # setsid may fork when its caller is already a process
                             # group leader. Record identity from a wrapper that is
@@ -240,23 +240,23 @@ ProcessRunner.run() {
                                     exit 127
                                 fi
                                 runtime_record="$runtime_pid|$runtime_pgid|$runtime_started"
-                                runtime_tmp="\${pid_file}.tmp.$runtime_pid"
+                                runtime_tmp="${pid_file}.tmp.$runtime_pid"
                                 if ! (umask 077; printf "%s\n" "$runtime_record" >"$runtime_tmp" && mv -f -- "$runtime_tmp" "$pid_file"); then
                                     rm -f -- "$runtime_tmp" 2>/dev/null || true
                                     echo "ProcessRunner: runtime wrapper could not publish its PID record" >&2
                                     exit 127
                                 fi
                                 exec timeout -k 60 "$timeout_value" "$@"
-                            ' manul-process-runner "$pid_file" "\${timeout:-2147483647}" "\${exec_cmd[@]}" <&0 >>"$out_file" 2>>"$err_file" &
+                            ' manul-process-runner "$pid_file" "${timeout:-2147483647}" "${exec_cmd[@]}" <&0 >>"$out_file" 2>>"$err_file" &
                         fi
                     else
-                        setsid timeout -k 60 "\${timeout:-2147483647}" "\${exec_cmd[@]}" <&0 >>"$out_file" 2>>"$err_file" &
+                        setsid timeout -k 60 "${timeout:-2147483647}" "${exec_cmd[@]}" <&0 >>"$out_file" 2>>"$err_file" &
                     fi
                 else
                     printf '%s\n' "ProcessRunner: --idle-timeout requires setsid; runtime was not launched" >>"$err_file"
                     ProcessRunner_Rc=127
                 fi
-                if [ -z "\${ProcessRunner_Rc:-}" ]; then
+                if [ -z "${ProcessRunner_Rc:-}" ]; then
                     local idle_runner_pid idle_last_progress idle_now idle_out_size idle_err_size idle_prev_out idle_prev_err idle_state idle_pgid idle_runtime_pid idle_tool_status idle_tool_started idle_step_status idle_step_started idle_output_changed idle_registered_record idle_started
                     idle_runner_pid=$!
                     idle_registered_record=""
@@ -298,7 +298,7 @@ ProcessRunner.run() {
                     # no runtime file. Re-check after publishing the exact
                     # process identity and terminate only the verified group.
                     if [ -n "$idle_runner_pid" ] && [ -n "$idle_registered_record" ] &&
-                       [ -n "\${MANUL_TASK_ID:-}" ] && [ -n "\${MANUL_TASK_DB:-}" ] &&
+                       [ -n "${MANUL_TASK_ID:-}" ] && [ -n "${MANUL_TASK_DB:-}" ] &&
                        [ -f "$MANUL_TASK_DB" ] && command -v sqlite3 >/dev/null 2>&1; then
                         local post_register_task_status
                         post_register_task_status="$(sqlite3 "$MANUL_TASK_DB" "SELECT status FROM processed_comments WHERE commentId='$(printf '%s' "$MANUL_TASK_ID" | sed "s/'/''/g")' LIMIT 1;" 2>/dev/null || true)"
