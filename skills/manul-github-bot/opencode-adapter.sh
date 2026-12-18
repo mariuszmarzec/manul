@@ -961,19 +961,101 @@ if monitor_workspace:
         {"action": "external_directory", "resource": monitor_workspace, "effect": "allow"},
         {"action": "external_directory", "resource": monitor_workspace.rstrip("/") + "/*", "effect": "allow"},
     ])
-# Operator queries, prompt monitors and repository resolution use the canonical installed-skill
-# directory even when the host has no Globalskills checkout. Read-only discovery
-# tools are explicitly enabled so OpenCode can load installed skills; writes and
-# task side effects remain outside these execution contracts.
-if execution_kind in ("operator_query", "repository_resolver", "monitor") and not feedback_analysis_only:
-    permissions.extend([
-        {"action": "external_directory", "resource": skills_root, "effect": "allow"},
-        {"action": "external_directory", "resource": skills_root.rstrip("/") + "/**", "effect": "allow"},
-        {"action": "read", "resource": skills_root.rstrip("/") + "/**", "effect": "allow"},
-        {"action": "glob", "resource": skills_root.rstrip("/") + "/**", "effect": "allow"},
-        {"action": "grep", "resource": skills_root.rstrip("/") + "/**", "effect": "allow"},
-        {"action": "skill", "resource": "*", "effect": "allow"},
-    ])
+# OpenCode discovers shared skills from ~/.agents/skills. Loading a skill uses
+# the native "skill" permission; its supporting files need narrowly-scoped
+# external-directory/read access. Never expose the skills root or other
+# ~/.agents/OpenCode configuration directories as a general host boundary.
+if not feedback_analysis_only:
+    skills_root_entry = Path(home) / ".agents" / "skills"
+    skills_root_path = None
+    if (
+        skills_root_entry.is_dir()
+        and not skills_root_entry.is_symlink()
+        and not skills_root_entry.parent.is_symlink()
+    ):
+        try:
+            skills_root_path = skills_root_entry.resolve(strict=True)
+        except (OSError, RuntimeError):
+            skills_root_path = None
+
+    skills_root_prefix = str(skills_root_path) if skills_root_path else ""
+
+    def expanded_permission_resource(resource):
+        value = str(resource or "*").replace("${HOME}", home).replace("$HOME", home)
+        if value.startswith("~/"):
+            value = str(Path(home) / value[2:])
+        return value
+
+    def operator_denies_skill_path(action, skill_id):
+        # A broad parent rule such as ~/.agents/** is narrowed by the explicit
+        # per-skill rule below. A rule on the skills root or inside this
+        # individual skill directory remains authoritative.
+        for rule in operator_permissions:
+            if rule.get("effect") != "deny" or rule.get("action") not in (action, "*"):
+                continue
+            pattern = expanded_permission_resource(rule.get("resource", "*"))
+            if pattern in ("*", "**"):
+                return True
+            if not skills_root_prefix:
+                continue
+            if pattern == skills_root_prefix:
+                return True
+            prefix = skills_root_prefix + "/"
+            if not pattern.startswith(prefix):
+                continue
+            remainder = pattern[len(prefix):]
+            first_segment = remainder.split("/", 1)[0]
+            if not first_segment or fnmatch.fnmatchcase(skill_id, first_segment):
+                return True
+        return False
+
+    def operator_has_skill_action_rule(skill_id):
+        # Preserve every explicit operator action for this exact skill,
+        # including allow/ask/deny; do not append a later allow over it.
+        for rule in operator_permissions:
+            if rule.get("action") not in ("skill", "*"):
+                continue
+            if fnmatch.fnmatchcase(skill_id, str(rule.get("resource", "*"))):
+                return True
+        return False
+
+    if skills_root_path is not None:
+        for skill_file in sorted(skills_root_path.glob("*/SKILL.md")):
+            skill_parent = skill_file.parent
+            skill_id = skill_parent.name
+            try:
+                # A skill symlink or a SKILL.md target outside the canonical
+                # skills tree must never turn this exception into path escape.
+                if skill_parent.is_symlink():
+                    continue
+                resolved_skill = skill_file.resolve(strict=True)
+                if not resolved_skill.is_file() or not resolved_skill.is_relative_to(skills_root_path):
+                    continue
+                skill_dir = str(skill_parent.resolve(strict=True))
+            except (OSError, RuntimeError):
+                continue
+
+            # Never grant edit access, even if the operator allows it elsewhere.
+            permissions.extend([
+                {"action": "edit", "resource": skill_dir, "effect": "deny"},
+                {"action": "edit", "resource": skill_dir.rstrip("/") + "/**", "effect": "deny"},
+                {"action": "shell", "resource": "*" + skill_dir + "*", "effect": "deny"},
+                {"action": "shell", "resource": "*~/.agents/skills/" + skill_id + "*", "effect": "deny"},
+            ])
+
+            if operator_denies_skill_path("external_directory", skill_id):
+                continue
+            if operator_denies_skill_path("read", skill_id):
+                continue
+            if operator_has_skill_action_rule(skill_id):
+                continue
+
+            permissions.extend([
+                {"action": "external_directory", "resource": skill_dir, "effect": "allow"},
+                {"action": "external_directory", "resource": skill_dir.rstrip("/") + "/**", "effect": "allow"},
+                {"action": "read", "resource": skill_dir.rstrip("/") + "/**", "effect": "allow"},
+                {"action": "skill", "resource": skill_id, "effect": "allow"},
+            ])
 # The configured OpenCode toolset, agents, MCP servers and operator policy are
 # inherited for normal operator queries, repository resolution, and Slack
 # intake, except for the explicit Manul Fiteo identity boundary below.

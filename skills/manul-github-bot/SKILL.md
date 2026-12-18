@@ -13,7 +13,7 @@ It watches configured repositories, reacts to `/manul` in issue bodies, issue/PR
 
 - creates or resumes a task;
 - prepares an isolated workspace;
-- gives the agent a task-scoped workspace root, a separate primary checkout, and read-only related repository checkouts; private runtime/global-skill directories and other tasks’ workspaces remain off-limits;
+- gives the agent a task-scoped workspace root, a separate primary checkout, and read-only related repository checkouts; private runtime state and other tasks’ workspaces remain off-limits, while OpenCode receives narrowly-scoped read-only references to individual installed skill directories;
 - lets the agent determine whether the request is informational or requires repository changes;
 - executes the task through the current agent runtime;
 - verifies the result;

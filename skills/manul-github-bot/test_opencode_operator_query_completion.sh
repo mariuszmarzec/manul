@@ -13,10 +13,17 @@ MANUL_WORKSPACE="$MANUL_DIR/workspace"
 HOME_DIR="$TMP/home"
 FAKE_BIN="$TMP/bin"
 mkdir -p "$MANUL_DIR" "$MANUL_WORKSPACE/operator-query/oq-fixture" \
-  "$MANUL_WORKSPACE/ws-fixture" "$HOME_DIR/.config/opencode" "$HOME_DIR/.agents/skills/project-a" "$FAKE_BIN"
+  "$MANUL_WORKSPACE/ws-fixture" "$HOME_DIR/.config/opencode" \
+  "$HOME_DIR/.agents/skills/project-a/references" "$HOME_DIR/.agents/skills/project-denied" "$FAKE_BIN"
 cat >"$HOME_DIR/.config/opencode/opencode.json" <<'JSON'
 {
   "model": "operator-site/custom-model",
+  "permissions": [
+    { "action": "external_directory", "resource": "${HOME}/.agents/**", "effect": "deny" },
+    { "action": "read", "resource": "${HOME}/.agents/**", "effect": "deny" },
+    { "action": "skill", "resource": "project-denied", "effect": "deny" },
+    { "action": "read", "resource": "${HOME}/.agents/skills/project-denied/**", "effect": "deny" }
+  ],
   "tools": {
     "*": true,
     "skill": true,
@@ -40,6 +47,8 @@ cat >"$HOME_DIR/.config/opencode/opencode.json" <<'JSON'
 }
 JSON
 printf '%s\n' '# Project A skill' >"$HOME_DIR/.agents/skills/project-a/SKILL.md"
+printf '%s\n' 'Supporting project skill reference.' >"$HOME_DIR/.agents/skills/project-a/references/guide.md"
+printf '%s\n' '# Explicitly denied skill' >"$HOME_DIR/.agents/skills/project-denied/SKILL.md"
 
 cat >"$MANUL_DIR/config.json" <<'JSON'
 {
@@ -69,20 +78,32 @@ case "${1:-}" in
   run)
     # Normal operator queries inherit the operator's complete configured tools
     # and MCP servers. The task overlay must not add a blanket tool deny.
-    if [ "${MANUL_TASK_EXECUTION_KIND:-}" = "operator_query" ]; then
-      jq -e '
-        .model == "operator-site/custom-model"
-        and .tools["*"] == true
-        and .tools.shell == true and .tools.edit == true and .tools.task == true
-        and .mcp.servers["operator-server"].disabled == false
-      ' "$HOME/.config/opencode/opencode.json" >/dev/null
+    if [ "${MANUL_TASK_EXECUTION_KIND:-}" = "operator_query" ] || [ "${MANUL_TASK_EXECUTION_KIND:-}" = "repository" ]; then
+      if [ "${MANUL_TASK_EXECUTION_KIND:-}" = "operator_query" ]; then
+        jq -e '
+          .model == "operator-site/custom-model"
+          and .tools["*"] == true
+          and .tools.shell == true and .tools.edit == true and .tools.task == true
+          and .mcp.servers["operator-server"].disabled == false
+        ' "$HOME/.config/opencode/opencode.json" >/dev/null
+      fi
       printf '%s' "${OPENCODE_CONFIG_CONTENT:-}" |
         jq -e --arg skills "$HOME/.agents/skills" '
           .model == null and .provider == null
           and .tools["*"] != false
-          and ([.permissions[]? | select(.action == "*" and .effect == "deny")] | length == 0)
-          and (.permissions | any(.action == "external_directory" and .resource == $skills and .effect == "allow"))
-          and (.permissions | any(.action == "read" and (.resource | startswith($skills)) and .effect == "allow"))
+          and (.permissions | any(.action == "external_directory" and .resource == ($skills + "/project-a") and .effect == "allow"))
+          and (.permissions | any(.action == "external_directory" and .resource == ($skills + "/project-a/**") and .effect == "allow"))
+          and (.permissions | any(.action == "read" and .resource == ($skills + "/project-a/**") and .effect == "allow"))
+          and (.permissions | any(.action == "edit" and .resource == ($skills + "/project-a") and .effect == "deny"))
+          and (.permissions | any(.action == "edit" and .resource == ($skills + "/project-a/**") and .effect == "deny"))
+          and (.permissions | any(.action == "shell" and (.resource | contains("/.agents/skills/project-a")) and .effect == "deny"))
+          and (.permissions | any(.action == "skill" and .resource == "project-a" and .effect == "allow"))
+          and (.permissions | any(.action == "skill" and .resource == "project-denied" and .effect == "deny"))
+          and ([.permissions[]? | select(.action == "skill" and .resource == "project-denied" and .effect == "allow")] | length == 0)
+          and ([.permissions[]? | select(.action == "external_directory" and .resource == ($skills + "/project-denied") and .effect == "allow")] | length == 0)
+          and ([.permissions[]? | select(.action == "read" and (.resource | startswith($skills + "/project-denied")) and .effect == "allow")] | length == 0)
+          and ([.permissions[]? | select(.action == "external_directory" and .resource == $skills and .effect == "allow")] | length == 0)
+          and ([.permissions[]? | select(.action == "external_directory" and .effect == "allow" and (.resource | contains("/.agents/agents/")))] | length == 0)
         ' >/dev/null
     fi
     # Deliberately return a useful text event and session ID, but no TASK_DONE.

@@ -179,8 +179,15 @@ and continues without that optional MCP. It never persists secrets or mutates
 the operator config. Manul does not install Node/npm packages or the retired Fiteo
 task-creation plugin. OpenCode task settings are delivered via a temporary
 OPENCODE_CONFIG_CONTENT overlay while operator JSON/JSONC files remain
-untouched. Model and provider selection remain entirely operator-owned and
-site-specific: Manul neither chooses a model/provider nor adds `model` or
+untouched. Every non-analysis invocation exposes individual installed
+`~/.agents/skills/<skill-id>/**` directories to OpenCode as read-only
+references: only installed skill IDs are allowed through the native `skill`
+action, supporting files can be read within that skill directory, and
+edits/shell access targeting skill files are denied. No other `~/.agents/**`
+or OpenCode configuration path is exposed; explicit operator-denials within a
+skill subtree are preserved. Feedback analysis continues to disable all tools
+and MCP servers. Model and provider selection remain entirely operator-owned
+and site-specific: Manul neither chooses a model/provider nor adds `model` or
 `provider` fields to its overlay or a model flag to the OpenCode CLI. The
 operator may use LiteLLM, OpenCode Go, Ollama, or another configured backend;
 Manul's temporary layer must preserve whichever model/provider the effective
