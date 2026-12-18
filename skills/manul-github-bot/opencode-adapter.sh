@@ -1624,6 +1624,7 @@ while true; do
         --idle-jsonl-file "$CURRENT_RUN_STDOUT_FILE" \
         --idle-tool-timeout "$AGENT_TOOL_IDLE_TIMEOUT" \
         --idle-step-timeout "$AGENT_STEP_IDLE_TIMEOUT" \
+        --pid-file "$(manul_task_file_path "$MANUL_TASKS_DIR" "$OPT_TASK_ID" "runtime.pid")" \
         --cwd "$OPT_WORKSPACE" \
         -- env -u PYTHONHOME "PYTHONPATH=$OPT_WORKSPACE/src:$OPT_WORKSPACE" "$OPENCODE_BIN" run \
             "${AUTO_ARGS[@]}" \

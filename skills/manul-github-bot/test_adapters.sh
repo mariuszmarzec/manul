@@ -17,7 +17,7 @@ ISOLATED_ENV_VARS=(
   MANUL_DIR MANUL_CONFIG MANUL_WORKSPACE MANUL_TASK_WORKSPACE_ROOT
   MANUL_TASK_WORKDIR MANUL_TASK_EXECUTION_KIND MANUL_HOST_SKILLS_DIR MANUL_RUNTIME_DIR MANUL_STATE_DIR
   MANUL_DB MANUL_LOG_DIR MANUL_LOCKS_DIR MANUL_TASKS_DIR MANUL_TASK_LOG_DIR
-  MANUL_MODE MANUL_SQLITE_BUSY_TIMEOUT_MS MANUL_OPENCODE_AGENT_TIMEOUT
+  MANUL_MODE MANUL_TASK_ID MANUL_TASK_DB MANUL_SQLITE_BUSY_TIMEOUT_MS MANUL_OPENCODE_AGENT_TIMEOUT
   MANUL_OPENCODE_NO_PROGRESS_TIMEOUT MANUL_OPENCODE_TOOL_NO_PROGRESS_TIMEOUT
   MANUL_OPENCODE_STEP_NO_PROGRESS_TIMEOUT MANUL_AGENT_RUNTIME
   MANUL_CANONICAL_DIR MANUL_CANONICAL_ROOT MANUL_CANONICAL_BRANCH
@@ -1695,7 +1695,6 @@ MOCK
     && ok "provider.internal connection failure is classified as transient" \
     || fail "Provider internal classification missing: $out"
 }
-
 test_opencode_permission_blocked() {
   local tmp
   tmp="$(mktemp -d)"
@@ -2414,14 +2413,17 @@ test_opencode_adapter_syntax() {
   tmp="$(mktemp -d)"
   trap 'rm -rf "$tmp"' RETURN
 
-  bash -n "$SCRIPT_DIR/opencode-adapter.sh" 2>"$tmp/opencode-adapter-syntax.err"
-  rc=$?
-  err="$(cat "$tmp/opencode-adapter-syntax.err" 2>/dev/null || true)"
-  if [ "$rc" -eq 0 ]; then
-    ok "OpenCode adapter passes bash syntax validation"
-  else
-    fail "OpenCode adapter has shell syntax errors: $err"
-  fi
+  local script
+  for script in opencode-adapter.sh process-runner.sh agent-task-runner.sh manul-daemon.sh poll.sh manul-task-cancel.sh; do
+    bash -n "$SCRIPT_DIR/$script" 2>"$tmp/$script.syntax.err"
+    rc=$?
+    err="$(cat "$tmp/$script.syntax.err" 2>/dev/null || true)"
+    if [ "$rc" -eq 0 ]; then
+      ok "$script passes bash syntax validation"
+    else
+      fail "$script has shell syntax errors: $err"
+    fi
+  done
 }
 
 echo "=== Adapter Unit Tests ==="
@@ -2480,6 +2482,12 @@ test_agent_executor_dispatch
 test_runtime_selection
 test_unknown_runtime
 test_controller_stdout_path
+
+if bash "$SCRIPT_DIR/test_task_cancellation.sh"; then
+  ok "issue-scoped task cancellation regression suite"
+else
+  fail "issue-scoped task cancellation regression suite"
+fi
 
 echo
 echo "=== Results: $PASS passed, $FAIL failed ==="
