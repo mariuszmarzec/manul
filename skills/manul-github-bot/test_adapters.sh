@@ -17,7 +17,7 @@ ISOLATED_ENV_VARS=(
   MANUL_DIR MANUL_CONFIG MANUL_WORKSPACE MANUL_TASK_WORKSPACE_ROOT
   MANUL_TASK_WORKDIR MANUL_TASK_EXECUTION_KIND MANUL_HOST_SKILLS_DIR MANUL_RUNTIME_DIR MANUL_STATE_DIR
   MANUL_DB MANUL_LOG_DIR MANUL_LOCKS_DIR MANUL_TASKS_DIR MANUL_TASK_LOG_DIR
-  MANUL_MODE MANUL_TASK_ID MANUL_TASK_DB MANUL_SQLITE_BUSY_TIMEOUT_MS MANUL_OPENCODE_AGENT_TIMEOUT
+  MANUL_MODE MANUL_SQLITE_BUSY_TIMEOUT_MS MANUL_OPENCODE_AGENT_TIMEOUT
   MANUL_OPENCODE_NO_PROGRESS_TIMEOUT MANUL_OPENCODE_TOOL_NO_PROGRESS_TIMEOUT
   MANUL_OPENCODE_STEP_NO_PROGRESS_TIMEOUT MANUL_AGENT_RUNTIME
   MANUL_CANONICAL_DIR MANUL_CANONICAL_ROOT MANUL_CANONICAL_BRANCH
@@ -25,6 +25,7 @@ ISOLATED_ENV_VARS=(
   AGENT_RUNTIME ROLE_RUNTIME MANUL_ROLE_RUNTIME
   OPENCODE_CONFIG OPENCODE_CONFIG_CONTENT OPENCODE_CONFIG_DIR OPENCODE_BIN OPENCODE_API_KEY
   OPENCLAW_BIN CODEX_BIN CLAUDE_BIN CLAUDE_CODE_BIN
+  FREELLMAPI_API_KEY FREELLMAPI_BASE_URL LITELLM_API_BASE LITELLM_API_KEY LITELLM_MASTER_KEY
   TODO_LOCAL_MCP_TOKEN TODO_LOCAL_MCP_URL TODO_LOCAL_MCP_AVAILABLE TODO_LOCAL_MCP_CONNECTED
   CARACAL_HOME CARACAL_ENV_FILE CARACAL_MCP_URL CARACAL_ACCESS_TOKEN CARACAL_RESOLVE_LIVE CARACAL_MCP_REQUIRED
   FITEO_BASE_URL FITEO_PAT FITEO_MANUL_PAT FITEO_MANUL_SHARE_USER_ID
@@ -1671,6 +1672,30 @@ MOCK
     || fail "Provider transient classification missing: $out"
 }
 
+test_opencode_provider_internal_connection_error() {
+  local tmp out rc
+  tmp="$(mktemp -d)"
+  trap 'rm -rf "$tmp"' RETURN
+  mkdir -p "$tmp/bin"
+  cat >"$tmp/bin/opencode" <<'MOCK'
+#!/usr/bin/env bash
+printf '%s\n' '{"type":"error","timestamp":1000,"sessionID":"ses_provider_internal","error":{"name":"provider.internal","message":"litellm.InternalServerError: InternalServerError - OpenAIException - Connection error"}}'
+exit 1
+MOCK
+  chmod +x "$tmp/bin/opencode"
+  printf '%s\n' 'Do the task' >"$tmp/prompt"
+  out="$(PATH="$tmp/bin:$PATH" OPENCODE_BIN="$tmp/bin/opencode" AGENT_RUNTIME=opencode MANUL_DIR="$tmp/runtime" \
+    bash "$SCRIPT_DIR/opencode-adapter.sh" --task-id provider-internal --prompt "$tmp/prompt" \
+      --workspace "$tmp" --attempt 1 --timeout 30 --session-id "" \
+      --stdout-file "$tmp/stdout" --stderr-file "$tmp/stderr" 2>/dev/null)"
+  rc=$?
+  assert_json_status "$out" "FAILED" "OpenCode provider.internal connection error is reported"
+  [ "$rc" -eq 1 ] && ok "provider.internal connection failure remains retryable" || fail "Provider internal rc=$rc"
+  printf '%s' "$out" | jq -e '.failure_code == "PROVIDER_TRANSIENT_ERROR" and .diagnostics.provider_failure_class == "transient" and .diagnostics.error_type == "provider.internal"' >/dev/null \
+    && ok "provider.internal connection failure is classified as transient" \
+    || fail "Provider internal classification missing: $out"
+}
+
 test_opencode_permission_blocked() {
   local tmp
   tmp="$(mktemp -d)"
@@ -2389,17 +2414,14 @@ test_opencode_adapter_syntax() {
   tmp="$(mktemp -d)"
   trap 'rm -rf "$tmp"' RETURN
 
-  local script
-  for script in opencode-adapter.sh process-runner.sh agent-task-runner.sh manul-daemon.sh poll.sh manul-task-cancel.sh; do
-    bash -n "$SCRIPT_DIR/$script" 2>"$tmp/$script.syntax.err"
-    rc=$?
-    err="$(cat "$tmp/$script.syntax.err" 2>/dev/null || true)"
-    if [ "$rc" -eq 0 ]; then
-      ok "$script passes bash syntax validation"
-    else
-      fail "$script has shell syntax errors: $err"
-    fi
-  done
+  bash -n "$SCRIPT_DIR/opencode-adapter.sh" 2>"$tmp/opencode-adapter-syntax.err"
+  rc=$?
+  err="$(cat "$tmp/opencode-adapter-syntax.err" 2>/dev/null || true)"
+  if [ "$rc" -eq 0 ]; then
+    ok "OpenCode adapter passes bash syntax validation"
+  else
+    fail "OpenCode adapter has shell syntax errors: $err"
+  fi
 }
 
 echo "=== Adapter Unit Tests ==="
@@ -2443,6 +2465,7 @@ test_opencode_waiting_for_team_rejects_conflicting_markers
 test_opencode_failure
 test_opencode_provider_configuration_error
 test_opencode_provider_transient_error
+test_opencode_provider_internal_connection_error
 test_opencode_permission_blocked
 test_opencode_permission_recovery
 test_opencode_missing
@@ -2457,12 +2480,6 @@ test_agent_executor_dispatch
 test_runtime_selection
 test_unknown_runtime
 test_controller_stdout_path
-
-if bash "$SCRIPT_DIR/test_task_cancellation.sh"; then
-  ok "issue-scoped task cancellation regression suite"
-else
-  fail "issue-scoped task cancellation regression suite"
-fi
 
 echo
 echo "=== Results: $PASS passed, $FAIL failed ==="

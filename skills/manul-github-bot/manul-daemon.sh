@@ -4599,6 +4599,17 @@ dispatch_once() {
   if [ "${eligible_queued:-0}" -eq 0 ]; then
     return 0
   fi
+
+  # Provider readiness is checked before task claiming or attempt increments.
+  # The poller is an independent producer, so /manul cancel remains available
+  # while LLM work is paused.
+  local provider_health_output="" provider_health_rc=0
+  provider_health_output="$(bash "$DAEMON_SCRIPT_DIR/manul-provider-health.sh" 2>&1)" || provider_health_rc=$?
+  if [ "$provider_health_rc" -ne 0 ]; then
+    log "dispatch: provider preflight blocked queue: ${provider_health_output:-provider unavailable}"
+    lc_log "PROVIDER_PRECHECK_BLOCKED" "${provider_health_output:-provider unavailable}"
+    return 0
+  fi
   log "dispatch: SQLite has eligible queued task(s); attempting dispatch"
   lc_log "QUEUE_WAKEUP" "eligible=$eligible_queued"
 
