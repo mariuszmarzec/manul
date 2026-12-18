@@ -76,8 +76,8 @@ pass "unconfigured provider environments are not hard-coded to localhost"
 # count but before the task-dispatch lock/claim path.
 daemon_source="$(cat "$SCRIPT_DIR/manul-daemon.sh")"
 dispatch_body="${daemon_source#*dispatch_once() \{}"
-health_line="$(printf '%s\n' "$dispatch_body" | grep -n -m1 'provider_health_output=' | cut -d: -f1)"
-lock_line="$(printf '%s\n' "$dispatch_body" | grep -n -m1 'acquire_task_lock' | cut -d: -f1)"
+health_line="$(awk 'index($0, "provider_health_output=") && !found { first=NR; found=1 } END { print first }' <<<"$dispatch_body")"
+lock_line="$(awk 'index($0, "acquire_task_lock") && !found { first=NR; found=1 } END { print first }' <<<"$dispatch_body")"
 [ -n "$health_line" ] && [ -n "$lock_line" ] && [ "$health_line" -lt "$lock_line" ] || fail "provider gate runs after the queue claim/lock path"
 pass "provider preflight precedes task claiming and attempt increments"
 
