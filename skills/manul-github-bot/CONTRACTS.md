@@ -515,7 +515,7 @@ Every generated implementation/review-fix prompt must enforce a least-privilege 
 - After a permission denial, do not retry the same restricted operation through another tool, path, symlink, or reshaped command, and do not ask for broader permissions just to continue routine work. Record the exact denied operation and continue only with independent in-scope work; otherwise report the blocker.
 - These restrictions also apply to delegated/subagents. Preserve the same boundary in every delegated task prompt.
 
-These restrictions are part of the default task contract, not requirements that the user must repeat in every GitHub comment. The generated prompt must not contain conflicting instructions that tell the agent to load `~/.agents/**` or inspect private runtime state.
+These restrictions are part of the default task contract, not requirements that the user must repeat in every GitHub comment. The generated prompt must not tell the agent to access `~/.agents/agents/**`, `~/.config/opencode/**`, or any global path outside the narrow read-only installed-skill exception, or to inspect private runtime state.
 
 ### Runtime capability awareness and permission recovery
 

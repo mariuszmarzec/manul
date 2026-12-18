@@ -167,7 +167,12 @@ authorization and a separate delivery policy.
 The workspace root is the security and lifecycle boundary. Never grant agents
 access to all of `~/.manul/**`: they may access only the exact leased workspace
 and descendants, not sibling workspaces, shared repository caches, logs, DB,
-configuration, adapters, or global skills. Related-repository paths are
+configuration, or adapters. OpenCode additionally receives read-only access
+only to individual installed skill directories under
+`~/.agents/skills/<skill-id>/**`, through the native `skill` tool and scoped
+supporting-file reads. It cannot edit those files or use shell commands to
+browse them. Global agent definitions, OpenCode configuration, and all other
+global paths remain outside the boundary. Related-repository paths are
 normalized to GitHub `owner/repository` identifiers; traversal and symlink
 escapes are rejected.
 

@@ -1028,10 +1028,14 @@ if not feedback_analysis_only:
                 # skills tree must never turn this exception into path escape.
                 if skill_parent.is_symlink():
                     continue
-                resolved_skill = skill_file.resolve(strict=True)
-                if not resolved_skill.is_file() or not resolved_skill.is_relative_to(skills_root_path):
+                # A nested symlink could redirect a supporting-file read out of
+                # the individual skill directory. Reject that skill entirely.
+                if any(child.is_symlink() for child in skill_parent.rglob("*")):
                     continue
+                resolved_skill = skill_file.resolve(strict=True)
                 skill_dir = str(skill_parent.resolve(strict=True))
+                if not resolved_skill.is_file() or not resolved_skill.is_relative_to(Path(skill_dir)):
+                    continue
             except (OSError, RuntimeError):
                 continue
 

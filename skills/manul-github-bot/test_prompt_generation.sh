@@ -707,7 +707,7 @@ if assert_file_not_contains "global branching skill path is not exposed" "$WORK/
 else
     :
 fi
-if assert_file_contains "OpenCode installed skills are read-only references" "$WORK/prompt.md" "~/.agents/skills/<skill-id>/** are read-only references"; then
+if assert_file_contains "OpenCode installed skills are read-only references" "$WORK/prompt.md" "installed skill directories under `~/.agents/skills/<skill-id>/**` are read-only references"; then
     :
 else
     :

@@ -14,7 +14,8 @@ HOME_DIR="$TMP/home"
 FAKE_BIN="$TMP/bin"
 mkdir -p "$MANUL_DIR" "$MANUL_WORKSPACE/operator-query/oq-fixture" \
   "$MANUL_WORKSPACE/ws-fixture" "$HOME_DIR/.config/opencode" \
-  "$HOME_DIR/.agents/skills/project-a/references" "$HOME_DIR/.agents/skills/project-denied" "$FAKE_BIN"
+  "$HOME_DIR/.agents/skills/project-a/references" "$HOME_DIR/.agents/skills/project-denied" \
+  "$HOME_DIR/external-skill" "$FAKE_BIN"
 cat >"$HOME_DIR/.config/opencode/opencode.json" <<'JSON'
 {
   "model": "operator-site/custom-model",
@@ -49,6 +50,8 @@ JSON
 printf '%s\n' '# Project A skill' >"$HOME_DIR/.agents/skills/project-a/SKILL.md"
 printf '%s\n' 'Supporting project skill reference.' >"$HOME_DIR/.agents/skills/project-a/references/guide.md"
 printf '%s\n' '# Explicitly denied skill' >"$HOME_DIR/.agents/skills/project-denied/SKILL.md"
+printf '%s\n' '# Symlinked skill target' >"$HOME_DIR/external-skill/SKILL.md"
+ln -s "$HOME_DIR/external-skill" "$HOME_DIR/.agents/skills/project-symlink"
 
 cat >"$MANUL_DIR/config.json" <<'JSON'
 {
@@ -104,6 +107,8 @@ case "${1:-}" in
           and ([.permissions[]? | select(.action == "read" and (.resource | startswith($skills + "/project-denied")) and .effect == "allow")] | length == 0)
           and ([.permissions[]? | select(.action == "external_directory" and .resource == $skills and .effect == "allow")] | length == 0)
           and ([.permissions[]? | select(.action == "external_directory" and .effect == "allow" and (.resource | contains("/.agents/agents/")))] | length == 0)
+          and ([.permissions[]? | select(.action == "skill" and .resource == "project-symlink" and .effect == "allow")] | length == 0)
+          and ([.permissions[]? | select(.action == "external_directory" and (.resource | contains("/.agents/skills/project-symlink")) and .effect == "allow")] | length == 0)
         ' >/dev/null
     fi
     # Deliberately return a useful text event and session ID, but no TASK_DONE.
