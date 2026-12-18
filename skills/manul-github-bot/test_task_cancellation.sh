@@ -151,8 +151,8 @@ pass "cancel racing with ProcessRunner startup cannot leave a runtime group aliv
 # Poller order is a safety invariant: cancellation handling must precede the
 # closed/merged issue filters in the ordinary issue-comment loop.
 poll_source="$(cat "$SCRIPT_DIR/poll.sh")"
-control_pos="$(printf '%s' "$poll_source" | grep -n -m1 'handle_task_cancel_control "$control_prompt"' | cut -d: -f1)"
-closed_pos="$(printf '%s' "$poll_source" | grep -n -m1 -F '[ -n "${CLOSED_ISSUES[$issue]:-}" ]' | cut -d: -f1)"
+control_pos="$(awk -v target='handle_task_cancel_control "$control_prompt"' 'index($0, target) { print NR; exit }' <<<"$poll_source")"
+closed_pos="$(awk -v target='[ -n "${CLOSED_ISSUES[$issue]:-}" ]' 'index($0, target) { print NR; exit }' <<<"$poll_source")"
 [ -n "$control_pos" ] && [ -n "$closed_pos" ] && [ "$control_pos" -lt "$closed_pos" ] || fail "poller processes cancel after closed issue filters"
 pass "poller handles /manul cancel before closed/merged issue filters"
 
