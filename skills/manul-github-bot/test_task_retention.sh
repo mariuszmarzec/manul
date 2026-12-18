@@ -89,7 +89,9 @@ VALUES
 ('completed-recent','repo/a',3,'completed',1,datetime('now','-8 days'),datetime('now','-2 days')),
 ('completed-history','repo/a',4,'completed',1,datetime('now','-20 days'),datetime('now','-10 days')),
 ('failed-expired','repo/a',5,'failed',3,datetime('now','-20 days'),datetime('now','-15 days')),
-('stale-recent','repo/a',6,'stale',1,datetime('now','-9 days'),datetime('now','-5 days'));
+('stale-recent','repo/a',6,'stale',1,datetime('now','-9 days'),datetime('now','-5 days')),
+('killed-recent','repo/a',7,'killed',1,datetime('now','-8 days'),datetime('now','-2 days')),
+('killed-expired','repo/a',8,'killed',1,datetime('now','-20 days'),datetime('now','-15 days'));
 SQL
 
 # Install lifecycle triggers after the task rows exist. Their state at this
@@ -105,11 +107,11 @@ VALUES
 SQL
 
 LIST_JSON="$(MANUL_DIR="$MANUL_DIR" bash "$SCRIPT_DIR/manul-status.sh" --list --json)"
-printf '%s' "$LIST_JSON" | jq -e 'map(.taskId) | sort == ["completed-recent","queued-old","running-old","stale-recent"]' >/dev/null || fail "--list keeps active + terminal tasks within listDays"
+printf '%s' "$LIST_JSON" | jq -e 'map(.taskId) | sort == ["completed-recent","killed-recent","queued-old","running-old","stale-recent"]' >/dev/null || fail "--list keeps active + terminal tasks within listDays"
 pass "--list keeps active + terminal tasks within listDays"
 
 HISTORY_JSON="$(MANUL_DIR="$MANUL_DIR" bash "$SCRIPT_DIR/manul-status.sh" --history --json)"
-printf '%s' "$HISTORY_JSON" | jq -e 'map(.taskId) | sort == ["completed-history","completed-recent","stale-recent"]' >/dev/null || fail "--history keeps terminal tasks within historyDays"
+printf '%s' "$HISTORY_JSON" | jq -e 'map(.taskId) | sort == ["completed-history","completed-recent","killed-recent","stale-recent"]' >/dev/null || fail "--history keeps terminal tasks within historyDays"
 pass "--history keeps terminal tasks within historyDays"
 
 # ---------------------------------------------------------------------------
@@ -120,6 +122,7 @@ MANUL_TESTING=true MANUL_DIR="$MANUL_DIR" bash -c   'source "$1"; configure_task
 assert_eq "cleanup keeps active tasks" "2"   "$(sqlite3 "$DB" "SELECT COUNT(*) FROM processed_comments WHERE status IN ('queued','running');")"
 assert_eq "cleanup keeps recent terminal tasks" "2"   "$(sqlite3 "$DB" "SELECT COUNT(*) FROM processed_comments WHERE commentId IN ('completed-recent','stale-recent');")"
 assert_eq "expired terminal rows deleted" "0"   "$(sqlite3 "$DB" "SELECT COUNT(*) FROM processed_comments WHERE commentId='failed-expired';")"
+assert_eq "expired killed rows follow terminal retention" "0" "$(sqlite3 "$DB" "SELECT COUNT(*) FROM processed_comments WHERE commentId='killed-expired';")"
 assert_eq "history-window terminal row is retained" "1"   "$(sqlite3 "$DB" "SELECT COUNT(*) FROM processed_comments WHERE commentId='completed-history';")"
 assert_eq "old active task lifecycle is retained" "1"   "$(sqlite3 "$DB" "SELECT COUNT(*) FROM task_events WHERE taskId='running-old' AND eventType='TEST_OLD_ACTIVE_EVENT';")"
 assert_eq "expired terminal event is pruned" "0"   "$(sqlite3 "$DB" "SELECT COUNT(*) FROM task_events WHERE taskId='failed-expired' AND eventType='TEST_OLD_TERMINAL_EVENT';")"

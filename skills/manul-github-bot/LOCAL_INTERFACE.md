@@ -106,6 +106,34 @@ Example JSON shape:
 }
 ```
 
+## Force-kill one task
+
+### `manul --task-kill`
+
+Immediately stop one queued or active task and permanently prevent it from
+being retried or recovered:
+
+```bash
+manul --task-kill TASK_ID
+manul --task-kill TASK_ID --reason "Operator stopped this run"
+```
+
+This command is immediate and does not ask for a second confirmation. It
+atomically changes the task to terminal status `killed`, clears its claim,
+heartbeat and lease, stops the owning consumer worker when it still owns this
+task, and terminates the task's preflight/executor process trees (escalating
+from TERM to KILL). Runner startup is serialized with the kill operation, so a
+worker cannot start a new runner after the claim has been revoked. A database
+guard prevents later status transitions from resurrecting a killed task.
+Pending Todo result and terminal-comment outbox payloads are discarded;
+already-delivered or already-in-flight external updates cannot be retracted. Workspace leases are
+released after process termination. Child tasks are not implicitly killed.
+
+The lifecycle ledger records `TASK_KILLED`. The task remains visible in
+`manul-status --history` and `manul-result` until normal terminal retention
+or explicit removal. `task-recovery --retry` and stale recovery do not accept
+killed tasks.
+
 ## Remove one task
 
 ### `manul --task-remove`
@@ -126,8 +154,8 @@ Execution requires typing the exact confirmation `DELETE TASK TASK_ID`. Before
 changing the database, the command creates a SQLite backup and verifies its
 integrity. It removes the task row and its Todo result-outbox payloads while
 retaining the append-only `task_events` history (including the `TASK_PURGED`
-event). Tasks with children are rejected. Only `completed`, `failed`, and
-`stale` tasks are removable; active states, especially `delivery_pending`, are
+event). Tasks with children are rejected. Only `completed`, `failed`, `stale`, and
+`killed` tasks are removable; active states, especially `delivery_pending`, are
 rejected so a pending Todo result is not silently discarded. This command does
 not delete conversation mappings, workspace files, or external GitHub/Todo
 records.
@@ -146,6 +174,7 @@ This command returns results for terminal states:
 ```
 completed
 failed
+killed
 ```
 
 Detailed repository results such as changed files, commits, and PRs are also reflected in the GitHub result comment and structured result data when available.
@@ -301,6 +330,7 @@ CLI-focused:
 
 ```bash
 bash skills/manul-github-bot/test_manul_cli.sh
+bash skills/manul-github-bot/test_task_kill.sh
 ```
 
 Shared state/concurrency changes should additionally run the relevant concurrency and workflow tests.

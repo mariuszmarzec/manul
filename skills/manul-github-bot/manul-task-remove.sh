@@ -13,7 +13,7 @@ Usage:
   manul-task-remove.sh TASK_ID                 # preview only
   manul-task-remove.sh TASK_ID --execute       # backup, confirm, then remove
 
-Only terminal tasks (completed, failed, stale) can be removed.
+Only terminal tasks (completed, failed, stale, killed) can be removed.
 Active tasks, including delivery_pending, are deliberately rejected.
 The lifecycle event ledger is retained and records TASK_PURGED.
 EOF
@@ -40,7 +40,7 @@ TASK_ROW="$(sqlite3 -readonly -separator $'\t' "$DB" "SELECT status, COALESCE(re
 IFS=$'\t' read -r STATUS REPOSITORY ISSUE PARENT <<< "$TASK_ROW"
 
 case "$STATUS" in
-  completed|failed|stale) ;;
+  completed|failed|stale|killed) ;;
   *) echo "Refusing to remove task '$TASK_ID' with status '$STATUS'. Active states (including delivery_pending) must be resolved first." >&2; exit 1 ;;
 esac
 
@@ -76,7 +76,7 @@ chmod 600 "$BACKUP"
 # audit trail, but remove pending/delivered Todo result payloads for this task.
 OUTBOX_EXISTS="$(sqlite3 -readonly "$DB" "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='manul_todo_result_outbox';")"
 if [[ "$OUTBOX_EXISTS" == "1" ]]; then
-  DELETE_OUTBOX_SQL="DELETE FROM manul_todo_result_outbox WHERE taskId='$SAFE_ID' AND EXISTS (SELECT 1 FROM processed_comments WHERE commentId='$SAFE_ID' AND status IN ('completed','failed','stale'));"
+  DELETE_OUTBOX_SQL="DELETE FROM manul_todo_result_outbox WHERE taskId='$SAFE_ID' AND EXISTS (SELECT 1 FROM processed_comments WHERE commentId='$SAFE_ID' AND status IN ('completed','failed','stale','killed'));"
 else
   DELETE_OUTBOX_SQL=""
 fi
@@ -85,7 +85,7 @@ CHANGES="$(sqlite3 -bail "$DB" <<SQL
 BEGIN IMMEDIATE;
 $DELETE_OUTBOX_SQL
 DELETE FROM processed_comments
-WHERE commentId='$SAFE_ID' AND status IN ('completed','failed','stale');
+WHERE commentId='$SAFE_ID' AND status IN ('completed','failed','stale','killed');
 SELECT changes();
 COMMIT;
 SQL

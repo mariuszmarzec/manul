@@ -1,0 +1,159 @@
+#!/usr/bin/env bash
+# End-to-end force-kill regressions: terminal state, process shutdown and outbox cancellation.
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+TEST_DIR="$(mktemp -d)"
+trap 'for pid in "${WORKER_PID:-}" "${OTHER_WORKER_PID:-}"; do if [[ -n "$pid" ]]; then kill -KILL "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; fi; done; rm -rf "$TEST_DIR"' EXIT
+
+export HOME="$TEST_DIR/home"
+export MANUL_DIR="$HOME/.manul"
+export MANUL_STATE_DIR="$MANUL_DIR/state"
+export MANUL_LOCKS_DIR="$MANUL_STATE_DIR/locks"
+export MANUL_LOG_DIR="$MANUL_DIR/logs"
+export MANUL_TASKS_DIR="$MANUL_STATE_DIR/tasks"
+export MANUL_WORKSPACE="$MANUL_DIR/workspace"
+export DB="$MANUL_STATE_DIR/manul.db"
+export LOG="$MANUL_LOG_DIR/daemon.log"
+export LIFECYCLE_LOG="$MANUL_LOG_DIR/lifecycle.log"
+mkdir -p "$MANUL_LOCKS_DIR" "$MANUL_LOG_DIR" "$MANUL_TASKS_DIR"
+touch "$DB"
+source "$SCRIPT_DIR/manul-paths.sh"
+
+fail() { echo "FAIL: $*" >&2; exit 1; }
+pass() { echo "PASS: $*"; }
+assert_eq() {
+  local expected="$1" actual="$2" message="$3"
+  [[ "$expected" == "$actual" ]] || fail "$message (expected=$expected actual=$actual)"
+  pass "$message"
+}
+
+sqlite3 "$DB" <<'SQL'
+CREATE TABLE processed_comments (
+  commentId TEXT PRIMARY KEY,
+  repository TEXT NOT NULL,
+  issueNumber INTEGER NOT NULL,
+  status TEXT NOT NULL,
+  attempts INTEGER NOT NULL DEFAULT 0,
+  createdAt TEXT DEFAULT (datetime('now')),
+  processedAt TEXT,
+  heartbeatAt TEXT,
+  leaseExpiresAt TEXT,
+  nextAttemptAt TEXT,
+  workerPid INTEGER,
+  claimToken TEXT,
+  agentStartedAt TEXT,
+  session_id TEXT,
+  workspaceId TEXT,
+  resultSummary TEXT
+);
+CREATE TABLE manul_todo_result_outbox (
+  id INTEGER PRIMARY KEY,
+  taskId TEXT NOT NULL,
+  sourceType TEXT NOT NULL,
+  sourceId TEXT NOT NULL,
+  resultStatus TEXT NOT NULL,
+  summary TEXT NOT NULL,
+  attempts INTEGER DEFAULT 0,
+  nextAttemptAt TEXT DEFAULT (datetime('now')),
+  deliveredAt TEXT
+);
+CREATE TABLE manul_terminal_lifecycle_outbox (
+  id INTEGER PRIMARY KEY,
+  taskId TEXT NOT NULL,
+  attempt INTEGER NOT NULL,
+  eventType TEXT NOT NULL,
+  body TEXT NOT NULL,
+  postedAt TEXT
+);
+INSERT INTO processed_comments(commentId,repository,issueNumber,status,attempts)
+VALUES ('queued-kill','owner/repo',1,'queued',0);
+INSERT INTO processed_comments(commentId,repository,issueNumber,status,attempts,workerPid,claimToken,heartbeatAt,leaseExpiresAt)
+VALUES ('running-kill','owner/repo',2,'running',1,0,'run-token',datetime('now'),datetime('now','+900 seconds'));
+INSERT INTO processed_comments(commentId,repository,issueNumber,status,attempts)
+VALUES ('completed-keep','owner/repo',3,'completed',1);
+INSERT INTO manul_todo_result_outbox(id,taskId,sourceType,sourceId,resultStatus,summary,deliveredAt)
+VALUES (1,'running-kill','todo_local_mcp','123@abcdef','completed','pending',NULL),
+       (2,'running-kill','todo_local_mcp','123@abcdef','failed','delivered','2026-12-01T10:00:00Z');
+INSERT INTO manul_terminal_lifecycle_outbox(id,taskId,attempt,eventType,body,postedAt)
+VALUES (1,'running-kill',1,'TASK_DONE','pending',NULL),
+       (2,'running-kill',1,'TASK_FAILED','delivered','2026-12-01T10:00:00Z');
+SQL
+
+if ! timeout --kill-after=2s 15s bash -x "$SCRIPT_DIR/manul-task-kill.sh" queued-kill --reason "cancel queued work" > /dev/null 2>"$TEST_DIR/killer.stderr"; then
+  echo "FAIL: queued task kill command returned non-zero" >&2
+  cat "$TEST_DIR/killer.stderr" >&2 || true
+  cat "$LOG" >&2 || true
+  cat "$LIFECYCLE_LOG" >&2 || true
+  exit 1
+fi
+assert_eq killed "$(sqlite3 "$DB" "SELECT status FROM processed_comments WHERE commentId='queued-kill';")" "queued task becomes terminal killed"
+assert_eq "1" "$(sqlite3 "$DB" "SELECT COUNT(*) FROM task_events WHERE taskId='queued-kill' AND eventType='TASK_KILLED';")" "queued kill is recorded in task event history"
+if sqlite3 "$DB" "UPDATE processed_comments SET status='queued' WHERE commentId='queued-kill';" >/dev/null 2>&1; then
+  fail "a killed task must not be requeued"
+fi
+pass "database prevents killed task resurrection"
+
+FAKE_DAEMON="$TEST_DIR/manul-daemon.sh"
+cat >"$FAKE_DAEMON" <<'WORKER'
+#!/usr/bin/env bash
+while true; do
+  sleep 30 &
+  wait "$!"
+done
+WORKER
+chmod +x "$FAKE_DAEMON"
+bash "$FAKE_DAEMON" loop --worker=17 &
+WORKER_PID=$!
+sleep 0.1
+printf '%s\n' running-kill >"$MANUL_STATE_DIR/worker-$WORKER_PID.task"
+sqlite3 "$DB" "UPDATE processed_comments SET workerPid=$WORKER_PID,claimToken='run-token' WHERE commentId='running-kill';"
+
+bash "$SCRIPT_DIR/manul-task-kill.sh" running-kill --reason "stop active worker" >/dev/null
+assert_eq killed "$(sqlite3 "$DB" "SELECT status FROM processed_comments WHERE commentId='running-kill';")" "running task becomes terminal killed"
+assert_eq "0" "$(sqlite3 "$DB" "SELECT COUNT(*) FROM manul_todo_result_outbox WHERE taskId='running-kill' AND deliveredAt IS NULL;")" "pending Todo result payload is discarded"
+assert_eq "1" "$(sqlite3 "$DB" "SELECT COUNT(*) FROM manul_todo_result_outbox WHERE taskId='running-kill' AND deliveredAt IS NOT NULL;")" "delivered Todo receipt is retained"
+assert_eq "0" "$(sqlite3 "$DB" "SELECT COUNT(*) FROM manul_terminal_lifecycle_outbox WHERE taskId='running-kill' AND postedAt IS NULL;")" "pending GitHub terminal comment is discarded"
+assert_eq "1" "$(sqlite3 "$DB" "SELECT COUNT(*) FROM manul_terminal_lifecycle_outbox WHERE taskId='running-kill' AND postedAt IS NOT NULL;")" "posted GitHub terminal receipt is retained"
+source "$SCRIPT_DIR/task-process-control.sh"
+if task_process_is_running "$WORKER_PID"; then
+  fail "force kill left the task consumer worker running"
+fi
+wait "$WORKER_PID" 2>/dev/null || true
+WORKER_PID=""
+pass "force kill terminates only the owning consumer worker"
+assert_eq "2" "$(grep -c 'TASK_KILLED' "$LIFECYCLE_LOG")" "both operator kills are written to lifecycle log"
+
+# A stale DB workerPid must not allow an old heartbeat to kill a consumer that
+# has already moved on to another task. The live task marker is authoritative.
+sqlite3 "$DB" "INSERT INTO processed_comments(commentId,repository,issueNumber,status,attempts,workerPid,claimToken) VALUES ('running-stale-owner','owner/repo',4,'running',1,0,'old-worker-token');"
+bash "$FAKE_DAEMON" loop --worker=18 &
+OTHER_WORKER_PID=$!
+sleep 0.1
+printf '%s\n' another-task >"$MANUL_STATE_DIR/worker-$OTHER_WORKER_PID.task"
+sqlite3 "$DB" "UPDATE processed_comments SET workerPid=$OTHER_WORKER_PID WHERE commentId='running-stale-owner';"
+bash "$SCRIPT_DIR/manul-task-kill.sh" running-stale-owner --reason "stale PID must not stop another task" >/dev/null
+assert_eq killed "$(sqlite3 "$DB" "SELECT status FROM processed_comments WHERE commentId='running-stale-owner';")" "stale ownership claim is still force-killed"
+if ! task_process_is_running "$OTHER_WORKER_PID"; then
+  fail "force kill stopped a consumer now marked as running another task"
+fi
+assert_eq another-task "$(cat "$MANUL_STATE_DIR/worker-$OTHER_WORKER_PID.task")" "unrelated worker task marker is preserved"
+kill -TERM "$OTHER_WORKER_PID" 2>/dev/null || true
+wait "$OTHER_WORKER_PID" 2>/dev/null || true
+OTHER_WORKER_PID=""
+pass "force kill never terminates a worker whose marker belongs to another task"
+
+bash "$SCRIPT_DIR/manul-task-kill.sh" queued-kill >/dev/null
+if bash "$SCRIPT_DIR/manul-task-kill.sh" completed-keep >/dev/null 2>&1; then
+  fail "force kill must not rewrite a successful completed task"
+fi
+assert_eq completed "$(sqlite3 "$DB" "SELECT status FROM processed_comments WHERE commentId='completed-keep';")" "completed task stays completed"
+
+if task_launch_runner "$DB" queued-kill "old-token" "$$" /bin/true "$TEST_DIR/context.json" "$TEST_DIR/runner.pid" "$TEST_DIR/runner.out" "$TEST_DIR/runner.err"; then
+  fail "runner launch unexpectedly succeeded for a killed task"
+else
+  assert_eq 2 "$?" "runner launch is rejected after claim revocation"
+fi
+[[ ! -e "$TEST_DIR/runner.pid" ]] || fail "rejected runner launch wrote a PID marker"
+
+echo "All task force-kill tests passed."

@@ -1703,7 +1703,7 @@ cleanup_expired_tasks() {
   local deleted
   deleted="$(sqlite3 "$DB" "
     DELETE FROM processed_comments
-    WHERE status IN ('completed', 'failed', 'stale')
+    WHERE status IN ('completed', 'failed', 'stale', 'killed')
       AND COALESCE(processedAt, createdAt) < datetime('now', '-${TASK_HISTORY_RETENTION_DAYS} days');
     SELECT changes();
   " 2>>"$LOG" | tail -n 1)"
@@ -2142,6 +2142,18 @@ publish_terminal_lifecycle_comment() {
   exec {lock_fd}>"$lock_file" || return 1
   flock "$lock_fd" || { exec {lock_fd}>&-; return 1; }
   row="$(sqlite_query_json "$DB" "SELECT postedAt FROM manul_terminal_lifecycle_outbox WHERE taskId='$safe_task_id' AND attempt=$attempt AND eventType='$safe_event' LIMIT 1;" 2>>"$LOG")" || row="[]"
+  if [ "$(printf '%s' "$row" | jq 'length' 2>/dev/null || echo 0)" != "1" ]; then
+    # An operator may have cancelled this unsent event while we waited for
+    # the per-comment lock. Do not recreate or publish a deleted outbox row.
+    lc_log "TERMINAL_COMMENT_SUPPRESSED" "task=$task_id attempt=$attempt event=$event_type reason=outbox_cancelled"
+    flock -u "$lock_fd" || true; exec {lock_fd}>&-; return 0
+  fi
+  task_status="$(sqlite3 -readonly "$DB" "SELECT status FROM processed_comments WHERE commentId='$safe_task_id' LIMIT 1;" 2>/dev/null || true)"
+  if [ "$task_status" = "killed" ]; then
+    sqlite3 "$DB" "DELETE FROM manul_terminal_lifecycle_outbox WHERE taskId='$safe_task_id' AND attempt=$attempt AND eventType='$safe_event' AND postedAt IS NULL;" 2>>"$LOG" || true
+    lc_log "TERMINAL_COMMENT_SUPPRESSED" "task=$task_id attempt=$attempt event=$event_type reason=task_killed"
+    flock -u "$lock_fd" || true; exec {lock_fd}>&-; return 0
+  fi
   posted_at="$(printf '%s' "$row" | jq -r '.[0].postedAt // ""' 2>/dev/null || true)"
   if [ -n "$posted_at" ]; then flock -u "$lock_fd" || true; exec {lock_fd}>&-; return 0; fi
   existing_id=""
@@ -4708,6 +4720,9 @@ dispatch_once() {
     CLAIM_TOKEN="$(printf '%s-%s-%s' "$(date +%s%N)" "$CURRENT_WORKER_PID" "$RANDOM")"
     local safe_claim_token
     safe_claim_token="$(sql_escape "$CLAIM_TOKEN")"
+    local WORKER_TASK_MARKER
+    WORKER_TASK_MARKER="$(task_worker_marker_path "$CURRENT_WORKER_PID")"
+    printf '%s\n' "$COMMENT_ID" > "$WORKER_TASK_MARKER"
     local CLAIM_RESULT
     CLAIM_RESULT="$(sqlite3 "$DB" "UPDATE processed_comments SET status='running', attempts=attempts+1, processedAt=datetime('now'), heartbeatAt=datetime('now'), leaseExpiresAt=datetime('now', '+${LEASE_TIMEOUT} seconds'), workerPid=$CURRENT_WORKER_PID, claimToken='$safe_claim_token', agentStartedAt=NULL WHERE commentId='$safe_comment_id' AND status='queued' AND (workerPid IS NULL OR workerPid=0); SELECT changes();" 2>/dev/null)"
 
@@ -4717,6 +4732,7 @@ dispatch_once() {
     if [ "${CHANGED:-0}" -ne 1 ]; then
       log "dispatch: task $COMMENT_ID not claimed (changed=$CHANGED)"
       lc_log "CLAIM_FAIL" "task=$COMMENT_ID changed=$CHANGED"
+      if [ "$(cat "$WORKER_TASK_MARKER" 2>/dev/null || true)" = "$COMMENT_ID" ]; then rm -f "$WORKER_TASK_MARKER"; fi
       release_task_lock
       return 0
     fi
@@ -6100,6 +6116,9 @@ TEAM_CHECKPOINT_PROTOCOL
      fi
      jq -n \
        --arg taskId "$COMMENT_ID" \
+       --arg database "$DB" \
+       --arg claimToken "$CLAIM_TOKEN" \
+       --arg workerPid "$CURRENT_WORKER_PID" \
        --arg prompt "$TASK_PROMPT_FILE" \
        --arg workspace "$workspace_path" \
        --arg workspaceRoot "$workspace_path" \
@@ -6115,7 +6134,7 @@ TEAM_CHECKPOINT_PROTOCOL
        --arg sessionId "$prev_session_id" \
        --arg stdoutFile "$STDOUT_FILE" \
        --arg stderrFile "$STDERR_FILE" \
-       '{taskId: $taskId, prompt: $prompt, workspace: $workspace, workspaceRoot: $workspaceRoot, workdir: $workdir, executionKind: $executionKind, monitorId: $monitorId, agent: $agent, agentSelection: $agentSelection, sddPolicy: $sddPolicy, autoAccept: $autoAccept, attempt: $attempt, timeout: $timeout, session_id: $sessionId, stdout_file: $stdoutFile, stderr_file: $stderrFile}' \
+       '{taskId: $taskId, database: $database, claimToken: $claimToken, workerPid: ($workerPid|tonumber), prompt: $prompt, workspace: $workspace, workspaceRoot: $workspaceRoot, workdir: $workdir, executionKind: $executionKind, monitorId: $monitorId, agent: $agent, agentSelection: $agentSelection, sddPolicy: $sddPolicy, autoAccept: $autoAccept, attempt: $attempt, timeout: $timeout, session_id: $sessionId, stdout_file: $stdoutFile, stderr_file: $stderrFile}' \
        > "$EXEC_CTX_FILE"
 
      # Validate the selected runtime before advertising TASK_STARTED. The
@@ -6136,10 +6155,26 @@ TEAM_CHECKPOINT_PROTOCOL
        return 0
      fi
 
-     setsid --wait "$DAEMON_SCRIPT_DIR/agent-task-runner.sh" "$PREFLIGHT_CTX_FILE" "$PREFLIGHT_PID_FILE" 210>&- >"$PREFLIGHT_RESULT_FILE" 2>>"$STDERR_FILE" &
-     local preflight_launcher_pid=$!
+     local preflight_launch_rc=0
+     task_launch_runner "$DB" "$COMMENT_ID" "$CLAIM_TOKEN" "$CURRENT_WORKER_PID" \
+       "$DAEMON_SCRIPT_DIR/agent-task-runner.sh" "$PREFLIGHT_CTX_FILE" "$PREFLIGHT_PID_FILE" \
+       "$PREFLIGHT_RESULT_FILE" "$STDERR_FILE" || preflight_launch_rc=$?
+     if [ "$preflight_launch_rc" -eq 2 ]; then
+       log "dispatch: preflight launch skipped because task $COMMENT_ID was killed or its claim was revoked"
+       rm -f "$PREFLIGHT_CTX_FILE" "$PREFLIGHT_RESULT_FILE" "$PREFLIGHT_PID_FILE"
+       return 0
+     elif [ "$preflight_launch_rc" -ne 0 ]; then
+       handle_pre_execution_failure "$COMMENT_ID" "$CLAIM_TOKEN" "$REPO" "$ISSUE_NUM" "$WORKSPACE_ID" "$REPLY_TO" "Could not safely launch the task-scoped runtime preflight." "${PR_NUM_FROM_URL:-}" "$current_attempt" "runtime_preflight_launch"
+       return 0
+     fi
+     local preflight_launcher_pid="$TASK_RUNNER_LAUNCH_PID"
      preflight_rc=0
      wait "$preflight_launcher_pid" || preflight_rc=$?
+     if ! task_claim_is_current "$DB" "$COMMENT_ID" "$CLAIM_TOKEN" "$CURRENT_WORKER_PID"; then
+       log "dispatch: ignoring preflight result for $COMMENT_ID because its claim is no longer active"
+       rm -f "$PREFLIGHT_CTX_FILE" "$PREFLIGHT_RESULT_FILE" "$PREFLIGHT_PID_FILE"
+       return 0
+     fi
      preflight_output="$(cat "$PREFLIGHT_RESULT_FILE" 2>/dev/null || true)"
      preflight_status="$(printf '%s' "$preflight_output" | jq -r '.status // ""' 2>/dev/null)"
      preflight_summary="$(printf '%s' "$preflight_output" | jq -r '.summary // ""' 2>/dev/null)"
@@ -6215,12 +6250,32 @@ TEAM_CHECKPOINT_PROTOCOL
      # The dispatcher lock was released after workspace preparation. Keep FD 210
      # explicitly closed in the isolated runner as defense in depth, including
      # compatibility paths that may invoke it while still holding the lock.
-     setsid --wait "$DAEMON_SCRIPT_DIR/agent-task-runner.sh" "$EXEC_CTX_FILE" "$executor_pid_file" 210>&- >"$executor_result_file" 2>>"$STDERR_FILE" &
-     local executor_launcher_pid=$!
+     local executor_launch_rc=0
+     task_launch_runner "$DB" "$COMMENT_ID" "$CLAIM_TOKEN" "$CURRENT_WORKER_PID" \
+       "$DAEMON_SCRIPT_DIR/agent-task-runner.sh" "$EXEC_CTX_FILE" "$executor_pid_file" \
+       "$executor_result_file" "$STDERR_FILE" || executor_launch_rc=$?
+     if [ "$executor_launch_rc" -eq 2 ]; then
+       log "dispatch: agent launch skipped because task $COMMENT_ID was killed or its claim was revoked"
+       rm -f "$executor_pid_file" "$executor_result_file"
+       cd "$prev_dir" 2>/dev/null || true
+       return 0
+     elif [ "$executor_launch_rc" -ne 0 ]; then
+       log "ERROR: task-scoped executor launch failed for $COMMENT_ID"
+       handle_pre_execution_failure "$COMMENT_ID" "$CLAIM_TOKEN" "$REPO" "$ISSUE_NUM" "$WORKSPACE_ID" "$REPLY_TO" "Could not safely launch the task executor." "${PR_NUM_FROM_URL:-}" "$current_attempt" "executor_launch"
+       rm -f "$executor_pid_file" "$executor_result_file"
+       cd "$prev_dir" 2>/dev/null || true
+       return 0
+     fi
+     local executor_launcher_pid="$TASK_RUNNER_LAUNCH_PID"
      local rc=0
      wait "$executor_launcher_pid" || rc=$?
      executor_output="$(cat "$executor_result_file" 2>/dev/null || true)"
      rm -f "$executor_pid_file" "$executor_result_file"
+     if ! task_claim_is_current "$DB" "$COMMENT_ID" "$CLAIM_TOKEN" "$CURRENT_WORKER_PID"; then
+       log "dispatch: ignoring executor result for $COMMENT_ID because its claim was killed or superseded"
+       cd "$prev_dir" 2>/dev/null || true
+       return 0
+     fi
 
      cd "$prev_dir" 2>/dev/null || log "WARN: failed to restore working directory"
 
@@ -6728,6 +6783,7 @@ loop() {
         break
       fi
       dispatch_once
+      task_worker_marker_clear_if_released "$DB" "$BASHPID"
       sleep "$DISPATCH_INTERVAL"
     done
   else

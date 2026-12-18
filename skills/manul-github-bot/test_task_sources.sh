@@ -163,7 +163,8 @@ sqlite3 "$DB" "CREATE TABLE processed_comments (
   author TEXT, agent TEXT, prompt TEXT, status TEXT, createdAt TEXT, heartbeatAt TEXT,
   leaseExpiresAt TEXT, conversationId TEXT, baseId TEXT, taskSourceType TEXT,
   taskSourceId TEXT, taskSourceUrl TEXT, taskSourceTitle TEXT, taskSourceUpdatedAt TEXT,
-  context TEXT, action TEXT DEFAULT 'IMPLEMENT'
+  context TEXT, action TEXT DEFAULT 'IMPLEMENT',
+  priority INTEGER NOT NULL DEFAULT 3 CHECK(priority BETWEEN 1 AND 5)
 );"
 sqlite3 "$DB" "INSERT INTO processed_comments(commentId,conversationId,taskSourceType,taskSourceId) VALUES('legacy-todo-task',NULL,'todo_remote_mcp','116715@9a5c8c0760d6597b');"
 legacy_context="$(task_source_ensure_workspace_context "$DB" "legacy-todo-task" "todo_remote_mcp" "116715@9a5c8c0760d6597b")"

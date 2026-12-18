@@ -147,6 +147,12 @@ manul() {
         return $?
     fi
 
+    if [[ "$action" == "--task-kill" ]]; then
+        manul-ensure-runtime || return $?
+        "$MANUL_CANONICAL_DIR/manul-task-kill.sh" "$@"
+        return $?
+    fi
+
     if [[ "$action" == "--task-remove" ]]; then
         manul-ensure-runtime || return $?
         "$MANUL_CANONICAL_DIR/manul-task-remove.sh" "$@"
@@ -167,6 +173,7 @@ manul() {
         start|stop|restart|status) ;;
         *)
             echo "Usage: manul [--start|--stop|--restart|--status|--update]" >&2
+            echo "       manul --task-kill TASK_ID [--reason TEXT]" >&2
             echo "       manul --task-remove TASK_ID [--execute]" >&2
             echo "       manul [--new=<name>|--remove=<name> [--yes]]" >&2
             echo "       manul [start|stop|restart|status|update]" >&2

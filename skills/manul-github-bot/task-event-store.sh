@@ -59,8 +59,11 @@ _ensure_task_event_store_locked() {
         'task_events_after_status_change',
         'task_events_after_attempt_change',
         'task_events_before_task_delete',
-        'task_events_prevent_update'
+        'task_events_prevent_update',
+        'processed_comments_prevent_killed_resurrection'
       )) || '|' ||
+      (SELECT CASE WHEN instr(COALESCE(sql,''), 'TASK_KILLED') > 0 THEN 1 ELSE 0 END
+       FROM sqlite_master WHERE type='trigger' AND name='task_events_after_status_change') || '|' ||
       (SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name IN (
         'idx_task_events_task_time',
         'idx_task_events_repository_time',
@@ -68,7 +71,7 @@ _ensure_task_event_store_locked() {
         'idx_task_events_time'
       ));
   " 2>/dev/null || true)"
-  if [ "$ready" = "1|5|4" ]; then
+  if [ "$ready" = "1|6|1|4" ]; then
     return 0
   fi
 
@@ -122,6 +125,8 @@ BEGIN
   );
 END;
 
+DROP TRIGGER IF EXISTS task_events_after_status_change;
+
 CREATE TRIGGER IF NOT EXISTS task_events_after_status_change
 AFTER UPDATE OF status ON processed_comments
 WHEN OLD.status IS NOT NEW.status
@@ -143,12 +148,20 @@ BEGIN
       WHEN NEW.status = 'blocked_user' THEN 'TASK_BLOCKED_USER'
       WHEN NEW.status = 'waiting_children' THEN 'TASK_WAITING_CHILDREN'
       WHEN NEW.status = 'stale' THEN 'TASK_STALE'
+      WHEN NEW.status = 'killed' THEN 'TASK_KILLED'
       ELSE 'TASK_STATUS_CHANGED'
     END,
     OLD.status, NEW.status, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'),
     NEW.attempts, NEW.action, NEW.agent, NEW.taskSourceType, NEW.taskSourceId,
     NEW.createdAt, NEW.processedAt, 'processed_comments_status_update'
   );
+END;
+
+CREATE TRIGGER IF NOT EXISTS processed_comments_prevent_killed_resurrection
+BEFORE UPDATE OF status ON processed_comments
+WHEN OLD.status = 'killed' AND NEW.status <> 'killed'
+BEGIN
+  SELECT RAISE(ABORT, 'killed Manul tasks are terminal and cannot be requeued');
 END;
 
 CREATE TRIGGER IF NOT EXISTS task_events_after_attempt_change
