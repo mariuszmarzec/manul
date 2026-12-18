@@ -15,7 +15,7 @@ FAKE_BIN="$TMP/bin"
 mkdir -p "$MANUL_DIR" "$MANUL_WORKSPACE/operator-query/oq-fixture" \
   "$MANUL_WORKSPACE/ws-fixture" "$HOME_DIR/.config/opencode" \
   "$HOME_DIR/.agents/skills/project-a/references" "$HOME_DIR/.agents/skills/project-denied" \
-  "$HOME_DIR/external-skill" "$FAKE_BIN"
+  "$HOME_DIR/.agents/skills/project-inline-denied" "$HOME_DIR/external-skill" "$FAKE_BIN"
 cat >"$HOME_DIR/.config/opencode/opencode.json" <<'JSON'
 {
   "model": "operator-site/custom-model",
@@ -50,6 +50,7 @@ JSON
 printf '%s\n' '# Project A skill' >"$HOME_DIR/.agents/skills/project-a/SKILL.md"
 printf '%s\n' 'Supporting project skill reference.' >"$HOME_DIR/.agents/skills/project-a/references/guide.md"
 printf '%s\n' '# Explicitly denied skill' >"$HOME_DIR/.agents/skills/project-denied/SKILL.md"
+printf '%s\n' '# Inline-config denied skill' >"$HOME_DIR/.agents/skills/project-inline-denied/SKILL.md"
 printf '%s\n' '# Symlinked skill target' >"$HOME_DIR/external-skill/SKILL.md"
 ln -s "$HOME_DIR/external-skill" "$HOME_DIR/.agents/skills/project-symlink"
 
@@ -103,6 +104,10 @@ case "${1:-}" in
           and (.permissions | any(.action == "skill" and .resource == "project-a" and .effect == "allow"))
           and (.permissions | any(.action == "skill" and .resource == "project-denied" and .effect == "deny"))
           and ([.permissions[]? | select(.action == "skill" and .resource == "project-denied" and .effect == "allow")] | length == 0)
+          and (.permissions | any(.action == "skill" and .resource == "project-inline-denied" and .effect == "deny"))
+          and ([.permissions[]? | select(.action == "skill" and .resource == "project-inline-denied" and .effect == "allow")] | length == 0)
+          and ([.permissions[]? | select(.action == "external_directory" and .resource == ($skills + "/project-inline-denied") and .effect == "allow")] | length == 0)
+          and ([.permissions[]? | select(.action == "read" and (.resource | startswith($skills + "/project-inline-denied")) and .effect == "allow")] | length == 0)
           and ([.permissions[]? | select(.action == "external_directory" and .resource == ($skills + "/project-denied") and .effect == "allow")] | length == 0)
           and ([.permissions[]? | select(.action == "read" and (.resource | startswith($skills + "/project-denied")) and .effect == "allow")] | length == 0)
           and ([.permissions[]? | select(.action == "external_directory" and .resource == $skills and .effect == "allow")] | length == 0)
@@ -148,6 +153,7 @@ run_case() {
     MANUL_WORKSPACE="$MANUL_WORKSPACE" \
     MANUL_TASKS_DIR="$workspace/tasks" \
     MANUL_TASK_LOG_DIR="$workspace/logs" \
+    OPENCODE_CONFIG_CONTENT='{"permissions":[{"action":"skill","resource":"project-inline-denied","effect":"deny"}]}' \
     AGENT_RUNTIME=opencode \
     OPENCODE_BIN="$FAKE_BIN/opencode" \
     PATH="$FAKE_BIN:$PATH" \

@@ -929,7 +929,7 @@ if inline_content:
                 names.update(inline_direct_servers.keys())
                 for server_name, server_config in inline_direct_servers.items():
                     existing_mcp_servers.setdefault(server_name, []).append(server_config)
-            operator_permissions.extend(collect_legacy_permission_rules(parsed))
+            operator_permissions.extend(collect_permission_rules(parsed))
     except Exception as exc:
         print(f"invalid inherited OPENCODE_CONFIG_CONTENT: {exc}", file=sys.stderr)
         raise SystemExit(2)
