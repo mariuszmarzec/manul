@@ -27,6 +27,20 @@ sql_escape() {
   printf '%s' "$1" | sed "s/'/''/g"
 }
 
+workspace_ensure_session_quarantine_schema() {
+  local has_table has_column
+  has_table="$(sqlite3 "$DB" "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='workspaces';" 2>/dev/null || echo 0)"
+  [ "$has_table" = "1" ] || return 0
+  has_column="$(sqlite3 "$DB" "SELECT COUNT(*) FROM pragma_table_info('workspaces') WHERE name='sessionStopUnconfirmed';" 2>/dev/null || echo 0)"
+  if [ "$has_column" = "0" ]; then
+    sqlite3 -bail "$DB" "ALTER TABLE workspaces ADD COLUMN sessionStopUnconfirmed INTEGER NOT NULL DEFAULT 0;" || return 1
+  fi
+  has_column="$(sqlite3 "$DB" "SELECT COUNT(*) FROM pragma_table_info('workspaces') WHERE name='sessionStopUnconfirmedSessionId';" 2>/dev/null || echo 0)"
+  if [ "$has_column" = "0" ]; then
+    sqlite3 -bail "$DB" "ALTER TABLE workspaces ADD COLUMN sessionStopUnconfirmedSessionId TEXT;" || return 1
+  fi
+}
+
 workspace_init() {
   mkdir -p "$WORKSPACES_DIR"
   sqlite3 "$DB" "
@@ -35,7 +49,9 @@ workspace_init() {
       workspacePath TEXT NOT NULL,
       status TEXT NOT NULL DEFAULT 'IDLE',
       currentTaskId TEXT,
-      lastUsedAt TEXT
+      lastUsedAt TEXT,
+      sessionStopUnconfirmed INTEGER NOT NULL DEFAULT 0,
+      sessionStopUnconfirmedSessionId TEXT
     );
     CREATE TABLE IF NOT EXISTS workspace_contexts (
       contextId TEXT PRIMARY KEY,
@@ -46,7 +62,8 @@ workspace_init() {
       createdAt TEXT NOT NULL DEFAULT (datetime('now')),
       lastUsedAt TEXT NOT NULL DEFAULT (datetime('now'))
     );
-  "
+  " || return 1
+  workspace_ensure_session_quarantine_schema || return 1
 }
 
 workspace_pool_init() {
@@ -85,8 +102,11 @@ workspace_release() {
   local task_id="${2:-}"
   local safe_ws_id
   safe_ws_id="$(sql_escape "$ws_id")"
-  local owns
+  workspace_ensure_session_quarantine_schema || return 1
+  local owns quarantined
   owns="$(sqlite3 "$DB" "SELECT COUNT(*) FROM workspaces WHERE workspaceId='$safe_ws_id' AND status='BUSY';" 2>/dev/null)"
+  quarantined="$(sqlite3 "$DB" "SELECT COALESCE(sessionStopUnconfirmed,0) FROM workspaces WHERE workspaceId='$safe_ws_id' LIMIT 1;" 2>/dev/null)"
+  [ "${quarantined:-0}" = "0" ] || return 1
   if [ "${owns:-0}" -eq 0 ]; then
     return 1
   fi
@@ -1328,6 +1348,8 @@ workspace_owned_path_matches() {
 
 workspace_cleanup_stale() {
   local stale_threshold="${1:-3600}"
+  workspace_ensure_session_quarantine_schema || return 1
+  workspace_ensure_session_quarantine_schema || return 1
 
   # Reclaim BUSY workspaces that are not owned by a live running task.
   # Queued/completed/failed tasks must never pin a workspace across daemon restarts.
@@ -1343,17 +1365,22 @@ workspace_cleanup_stale() {
              COALESCE(pc.status,''),
              COALESCE(pc.heartbeatAt,''),
              COALESCE(pc.leaseExpiresAt,''),
-             COALESCE(pc.workerPid,'')
+             COALESCE(pc.workerPid,''),
+             COALESCE(w.sessionStopUnconfirmed,0)
       FROM workspaces w
       LEFT JOIN processed_comments pc ON pc.commentId=w.currentTaskId
       WHERE w.status='BUSY';
     " 2>/dev/null || true)"
 
-    while IFS='|' read -r ws_id task_id task_status heartbeat_at lease_at worker_pid; do
+    while IFS='|' read -r ws_id task_id task_status heartbeat_at lease_at worker_pid session_stop_unconfirmed; do
       [ -n "$ws_id" ] || continue
       local stale=true
 
-      if [ "$task_status" = "running" ]; then
+      if [ "${session_stop_unconfirmed:-0}" = "1" ]; then
+        # A server-owned runtime session may still write after its worker was
+        # killed. Keep the workspace pinned until a repeated kill confirms idle.
+        stale=false
+      elif [ "$task_status" = "running" ]; then
         # A live worker owns the workspace even if its timestamps are old.
         if [ -n "$worker_pid" ] && [ "$worker_pid" != "0" ] && kill -0 "$worker_pid" 2>/dev/null; then
           stale=false
@@ -1379,7 +1406,7 @@ workspace_cleanup_stale() {
     # Iterate one workspace at a time so the filesystem can be preserved before
     # a stale BUSY row becomes disposable.
     local legacy_rows
-    legacy_rows="$(sqlite3 -separator '|' "$DB" "SELECT workspaceId, COALESCE(currentTaskId,'') FROM workspaces WHERE status='BUSY' AND lastUsedAt < datetime('now', '-${stale_threshold} seconds');" 2>/dev/null || true)"
+    legacy_rows="$(sqlite3 -separator '|' "$DB" "SELECT workspaceId, COALESCE(currentTaskId,'') FROM workspaces WHERE status='BUSY' AND COALESCE(sessionStopUnconfirmed,0)=0 AND lastUsedAt < datetime('now', '-${stale_threshold} seconds');" 2>/dev/null || true)"
     while IFS='|' read -r ws_id task_id; do
       [ -n "$ws_id" ] || continue
       if workspace_preserve_recovery_snapshot "$ws_id" "$task_id"; then
@@ -1412,4 +1439,4 @@ workspace_busy_count() {
   sqlite3 "$DB" "SELECT COUNT(*) FROM workspaces WHERE status='BUSY'"
 }
 
-export -f workspace_preserve_recovery_snapshot workspace_restore_recovery_snapshot workspace_init workspace_pool_init workspace_lease workspace_release workspace_reclaim workspace_context_acquire workspace_claim_id workspace_prepare_pr_branch workspace_team_task_branch_name workspace_prepare_team_task_branch workspace_mark_broken workspace_repo_matches workspace_repo_relative_path workspace_primary_repo_path workspace_migrate_legacy_checkout workspace_prepare_primary_checkout workspace_prepare_related_checkouts workspace_get_path workspace_owned_path_matches workspace_cleanup_stale workspace_available_count workspace_busy_count 2>/dev/null
+export -f workspace_ensure_session_quarantine_schema workspace_preserve_recovery_snapshot workspace_restore_recovery_snapshot workspace_init workspace_pool_init workspace_lease workspace_release workspace_reclaim workspace_context_acquire workspace_claim_id workspace_prepare_pr_branch workspace_team_task_branch_name workspace_prepare_team_task_branch workspace_mark_broken workspace_repo_matches workspace_repo_relative_path workspace_primary_repo_path workspace_migrate_legacy_checkout workspace_prepare_primary_checkout workspace_prepare_related_checkouts workspace_get_path workspace_owned_path_matches workspace_cleanup_stale workspace_available_count workspace_busy_count 2>/dev/null

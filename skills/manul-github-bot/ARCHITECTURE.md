@@ -217,9 +217,16 @@ The daemon claims queued tasks, assigns worker ownership, starts a heartbeat, ex
 
 The operator can force-kill a queued or active task with `manul --task-kill TASK_ID`.
 The kill path atomically revokes the SQLite claim and lease, serializes against
-preflight/executor startup with a task-scoped lock, terminates the owning worker
-and detached runner process trees, and cancels pending result-delivery outbox
-records. A database trigger makes `killed` terminal: retry, watchdog and worker
+preflight/executor startup with a task-scoped lock, and terminates the owning
+worker and detached runner process trees. For OpenCode it also discovers the
+current attempt's session ID from task-scoped JSONL (or the persisted
+continuation pointer), calls the shared service's session.interrupt API, and
+verifies that the exact session is absent from /api/session/active. If the
+service cannot confirm inactivity, Manul records TASK_KILL_UNCONFIRMED and
+prints an explicit warning rather than claiming the server-owned turn stopped.
+Its workspace remains BUSY and is not returned to the pool until an operator
+verifies that the orphaned session has stopped. Pending result-delivery outbox
+records are cancelled. A database trigger makes `killed` terminal: retry, watchdog and worker
 finalization paths cannot move it back to a runnable state. The append-only
 event ledger records `TASK_KILLED`; killed rows are retained with other terminal
 tasks. Child tasks are independent and are not implicitly killed.

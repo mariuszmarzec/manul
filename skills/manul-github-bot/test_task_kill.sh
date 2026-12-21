@@ -47,6 +47,15 @@ CREATE TABLE processed_comments (
   workspaceId TEXT,
   resultSummary TEXT
 );
+CREATE TABLE workspaces (
+  workspaceId TEXT PRIMARY KEY,
+  workspacePath TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'IDLE',
+  currentTaskId TEXT,
+  lastUsedAt TEXT,
+  sessionStopUnconfirmed INTEGER NOT NULL DEFAULT 0,
+  sessionStopUnconfirmedSessionId TEXT
+);
 CREATE TABLE manul_todo_result_outbox (
   id INTEGER PRIMARY KEY,
   taskId TEXT NOT NULL,
@@ -67,7 +76,12 @@ CREATE TABLE manul_terminal_lifecycle_outbox (
   postedAt TEXT
 );
 INSERT INTO processed_comments(commentId,repository,issueNumber,status,attempts)
-VALUES ('queued-kill','owner/repo',1,'queued',0);
+VALUES ('queued-kill','owner/repo',1,'queued',0),
+       ('session-kill','owner/repo',5,'queued',1),
+       ('session-unconfirmed','owner/repo',6,'queued',1);
+INSERT INTO workspaces(workspaceId,workspacePath,status,currentTaskId)
+VALUES ('ws-unconfirmed','/tmp/ws-unconfirmed','BUSY','session-unconfirmed');
+UPDATE processed_comments SET workspaceId='ws-unconfirmed' WHERE commentId='session-unconfirmed';
 INSERT INTO processed_comments(commentId,repository,issueNumber,status,attempts,workerPid,claimToken,heartbeatAt,leaseExpiresAt)
 VALUES ('running-kill','owner/repo',2,'running',1,0,'run-token',datetime('now'),datetime('now','+900 seconds'));
 INSERT INTO processed_comments(commentId,repository,issueNumber,status,attempts)
@@ -79,7 +93,46 @@ INSERT INTO manul_terminal_lifecycle_outbox(id,taskId,attempt,eventType,body,pos
 VALUES (1,'running-kill',1,'TASK_DONE','pending',NULL),
        (2,'running-kill',1,'TASK_FAILED','delivered','2026-12-01T10:00:00Z');
 SQL
+mkdir -p "$MANUL_WORKSPACE/ws-unconfirmed"
+sqlite3 "$DB" "UPDATE workspaces SET workspacePath='$MANUL_WORKSPACE/ws-unconfirmed' WHERE workspaceId='ws-unconfirmed';"
 
+# OpenCode sessions live in the shared service, outside the executor process tree.
+FAKE_OPENCODE="$TEST_DIR/opencode"
+cat >"$FAKE_OPENCODE" <<'MOCK'
+#!/usr/bin/env bash
+case "$*" in
+  "api post /api/session/ses_killconfirmed/interrupt") echo '{"interrupted":true}' ;;
+  "api post /api/session/ses_killunconfirmed/interrupt") echo '{"interrupted":true}' ;;
+  "api get /api/session/active")
+    if [[ "${FAKE_ACTIVE_SESSION:-}" == "ses_killunconfirmed" ]]; then echo '[{"id":"ses_killunconfirmed"}]'; else echo '[]'; fi
+    ;;
+  *) echo "unexpected OpenCode API call: $*" >&2; exit 2 ;;
+esac
+MOCK
+chmod +x "$FAKE_OPENCODE"
+mkdir -p "$MANUL_LOG_DIR/tasks"
+printf '%s\n' '{"type":"step_start","sessionID":"ses_killconfirmed"}' >"$MANUL_LOG_DIR/tasks/task-session-kill.attempt-1.opencode.jsonl"
+printf '%s\n' '{"type":"step_start","sessionID":"ses_killunconfirmed"}' >"$MANUL_LOG_DIR/tasks/task-session-unconfirmed.attempt-1.opencode.jsonl"
+OPENCODE_BIN="$FAKE_OPENCODE" bash "$SCRIPT_DIR/manul-task-kill.sh" session-kill --reason "stop OpenCode session" >/dev/null
+assert_eq "1" "$(grep -c 'OPENCODE_SESSION_ABORTED task=session-kill' "$LIFECYCLE_LOG")" "kill interrupts and verifies the exact OpenCode session"
+assert_eq killed "$(sqlite3 "$DB" "SELECT status FROM processed_comments WHERE commentId='session-kill';")" "OpenCode session task becomes terminal killed"
+FAKE_ACTIVE_SESSION="ses_killunconfirmed" OPENCODE_BIN="$FAKE_OPENCODE" bash "$SCRIPT_DIR/manul-task-kill.sh" session-unconfirmed --reason "stop uncertain OpenCode session" >"$TEST_DIR/unconfirmed.out"
+grep -q 'could not be confirmed stopped' "$TEST_DIR/unconfirmed.out" && pass "unconfirmed OpenCode session is not reported as fully stopped" || fail "unconfirmed session warning missing"
+assert_eq "1" "$(grep -c 'OPENCODE_SESSION_ABORT_UNCONFIRMED task=session-unconfirmed' "$LIFECYCLE_LOG")" "unconfirmed session outcome is recorded"
+assert_eq "1" "$(sqlite3 "$DB" "SELECT COUNT(*) FROM task_events WHERE taskId='session-unconfirmed' AND eventType='TASK_KILL_UNCONFIRMED';")" "unconfirmed session outcome is retained in the task event ledger"
+assert_eq BUSY "$(sqlite3 "$DB" "SELECT status FROM workspaces WHERE workspaceId='ws-unconfirmed';")" "workspace stays quarantined while OpenCode session stop is unconfirmed"
+assert_eq session-unconfirmed "$(sqlite3 "$DB" "SELECT currentTaskId FROM workspaces WHERE workspaceId='ws-unconfirmed';")" "unconfirmed session retains exclusive workspace ownership"
+assert_eq "1" "$(sqlite3 "$DB" "SELECT sessionStopUnconfirmed FROM workspaces WHERE workspaceId='ws-unconfirmed';")" "workspace quarantine flag is persisted"
+assert_eq ses_killunconfirmed "$(sqlite3 "$DB" "SELECT sessionStopUnconfirmedSessionId FROM workspaces WHERE workspaceId='ws-unconfirmed';")" "orphaned session ID survives task session_id clearing"
+source "$SCRIPT_DIR/workspace-manager.sh"
+workspace_cleanup_stale 0
+assert_eq BUSY "$(sqlite3 "$DB" "SELECT status FROM workspaces WHERE workspaceId='ws-unconfirmed';")" "stale cleanup cannot reclaim an unconfirmed OpenCode workspace"
+rm -f "$MANUL_LOG_DIR/tasks/task-session-unconfirmed.attempt-1.opencode.jsonl"
+OPENCODE_BIN="$FAKE_OPENCODE" bash "$SCRIPT_DIR/manul-task-kill.sh" session-unconfirmed --reason "retry session stop verification" >/dev/null
+assert_eq IDLE "$(sqlite3 "$DB" "SELECT status FROM workspaces WHERE workspaceId='ws-unconfirmed';")" "a confirmed repeated kill releases the quarantined workspace"
+assert_eq "0" "$(sqlite3 "$DB" "SELECT sessionStopUnconfirmed FROM workspaces WHERE workspaceId='ws-unconfirmed';")" "confirmed retry clears workspace quarantine"
+assert_eq "" "$(sqlite3 "$DB" "SELECT COALESCE(sessionStopUnconfirmedSessionId,'') FROM workspaces WHERE workspaceId='ws-unconfirmed';")" "confirmed retry clears the persisted session ID"
+assert_eq "1" "$(grep -c 'TASK_KILL_VERIFIED task=session-unconfirmed' "$LIFECYCLE_LOG")" "confirmed retry is recorded as verification, not a second kill"
 if ! timeout --kill-after=2s 15s bash -x "$SCRIPT_DIR/manul-task-kill.sh" queued-kill --reason "cancel queued work" > /dev/null 2>"$TEST_DIR/killer.stderr"; then
   echo "FAIL: queued task kill command returned non-zero" >&2
   cat "$TEST_DIR/killer.stderr" >&2 || true
@@ -122,7 +175,7 @@ fi
 wait "$WORKER_PID" 2>/dev/null || true
 WORKER_PID=""
 pass "force kill terminates only the owning consumer worker"
-assert_eq "2" "$(grep -c 'TASK_KILLED' "$LIFECYCLE_LOG")" "both operator kills are written to lifecycle log"
+assert_eq "3" "$(grep -c 'TASK_KILLED' "$LIFECYCLE_LOG")" "all confirmed operator kills are written to lifecycle log"
 
 # A stale DB workerPid must not allow an old heartbeat to kill a consumer that
 # has already moved on to another task. The live task marker is authoritative.
