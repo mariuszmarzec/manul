@@ -110,6 +110,11 @@ if [[ -z "$SESSION_ID" ]] && [[ "$ATTEMPTS" =~ ^[1-9][0-9]*$ ]]; then
   SESSION_ID="$(task_opencode_session_for_attempt "${MANUL_TASK_LOG_DIR:-$MANUL_LOG_DIR/tasks}" "$TASK_ID" "$ATTEMPTS" 2>/dev/null || true)"
 fi
 if [[ -n "$SESSION_ID" ]]; then
+  # Pin the workspace before making the API call: stale-workspace cleanup can
+  # run concurrently with operator cancellation.
+  if [[ -n "$WORKSPACE_ID" ]]; then
+    sqlite3 "$DB" "UPDATE workspaces SET sessionStopUnconfirmed=1 WHERE workspaceId='$(sql_escape "$WORKSPACE_ID")' AND currentTaskId='$SAFE_ID';" 2>>"$LOG" || log "WARN: could not pre-quarantine workspace $WORKSPACE_ID for task $TASK_ID"
+  fi
   OPENCODE_CLI="${OPENCODE_BIN:-}"
   [[ -n "$OPENCODE_CLI" ]] || OPENCODE_CLI="$(command -v opencode 2>/dev/null || true)"
   if [[ -n "$OPENCODE_CLI" ]] && task_opencode_abort_and_verify "$SESSION_ID" "$OPENCODE_CLI"; then
@@ -222,7 +227,6 @@ fi
 
 if [[ -n "$WORKSPACE_ID" ]]; then
   if [[ "$SESSION_ABORT_RESULT" == "unconfirmed" ]]; then
-    sqlite3 "$DB" "UPDATE workspaces SET sessionStopUnconfirmed=1 WHERE workspaceId='$(sql_escape "$WORKSPACE_ID")' AND currentTaskId='$SAFE_ID';" 2>>"$LOG" || log "WARN: could not quarantine workspace $WORKSPACE_ID for task $TASK_ID"
     log "WARN: retaining BUSY workspace $WORKSPACE_ID for task $TASK_ID because its OpenCode session stop was not confirmed"
   else
     sqlite3 "$DB" "UPDATE workspaces SET sessionStopUnconfirmed=0 WHERE workspaceId='$(sql_escape "$WORKSPACE_ID")' AND currentTaskId='$SAFE_ID';" 2>>"$LOG" || true
