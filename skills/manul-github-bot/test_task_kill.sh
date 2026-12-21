@@ -52,7 +52,8 @@ CREATE TABLE workspaces (
   workspacePath TEXT NOT NULL,
   status TEXT NOT NULL DEFAULT 'IDLE',
   currentTaskId TEXT,
-  lastUsedAt TEXT
+  lastUsedAt TEXT,
+  sessionStopUnconfirmed INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE manul_todo_result_outbox (
   id INTEGER PRIMARY KEY,
@@ -91,6 +92,8 @@ INSERT INTO manul_terminal_lifecycle_outbox(id,taskId,attempt,eventType,body,pos
 VALUES (1,'running-kill',1,'TASK_DONE','pending',NULL),
        (2,'running-kill',1,'TASK_FAILED','delivered','2026-12-01T10:00:00Z');
 SQL
+mkdir -p "$MANUL_WORKSPACE/ws-unconfirmed"
+sqlite3 "$DB" "UPDATE workspaces SET workspacePath='$MANUL_WORKSPACE/ws-unconfirmed' WHERE workspaceId='ws-unconfirmed';"
 
 # OpenCode sessions live in the shared service, outside the executor process tree.
 FAKE_OPENCODE="$TEST_DIR/opencode"
@@ -118,6 +121,13 @@ assert_eq "1" "$(grep -c 'OPENCODE_SESSION_ABORT_UNCONFIRMED task=session-unconf
 assert_eq "1" "$(sqlite3 "$DB" "SELECT COUNT(*) FROM task_events WHERE taskId='session-unconfirmed' AND eventType='TASK_KILL_UNCONFIRMED';")" "unconfirmed session outcome is retained in the task event ledger"
 assert_eq BUSY "$(sqlite3 "$DB" "SELECT status FROM workspaces WHERE workspaceId='ws-unconfirmed';")" "workspace stays quarantined while OpenCode session stop is unconfirmed"
 assert_eq session-unconfirmed "$(sqlite3 "$DB" "SELECT currentTaskId FROM workspaces WHERE workspaceId='ws-unconfirmed';")" "unconfirmed session retains exclusive workspace ownership"
+assert_eq "1" "$(sqlite3 "$DB" "SELECT sessionStopUnconfirmed FROM workspaces WHERE workspaceId='ws-unconfirmed';")" "workspace quarantine flag is persisted"
+source "$SCRIPT_DIR/workspace-manager.sh"
+workspace_cleanup_stale 0
+assert_eq BUSY "$(sqlite3 "$DB" "SELECT status FROM workspaces WHERE workspaceId='ws-unconfirmed';")" "stale cleanup cannot reclaim an unconfirmed OpenCode workspace"
+OPENCODE_BIN="$FAKE_OPENCODE" bash "$SCRIPT_DIR/manul-task-kill.sh" session-unconfirmed --reason "retry session stop verification" >/dev/null
+assert_eq IDLE "$(sqlite3 "$DB" "SELECT status FROM workspaces WHERE workspaceId='ws-unconfirmed';")" "a confirmed repeated kill releases the quarantined workspace"
+assert_eq "0" "$(sqlite3 "$DB" "SELECT sessionStopUnconfirmed FROM workspaces WHERE workspaceId='ws-unconfirmed';")" "confirmed retry clears workspace quarantine"
 
 if ! timeout --kill-after=2s 15s bash -x "$SCRIPT_DIR/manul-task-kill.sh" queued-kill --reason "cancel queued work" > /dev/null 2>"$TEST_DIR/killer.stderr"; then
   echo "FAIL: queued task kill command returned non-zero" >&2

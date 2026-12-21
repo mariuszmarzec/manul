@@ -49,6 +49,7 @@ source "$SCRIPT_DIR/task-opencode-session.sh"
 source "$SCRIPT_DIR/workspace-manager.sh"
 
 ensure_task_event_store "$DB" || { echo "ERROR: task event store is unavailable" >&2; exit 1; }
+workspace_ensure_session_quarantine_schema || { echo "ERROR: workspace quarantine schema is unavailable" >&2; exit 1; }
 
 SAFE_ID="$(sql_escape "$TASK_ID")"
 SAFE_REASON="$(sql_escape "$REASON")"
@@ -220,8 +221,10 @@ fi
 
 if [[ -n "$WORKSPACE_ID" ]]; then
   if [[ "$SESSION_ABORT_RESULT" == "unconfirmed" ]]; then
+    sqlite3 "$DB" "UPDATE workspaces SET sessionStopUnconfirmed=1 WHERE workspaceId='$(sql_escape "$WORKSPACE_ID")' AND currentTaskId='$SAFE_ID';" 2>>"$LOG" || log "WARN: could not quarantine workspace $WORKSPACE_ID for task $TASK_ID"
     log "WARN: retaining BUSY workspace $WORKSPACE_ID for task $TASK_ID because its OpenCode session stop was not confirmed"
   else
+    sqlite3 "$DB" "UPDATE workspaces SET sessionStopUnconfirmed=0 WHERE workspaceId='$(sql_escape "$WORKSPACE_ID")' AND currentTaskId='$SAFE_ID';" 2>>"$LOG" || true
     workspace_release "$WORKSPACE_ID" "$TASK_ID" >/dev/null 2>>"$LOG" || log "WARN: workspace $WORKSPACE_ID was not released for killed task $TASK_ID"
   fi
 fi
