@@ -3,7 +3,7 @@
 task_opencode_session_from_jsonl() {
   local file="$1"
   [[ -s "$file" ]] || return 1
-  jq -Rsr '[ .[]? | try fromjson catch empty | (.sessionID // .session_id // empty) | select(type == "string" and test("^ses_[A-Za-z0-9]+$")) ] | last // empty' "$file" 2>/dev/null
+  jq -Rsr 'split("\n") | [ .[] | try fromjson catch empty | (.sessionID // .session_id // empty) | select(type == "string" and test("^ses_[A-Za-z0-9]+$")) ] | last // empty' "$file" 2>/dev/null
 }
 task_opencode_session_for_attempt() {
   local log_dir="$1" task_id="$2" attempt="$3" file sid

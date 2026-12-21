@@ -100,22 +100,22 @@ FAKE_OPENCODE="$TEST_DIR/opencode"
 cat >"$FAKE_OPENCODE" <<'MOCK'
 #!/usr/bin/env bash
 case "$*" in
-  "api post /api/session/ses_kill_confirmed/interrupt") echo '{"interrupted":true}' ;;
-  "api post /api/session/ses_kill_unconfirmed/interrupt") echo '{"interrupted":true}' ;;
+  "api post /api/session/ses_killconfirmed/interrupt") echo '{"interrupted":true}' ;;
+  "api post /api/session/ses_killunconfirmed/interrupt") echo '{"interrupted":true}' ;;
   "api get /api/session/active")
-    if [[ "${FAKE_ACTIVE_SESSION:-}" == "ses_kill_unconfirmed" ]]; then echo '[{"id":"ses_kill_unconfirmed"}]'; else echo '[]'; fi
+    if [[ "${FAKE_ACTIVE_SESSION:-}" == "ses_killunconfirmed" ]]; then echo '[{"id":"ses_killunconfirmed"}]'; else echo '[]'; fi
     ;;
   *) echo "unexpected OpenCode API call: $*" >&2; exit 2 ;;
 esac
 MOCK
 chmod +x "$FAKE_OPENCODE"
 mkdir -p "$MANUL_LOG_DIR/tasks"
-printf '%s\n' '{"type":"step_start","sessionID":"ses_kill_confirmed"}' >"$MANUL_LOG_DIR/tasks/task-session-kill.attempt-1.opencode.jsonl"
-printf '%s\n' '{"type":"step_start","sessionID":"ses_kill_unconfirmed"}' >"$MANUL_LOG_DIR/tasks/task-session-unconfirmed.attempt-1.opencode.jsonl"
+printf '%s\n' '{"type":"step_start","sessionID":"ses_killconfirmed"}' >"$MANUL_LOG_DIR/tasks/task-session-kill.attempt-1.opencode.jsonl"
+printf '%s\n' '{"type":"step_start","sessionID":"ses_killunconfirmed"}' >"$MANUL_LOG_DIR/tasks/task-session-unconfirmed.attempt-1.opencode.jsonl"
 OPENCODE_BIN="$FAKE_OPENCODE" bash "$SCRIPT_DIR/manul-task-kill.sh" session-kill --reason "stop OpenCode session" >/dev/null
 assert_eq "1" "$(grep -c 'OPENCODE_SESSION_ABORTED task=session-kill' "$LIFECYCLE_LOG")" "kill interrupts and verifies the exact OpenCode session"
 assert_eq killed "$(sqlite3 "$DB" "SELECT status FROM processed_comments WHERE commentId='session-kill';")" "OpenCode session task becomes terminal killed"
-FAKE_ACTIVE_SESSION="ses_kill_unconfirmed" OPENCODE_BIN="$FAKE_OPENCODE" bash "$SCRIPT_DIR/manul-task-kill.sh" session-unconfirmed --reason "stop uncertain OpenCode session" >"$TEST_DIR/unconfirmed.out"
+FAKE_ACTIVE_SESSION="ses_killunconfirmed" OPENCODE_BIN="$FAKE_OPENCODE" bash "$SCRIPT_DIR/manul-task-kill.sh" session-unconfirmed --reason "stop uncertain OpenCode session" >"$TEST_DIR/unconfirmed.out"
 grep -q 'could not be confirmed stopped' "$TEST_DIR/unconfirmed.out" && pass "unconfirmed OpenCode session is not reported as fully stopped" || fail "unconfirmed session warning missing"
 assert_eq "1" "$(grep -c 'OPENCODE_SESSION_ABORT_UNCONFIRMED task=session-unconfirmed' "$LIFECYCLE_LOG")" "unconfirmed session outcome is recorded"
 assert_eq "1" "$(sqlite3 "$DB" "SELECT COUNT(*) FROM task_events WHERE taskId='session-unconfirmed' AND eventType='TASK_KILL_UNCONFIRMED';")" "unconfirmed session outcome is retained in the task event ledger"
