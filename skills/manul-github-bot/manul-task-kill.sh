@@ -45,6 +45,7 @@ done
 
 source "$SCRIPT_DIR/task-event-store.sh"
 source "$SCRIPT_DIR/task-process-control.sh"
+source "$SCRIPT_DIR/task-opencode-session.sh"
 source "$SCRIPT_DIR/workspace-manager.sh"
 
 ensure_task_event_store "$DB" || { echo "ERROR: task event store is unavailable" >&2; exit 1; }
@@ -65,7 +66,9 @@ ROW="$(sqlite3 -readonly "$DB" "SELECT json_object(
   'status',status,
   'workerPid',COALESCE(workerPid,0),
   'workspaceId',COALESCE(workspaceId,''),
-  'claimToken',COALESCE(claimToken,'')
+  'claimToken',COALESCE(claimToken,''),
+  'sessionId',COALESCE(session_id,''),
+  'attempts',COALESCE(attempts,0)
 ) FROM processed_comments WHERE commentId='$SAFE_ID' LIMIT 1;" 2>>"$LOG" || true)"
 if [[ -z "$ROW" ]]; then
   task_control_lock_release
@@ -79,6 +82,9 @@ STATUS="$(jq -r '.status' <<<"$ROW")"
 WORKER_PID="$(jq -r '.workerPid // 0' <<<"$ROW")"
 WORKSPACE_ID="$(jq -r '.workspaceId // ""' <<<"$ROW")"
 CLAIM_TOKEN="$(jq -r '.claimToken // ""' <<<"$ROW")"
+SESSION_ID="$(jq -r '.sessionId // ""' <<<"$ROW")"
+ATTEMPTS="$(jq -r '.attempts // 0' <<<"$ROW")"
+SESSION_ABORT_RESULT="not_required"
 
 if [[ "$STATUS" == "completed" ]]; then
   task_control_lock_release
@@ -88,6 +94,22 @@ if [[ "$STATUS" == "completed" ]]; then
   exit 1
 fi
 
+if [[ -z "$SESSION_ID" ]] && [[ "$ATTEMPTS" =~ ^[1-9][0-9]*$ ]]; then
+  SESSION_ID="$(task_opencode_session_for_attempt "${MANUL_TASK_LOG_DIR:-$MANUL_LOG_DIR/tasks}" "$TASK_ID" "$ATTEMPTS" 2>/dev/null || true)"
+fi
+if [[ -n "$SESSION_ID" ]]; then
+  OPENCODE_CLI="${OPENCODE_BIN:-}"
+  [[ -n "$OPENCODE_CLI" ]] || OPENCODE_CLI="$(command -v opencode 2>/dev/null || true)"
+  if [[ -n "$OPENCODE_CLI" ]] && task_opencode_abort_and_verify "$SESSION_ID" "$OPENCODE_CLI"; then
+    SESSION_ABORT_RESULT="confirmed"
+    lc_log "OPENCODE_SESSION_ABORTED" "task=$TASK_ID session=$SESSION_ID verified=inactive"
+  else
+    abort_rc=$?
+    SESSION_ABORT_RESULT="unconfirmed"
+    lc_log "OPENCODE_SESSION_ABORT_UNCONFIRMED" "task=$TASK_ID session=$SESSION_ID result=$abort_rc"
+    log "WARN: OpenCode session $SESSION_ID for task $TASK_ID could not be confirmed stopped (result=$abort_rc); process-tree cleanup will still run"
+  fi
+fi
 if [[ "$STATUS" != "killed" ]]; then
   case "$STATUS" in
     queued|running|waiting_children|blocked_user|delivery_pending|failed|stale) ;;
@@ -193,7 +215,15 @@ rm -f "$(manul_task_file_path "$MANUL_DIR" "$TASK_ID" "heartbeat.pid")" \
       "$(manul_task_file_path "$MANUL_DIR" "$TASK_ID" "preflight.pid")" \
       "$(manul_task_file_path "$MANUL_DIR" "$TASK_ID" "executor.pid")" 2>/dev/null || true
 
-lc_log "TASK_KILLED" "task=$TASK_ID previous_status=$STATUS worker_pid=${WORKER_PID:-0}"
+if [[ "$SESSION_ABORT_RESULT" == "unconfirmed" ]]; then
+  lc_log "TASK_KILL_UNCONFIRMED" "task=$TASK_ID session=$SESSION_ID worker_pid=${WORKER_PID:-0}"
+else
+  lc_log "TASK_KILLED" "task=$TASK_ID previous_status=$STATUS worker_pid=${WORKER_PID:-0} session_abort=$SESSION_ABORT_RESULT"
+fi
 flock -u 217 || true
 exec 217>&-
-printf 'Task %s: killed (previous status: %s). Worker and task runners were stopped; no automatic retry will occur.\n' "$TASK_ID" "$STATUS"
+if [[ "$SESSION_ABORT_RESULT" == "unconfirmed" ]]; then
+  printf 'Task %s: kill requested (previous status: %s), but OpenCode session %s could not be confirmed stopped. Worker trees were terminated; inspect the OpenCode service before assuming execution has ceased. No automatic retry will occur.\n' "$TASK_ID" "$STATUS" "$SESSION_ID"
+else
+  printf 'Task %s: killed (previous status: %s). Worker and task runners were stopped; no automatic retry will occur.\n' "$TASK_ID" "$STATUS"
+fi

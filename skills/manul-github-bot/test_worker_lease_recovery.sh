@@ -459,7 +459,7 @@ if ! grep -Fq 'AND heartbeatAt=' "$SCRIPT_DIR/watchdog.sh" || ! grep -Fq 'AND le
   echo "FAIL: watchdog recovery does not compare the selected heartbeat/lease snapshot" >&2
   exit 1
 fi
-if ! grep -Fq 'task-process-control.sh' "$SCRIPT_DIR/install-manul-symlinks.sh" || ! grep -Fq 'task-process-control.sh' "$SCRIPT_DIR/install-manul.sh"; then
+if ! grep -Fq 'task-process-control.sh' "$SCRIPT_DIR/install-manul-symlinks.sh" || ! grep -Fq 'task-process-control.sh' "$SCRIPT_DIR/install-manul.sh" || ! grep -Fq 'task-opencode-session.sh' "$SCRIPT_DIR/install-manul-symlinks.sh" || ! grep -Fq 'task-opencode-session.sh' "$SCRIPT_DIR/install-manul.sh"; then
   echo "FAIL: installer does not deploy and require shared task process control" >&2
   exit 1
 fi

@@ -67,7 +67,9 @@ CREATE TABLE manul_terminal_lifecycle_outbox (
   postedAt TEXT
 );
 INSERT INTO processed_comments(commentId,repository,issueNumber,status,attempts)
-VALUES ('queued-kill','owner/repo',1,'queued',0);
+VALUES ('queued-kill','owner/repo',1,'queued',0),
+       ('session-kill','owner/repo',5,'queued',1),
+       ('session-unconfirmed','owner/repo',6,'queued',1);
 INSERT INTO processed_comments(commentId,repository,issueNumber,status,attempts,workerPid,claimToken,heartbeatAt,leaseExpiresAt)
 VALUES ('running-kill','owner/repo',2,'running',1,0,'run-token',datetime('now'),datetime('now','+900 seconds'));
 INSERT INTO processed_comments(commentId,repository,issueNumber,status,attempts)
@@ -79,6 +81,30 @@ INSERT INTO manul_terminal_lifecycle_outbox(id,taskId,attempt,eventType,body,pos
 VALUES (1,'running-kill',1,'TASK_DONE','pending',NULL),
        (2,'running-kill',1,'TASK_FAILED','delivered','2026-12-01T10:00:00Z');
 SQL
+
+# OpenCode sessions live in the shared service, outside the executor process tree.
+FAKE_OPENCODE="$TEST_DIR/opencode"
+cat >"$FAKE_OPENCODE" <<'MOCK'
+#!/usr/bin/env bash
+case "$*" in
+  "api post /api/session/ses_kill_confirmed/interrupt") echo '{"interrupted":true}' ;;
+  "api post /api/session/ses_kill_unconfirmed/interrupt") echo '{"interrupted":true}' ;;
+  "api get /api/session/active")
+    if [[ "${FAKE_ACTIVE_SESSION:-}" == "ses_kill_unconfirmed" ]]; then echo '[{"id":"ses_kill_unconfirmed"}]'; else echo '[]'; fi
+    ;;
+  *) echo "unexpected OpenCode API call: $*" >&2; exit 2 ;;
+esac
+MOCK
+chmod +x "$FAKE_OPENCODE"
+mkdir -p "$MANUL_LOG_DIR/tasks"
+printf '%s\n' '{"type":"step_start","sessionID":"ses_kill_confirmed"}' >"$MANUL_LOG_DIR/tasks/task-session-kill.attempt-1.opencode.jsonl"
+printf '%s\n' '{"type":"step_start","sessionID":"ses_kill_unconfirmed"}' >"$MANUL_LOG_DIR/tasks/task-session-unconfirmed.attempt-1.opencode.jsonl"
+OPENCODE_BIN="$FAKE_OPENCODE" bash "$SCRIPT_DIR/manul-task-kill.sh" session-kill --reason "stop OpenCode session" >/dev/null
+assert_eq "1" "$(grep -c 'OPENCODE_SESSION_ABORTED task=session-kill' "$LIFECYCLE_LOG")" "kill interrupts and verifies the exact OpenCode session"
+assert_eq killed "$(sqlite3 "$DB" "SELECT status FROM processed_comments WHERE commentId='session-kill';")" "OpenCode session task becomes terminal killed"
+FAKE_ACTIVE_SESSION="ses_kill_unconfirmed" OPENCODE_BIN="$FAKE_OPENCODE" bash "$SCRIPT_DIR/manul-task-kill.sh" session-unconfirmed --reason "stop uncertain OpenCode session" >"$TEST_DIR/unconfirmed.out"
+grep -q 'could not be confirmed stopped' "$TEST_DIR/unconfirmed.out" && pass "unconfirmed OpenCode session is not reported as fully stopped" || fail "unconfirmed session warning missing"
+assert_eq "1" "$(grep -c 'OPENCODE_SESSION_ABORT_UNCONFIRMED task=session-unconfirmed' "$LIFECYCLE_LOG")" "unconfirmed session outcome is recorded"
 
 if ! timeout --kill-after=2s 15s bash -x "$SCRIPT_DIR/manul-task-kill.sh" queued-kill --reason "cancel queued work" > /dev/null 2>"$TEST_DIR/killer.stderr"; then
   echo "FAIL: queued task kill command returned non-zero" >&2
@@ -122,7 +148,7 @@ fi
 wait "$WORKER_PID" 2>/dev/null || true
 WORKER_PID=""
 pass "force kill terminates only the owning consumer worker"
-assert_eq "2" "$(grep -c 'TASK_KILLED' "$LIFECYCLE_LOG")" "both operator kills are written to lifecycle log"
+assert_eq "3" "$(grep -c 'TASK_KILLED' "$LIFECYCLE_LOG")" "all confirmed operator kills are written to lifecycle log"
 
 # A stale DB workerPid must not allow an old heartbeat to kill a consumer that
 # has already moved on to another task. The live task marker is authoritative.
