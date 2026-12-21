@@ -113,10 +113,10 @@ chmod +x "$FAKE_OPENCODE"
 mkdir -p "$MANUL_LOG_DIR/tasks"
 printf '%s\n' '{"type":"step_start","sessionID":"ses_killconfirmed"}' >"$MANUL_LOG_DIR/tasks/task-session-kill.attempt-1.opencode.jsonl"
 printf '%s\n' '{"type":"step_start","sessionID":"ses_killunconfirmed"}' >"$MANUL_LOG_DIR/tasks/task-session-unconfirmed.attempt-1.opencode.jsonl"
-OPENCODE_BIN="$FAKE_OPENCODE" bash "$SCRIPT_DIR/manul-task-kill.sh" session-kill --reason "stop OpenCode session" >/dev/null
+OPENCODE_BIN="$FAKE_OPENCODE" timeout --kill-after=2s 10s bash "$SCRIPT_DIR/manul-task-kill.sh" session-kill --reason "stop OpenCode session" >/dev/null
 assert_eq "1" "$(grep -c 'OPENCODE_SESSION_ABORTED task=session-kill' "$LIFECYCLE_LOG")" "kill interrupts and verifies the exact OpenCode session"
 assert_eq killed "$(sqlite3 "$DB" "SELECT status FROM processed_comments WHERE commentId='session-kill';")" "OpenCode session task becomes terminal killed"
-FAKE_ACTIVE_SESSION="ses_killunconfirmed" OPENCODE_BIN="$FAKE_OPENCODE" bash "$SCRIPT_DIR/manul-task-kill.sh" session-unconfirmed --reason "stop uncertain OpenCode session" >"$TEST_DIR/unconfirmed.out"
+FAKE_ACTIVE_SESSION="ses_killunconfirmed" OPENCODE_BIN="$FAKE_OPENCODE" timeout --kill-after=2s 10s bash "$SCRIPT_DIR/manul-task-kill.sh" session-unconfirmed --reason "stop uncertain OpenCode session" >"$TEST_DIR/unconfirmed.out"
 grep -q 'could not be confirmed stopped' "$TEST_DIR/unconfirmed.out" && pass "unconfirmed OpenCode session is not reported as fully stopped" || fail "unconfirmed session warning missing"
 assert_eq "1" "$(grep -c 'OPENCODE_SESSION_ABORT_UNCONFIRMED task=session-unconfirmed' "$LIFECYCLE_LOG")" "unconfirmed session outcome is recorded"
 assert_eq "1" "$(sqlite3 "$DB" "SELECT COUNT(*) FROM task_events WHERE taskId='session-unconfirmed' AND eventType='TASK_KILL_UNCONFIRMED';")" "unconfirmed session outcome is retained in the task event ledger"
@@ -128,7 +128,7 @@ source "$SCRIPT_DIR/workspace-manager.sh"
 workspace_cleanup_stale 0
 assert_eq BUSY "$(sqlite3 "$DB" "SELECT status FROM workspaces WHERE workspaceId='ws-unconfirmed';")" "stale cleanup cannot reclaim an unconfirmed OpenCode workspace"
 rm -f "$MANUL_LOG_DIR/tasks/task-session-unconfirmed.attempt-1.opencode.jsonl"
-OPENCODE_BIN="$FAKE_OPENCODE" bash "$SCRIPT_DIR/manul-task-kill.sh" session-unconfirmed --reason "retry session stop verification" >/dev/null
+OPENCODE_BIN="$FAKE_OPENCODE" timeout --kill-after=2s 10s bash "$SCRIPT_DIR/manul-task-kill.sh" session-unconfirmed --reason "retry session stop verification" >/dev/null
 assert_eq IDLE "$(sqlite3 "$DB" "SELECT status FROM workspaces WHERE workspaceId='ws-unconfirmed';")" "a confirmed repeated kill releases the quarantined workspace"
 assert_eq "0" "$(sqlite3 "$DB" "SELECT sessionStopUnconfirmed FROM workspaces WHERE workspaceId='ws-unconfirmed';")" "confirmed retry clears workspace quarantine"
 assert_eq "" "$(sqlite3 "$DB" "SELECT COALESCE(sessionStopUnconfirmedSessionId,'') FROM workspaces WHERE workspaceId='ws-unconfirmed';")" "confirmed retry clears the persisted session ID"
