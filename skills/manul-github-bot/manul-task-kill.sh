@@ -219,7 +219,11 @@ if [[ "$(sqlite3 -readonly "$DB" "SELECT COUNT(*) FROM sqlite_master WHERE type=
 fi
 
 if [[ -n "$WORKSPACE_ID" ]]; then
-  workspace_release "$WORKSPACE_ID" "$TASK_ID" >/dev/null 2>>"$LOG" || log "WARN: workspace $WORKSPACE_ID was not released for killed task $TASK_ID"
+  if [[ "$SESSION_ABORT_RESULT" == "unconfirmed" ]]; then
+    log "WARN: retaining BUSY workspace $WORKSPACE_ID for task $TASK_ID because its OpenCode session stop was not confirmed"
+  else
+    workspace_release "$WORKSPACE_ID" "$TASK_ID" >/dev/null 2>>"$LOG" || log "WARN: workspace $WORKSPACE_ID was not released for killed task $TASK_ID"
+  fi
 fi
 rm -f "$(manul_task_file_path "$MANUL_DIR" "$TASK_ID" "heartbeat.pid")" \
       "$(manul_task_file_path "$MANUL_DIR" "$TASK_ID" "preflight.pid")" \

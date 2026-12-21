@@ -224,7 +224,9 @@ continuation pointer), calls the shared service's session.interrupt API, and
 verifies that the exact session is absent from /api/session/active. If the
 service cannot confirm inactivity, Manul records TASK_KILL_UNCONFIRMED and
 prints an explicit warning rather than claiming the server-owned turn stopped.
-Pending result-delivery outbox records are cancelled. A database trigger makes `killed` terminal: retry, watchdog and worker
+Its workspace remains BUSY and is not returned to the pool until an operator
+verifies that the orphaned session has stopped. Pending result-delivery outbox
+records are cancelled. A database trigger makes `killed` terminal: retry, watchdog and worker
 finalization paths cannot move it back to a runnable state. The append-only
 event ledger records `TASK_KILLED`; killed rows are retained with other terminal
 tasks. Child tasks are independent and are not implicitly killed.

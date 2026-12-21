@@ -557,7 +557,7 @@ cancels pending delivery payloads, and prevents watchdog/retry/finalization
 code from re-queuing the task. For OpenCode it also interrupts the server-owned
 session and verifies that it is no longer active. If the service cannot confirm
 inactivity, the command reports TASK_KILL_UNCONFIRMED and warns you to inspect
-the OpenCode service rather than claiming that execution has stopped. An optional
+the OpenCode service rather than claiming that execution has stopped. The task workspace is kept BUSY to prevent another task from reusing files while the orphaned session may still be writing. An optional
 `--reason TEXT` is retained in the task result summary. Child tasks are not
 implicitly killed.
 

@@ -47,6 +47,13 @@ CREATE TABLE processed_comments (
   workspaceId TEXT,
   resultSummary TEXT
 );
+CREATE TABLE workspaces (
+  workspaceId TEXT PRIMARY KEY,
+  workspacePath TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'IDLE',
+  currentTaskId TEXT,
+  lastUsedAt TEXT
+);
 CREATE TABLE manul_todo_result_outbox (
   id INTEGER PRIMARY KEY,
   taskId TEXT NOT NULL,
@@ -70,6 +77,9 @@ INSERT INTO processed_comments(commentId,repository,issueNumber,status,attempts)
 VALUES ('queued-kill','owner/repo',1,'queued',0),
        ('session-kill','owner/repo',5,'queued',1),
        ('session-unconfirmed','owner/repo',6,'queued',1);
+INSERT INTO workspaces(workspaceId,workspacePath,status,currentTaskId)
+VALUES ('ws-unconfirmed','/tmp/ws-unconfirmed','BUSY','session-unconfirmed');
+UPDATE processed_comments SET workspaceId='ws-unconfirmed' WHERE commentId='session-unconfirmed';
 INSERT INTO processed_comments(commentId,repository,issueNumber,status,attempts,workerPid,claimToken,heartbeatAt,leaseExpiresAt)
 VALUES ('running-kill','owner/repo',2,'running',1,0,'run-token',datetime('now'),datetime('now','+900 seconds'));
 INSERT INTO processed_comments(commentId,repository,issueNumber,status,attempts)
@@ -106,6 +116,8 @@ FAKE_ACTIVE_SESSION="ses_kill_unconfirmed" OPENCODE_BIN="$FAKE_OPENCODE" bash "$
 grep -q 'could not be confirmed stopped' "$TEST_DIR/unconfirmed.out" && pass "unconfirmed OpenCode session is not reported as fully stopped" || fail "unconfirmed session warning missing"
 assert_eq "1" "$(grep -c 'OPENCODE_SESSION_ABORT_UNCONFIRMED task=session-unconfirmed' "$LIFECYCLE_LOG")" "unconfirmed session outcome is recorded"
 assert_eq "1" "$(sqlite3 "$DB" "SELECT COUNT(*) FROM task_events WHERE taskId='session-unconfirmed' AND eventType='TASK_KILL_UNCONFIRMED';")" "unconfirmed session outcome is retained in the task event ledger"
+assert_eq BUSY "$(sqlite3 "$DB" "SELECT status FROM workspaces WHERE workspaceId='ws-unconfirmed';")" "workspace stays quarantined while OpenCode session stop is unconfirmed"
+assert_eq session-unconfirmed "$(sqlite3 "$DB" "SELECT currentTaskId FROM workspaces WHERE workspaceId='ws-unconfirmed';")" "unconfirmed session retains exclusive workspace ownership"
 
 if ! timeout --kill-after=2s 15s bash -x "$SCRIPT_DIR/manul-task-kill.sh" queued-kill --reason "cancel queued work" > /dev/null 2>"$TEST_DIR/killer.stderr"; then
   echo "FAIL: queued task kill command returned non-zero" >&2
