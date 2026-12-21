@@ -35,6 +35,10 @@ workspace_ensure_session_quarantine_schema() {
   if [ "$has_column" = "0" ]; then
     sqlite3 -bail "$DB" "ALTER TABLE workspaces ADD COLUMN sessionStopUnconfirmed INTEGER NOT NULL DEFAULT 0;" || return 1
   fi
+  has_column="$(sqlite3 "$DB" "SELECT COUNT(*) FROM pragma_table_info('workspaces') WHERE name='sessionStopUnconfirmedSessionId';" 2>/dev/null || echo 0)"
+  if [ "$has_column" = "0" ]; then
+    sqlite3 -bail "$DB" "ALTER TABLE workspaces ADD COLUMN sessionStopUnconfirmedSessionId TEXT;" || return 1
+  fi
 }
 
 workspace_init() {
@@ -46,7 +50,8 @@ workspace_init() {
       status TEXT NOT NULL DEFAULT 'IDLE',
       currentTaskId TEXT,
       lastUsedAt TEXT,
-      sessionStopUnconfirmed INTEGER NOT NULL DEFAULT 0
+      sessionStopUnconfirmed INTEGER NOT NULL DEFAULT 0,
+      sessionStopUnconfirmedSessionId TEXT
     );
     CREATE TABLE IF NOT EXISTS workspace_contexts (
       contextId TEXT PRIMARY KEY,

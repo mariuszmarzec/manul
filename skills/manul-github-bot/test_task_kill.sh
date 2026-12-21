@@ -53,7 +53,8 @@ CREATE TABLE workspaces (
   status TEXT NOT NULL DEFAULT 'IDLE',
   currentTaskId TEXT,
   lastUsedAt TEXT,
-  sessionStopUnconfirmed INTEGER NOT NULL DEFAULT 0
+  sessionStopUnconfirmed INTEGER NOT NULL DEFAULT 0,
+  sessionStopUnconfirmedSessionId TEXT
 );
 CREATE TABLE manul_todo_result_outbox (
   id INTEGER PRIMARY KEY,
@@ -122,12 +123,15 @@ assert_eq "1" "$(sqlite3 "$DB" "SELECT COUNT(*) FROM task_events WHERE taskId='s
 assert_eq BUSY "$(sqlite3 "$DB" "SELECT status FROM workspaces WHERE workspaceId='ws-unconfirmed';")" "workspace stays quarantined while OpenCode session stop is unconfirmed"
 assert_eq session-unconfirmed "$(sqlite3 "$DB" "SELECT currentTaskId FROM workspaces WHERE workspaceId='ws-unconfirmed';")" "unconfirmed session retains exclusive workspace ownership"
 assert_eq "1" "$(sqlite3 "$DB" "SELECT sessionStopUnconfirmed FROM workspaces WHERE workspaceId='ws-unconfirmed';")" "workspace quarantine flag is persisted"
+assert_eq ses_killunconfirmed "$(sqlite3 "$DB" "SELECT sessionStopUnconfirmedSessionId FROM workspaces WHERE workspaceId='ws-unconfirmed';")" "orphaned session ID survives task session_id clearing"
 source "$SCRIPT_DIR/workspace-manager.sh"
 workspace_cleanup_stale 0
 assert_eq BUSY "$(sqlite3 "$DB" "SELECT status FROM workspaces WHERE workspaceId='ws-unconfirmed';")" "stale cleanup cannot reclaim an unconfirmed OpenCode workspace"
+rm -f "$MANUL_LOG_DIR/tasks/task-session-unconfirmed.attempt-1.opencode.jsonl"
 OPENCODE_BIN="$FAKE_OPENCODE" bash "$SCRIPT_DIR/manul-task-kill.sh" session-unconfirmed --reason "retry session stop verification" >/dev/null
 assert_eq IDLE "$(sqlite3 "$DB" "SELECT status FROM workspaces WHERE workspaceId='ws-unconfirmed';")" "a confirmed repeated kill releases the quarantined workspace"
 assert_eq "0" "$(sqlite3 "$DB" "SELECT sessionStopUnconfirmed FROM workspaces WHERE workspaceId='ws-unconfirmed';")" "confirmed retry clears workspace quarantine"
+assert_eq "" "$(sqlite3 "$DB" "SELECT COALESCE(sessionStopUnconfirmedSessionId,'') FROM workspaces WHERE workspaceId='ws-unconfirmed';")" "confirmed retry clears the persisted session ID"
 assert_eq "1" "$(sqlite3 "$DB" "SELECT sessionStopUnconfirmed FROM workspaces WHERE workspaceId='ws-unconfirmed';")" "workspace quarantine flag is persisted"
 source "$SCRIPT_DIR/workspace-manager.sh"
 workspace_cleanup_stale 0

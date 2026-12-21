@@ -85,6 +85,9 @@ WORKER_PID="$(jq -r '.workerPid // 0' <<<"$ROW")"
 WORKSPACE_ID="$(jq -r '.workspaceId // ""' <<<"$ROW")"
 CLAIM_TOKEN="$(jq -r '.claimToken // ""' <<<"$ROW")"
 SESSION_ID="$(jq -r '.sessionId // ""' <<<"$ROW")"
+if [[ -z "$SESSION_ID" && -n "$WORKSPACE_ID" ]]; then
+  SESSION_ID="$(sqlite3 "$DB" "SELECT COALESCE(sessionStopUnconfirmedSessionId,'') FROM workspaces WHERE workspaceId='$(sql_escape "$WORKSPACE_ID")' LIMIT 1;" 2>/dev/null || true)"
+fi
 ATTEMPTS="$(jq -r '.attempts // 0' <<<"$ROW")"
 SESSION_ABORT_RESULT="not_required"
 
@@ -113,7 +116,7 @@ if [[ -n "$SESSION_ID" ]]; then
   # Pin the workspace before making the API call: stale-workspace cleanup can
   # run concurrently with operator cancellation.
   if [[ -n "$WORKSPACE_ID" ]]; then
-    sqlite3 "$DB" "UPDATE workspaces SET sessionStopUnconfirmed=1 WHERE workspaceId='$(sql_escape "$WORKSPACE_ID")' AND currentTaskId='$SAFE_ID';" 2>>"$LOG" || log "WARN: could not pre-quarantine workspace $WORKSPACE_ID for task $TASK_ID"
+    sqlite3 "$DB" "UPDATE workspaces SET sessionStopUnconfirmed=1, sessionStopUnconfirmedSessionId='$SESSION_ID' WHERE workspaceId='$(sql_escape "$WORKSPACE_ID")' AND currentTaskId='$SAFE_ID';" 2>>"$LOG" || log "WARN: could not pre-quarantine workspace $WORKSPACE_ID for task $TASK_ID"
   fi
   OPENCODE_CLI="${OPENCODE_BIN:-}"
   [[ -n "$OPENCODE_CLI" ]] || OPENCODE_CLI="$(command -v opencode 2>/dev/null || true)"
@@ -229,7 +232,7 @@ if [[ -n "$WORKSPACE_ID" ]]; then
   if [[ "$SESSION_ABORT_RESULT" == "unconfirmed" ]]; then
     log "WARN: retaining BUSY workspace $WORKSPACE_ID for task $TASK_ID because its OpenCode session stop was not confirmed"
   else
-    sqlite3 "$DB" "UPDATE workspaces SET sessionStopUnconfirmed=0 WHERE workspaceId='$(sql_escape "$WORKSPACE_ID")' AND currentTaskId='$SAFE_ID';" 2>>"$LOG" || true
+    sqlite3 "$DB" "UPDATE workspaces SET sessionStopUnconfirmed=0, sessionStopUnconfirmedSessionId=NULL WHERE workspaceId='$(sql_escape "$WORKSPACE_ID")' AND currentTaskId='$SAFE_ID';" 2>>"$LOG" || true
     workspace_release "$WORKSPACE_ID" "$TASK_ID" >/dev/null 2>>"$LOG" || log "WARN: workspace $WORKSPACE_ID was not released for killed task $TASK_ID"
   fi
 fi
