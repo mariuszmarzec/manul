@@ -248,6 +248,8 @@ fi
 
 if [[ "$SESSION_ABORT_RESULT" == "unconfirmed" ]]; then
   lc_log "TASK_KILL_UNCONFIRMED" "task=$TASK_ID session=$SESSION_ID worker_pid=${WORKER_PID:-0}"
+elif [[ "$STATUS" == "killed" && "$SESSION_ABORT_RESULT" == "confirmed" ]]; then
+  lc_log "TASK_KILL_VERIFIED" "task=$TASK_ID session=$SESSION_ID workspace_quarantine_cleared=true"
 else
   lc_log "TASK_KILLED" "task=$TASK_ID previous_status=$STATUS worker_pid=${WORKER_PID:-0} session_abort=$SESSION_ABORT_RESULT"
 fi

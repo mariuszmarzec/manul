@@ -132,6 +132,7 @@ OPENCODE_BIN="$FAKE_OPENCODE" bash "$SCRIPT_DIR/manul-task-kill.sh" session-unco
 assert_eq IDLE "$(sqlite3 "$DB" "SELECT status FROM workspaces WHERE workspaceId='ws-unconfirmed';")" "a confirmed repeated kill releases the quarantined workspace"
 assert_eq "0" "$(sqlite3 "$DB" "SELECT sessionStopUnconfirmed FROM workspaces WHERE workspaceId='ws-unconfirmed';")" "confirmed retry clears workspace quarantine"
 assert_eq "" "$(sqlite3 "$DB" "SELECT COALESCE(sessionStopUnconfirmedSessionId,'') FROM workspaces WHERE workspaceId='ws-unconfirmed';")" "confirmed retry clears the persisted session ID"
+assert_eq "1" "$(grep -c 'TASK_KILL_VERIFIED task=session-unconfirmed' "$LIFECYCLE_LOG")" "confirmed retry is recorded as verification, not a second kill"
 assert_eq "1" "$(sqlite3 "$DB" "SELECT sessionStopUnconfirmed FROM workspaces WHERE workspaceId='ws-unconfirmed';")" "workspace quarantine flag is persisted"
 source "$SCRIPT_DIR/workspace-manager.sh"
 workspace_cleanup_stale 0
