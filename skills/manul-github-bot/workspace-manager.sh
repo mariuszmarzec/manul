@@ -62,7 +62,7 @@ workspace_init() {
       createdAt TEXT NOT NULL DEFAULT (datetime('now')),
       lastUsedAt TEXT NOT NULL DEFAULT (datetime('now'))
     );
-  "
+  " || return 1
   workspace_ensure_session_quarantine_schema || return 1
 }
 
