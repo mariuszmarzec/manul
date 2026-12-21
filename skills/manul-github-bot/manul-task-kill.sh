@@ -50,6 +50,7 @@ source "$SCRIPT_DIR/workspace-manager.sh"
 
 ensure_task_event_store "$DB" || { echo "ERROR: task event store is unavailable" >&2; exit 1; }
 workspace_ensure_session_quarantine_schema || { echo "ERROR: workspace quarantine schema is unavailable" >&2; exit 1; }
+workspace_ensure_session_quarantine_schema || { echo "ERROR: workspace quarantine schema is unavailable" >&2; exit 1; }
 
 SAFE_ID="$(sql_escape "$TASK_ID")"
 SAFE_REASON="$(sql_escape "$REASON")"

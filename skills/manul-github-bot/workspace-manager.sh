@@ -1344,6 +1344,7 @@ workspace_owned_path_matches() {
 workspace_cleanup_stale() {
   local stale_threshold="${1:-3600}"
   workspace_ensure_session_quarantine_schema || return 1
+  workspace_ensure_session_quarantine_schema || return 1
 
   # Reclaim BUSY workspaces that are not owned by a live running task.
   # Queued/completed/failed tasks must never pin a workspace across daemon restarts.
