@@ -94,6 +94,16 @@ if [[ "$STATUS" == "completed" ]]; then
   exit 1
 fi
 
+case "$STATUS" in
+  queued|running|waiting_children|blocked_user|delivery_pending|failed|stale|killed) ;;
+  *)
+    task_control_lock_release
+    flock -u 217 || true
+    exec 217>&-
+    echo "ERROR: task '$TASK_ID' has unsupported status '$STATUS'" >&2
+    exit 1 ;;
+esac
+
 if [[ -z "$SESSION_ID" ]] && [[ "$ATTEMPTS" =~ ^[1-9][0-9]*$ ]]; then
   SESSION_ID="$(task_opencode_session_for_attempt "${MANUL_TASK_LOG_DIR:-$MANUL_LOG_DIR/tasks}" "$TASK_ID" "$ATTEMPTS" 2>/dev/null || true)"
 fi
@@ -214,6 +224,12 @@ fi
 rm -f "$(manul_task_file_path "$MANUL_DIR" "$TASK_ID" "heartbeat.pid")" \
       "$(manul_task_file_path "$MANUL_DIR" "$TASK_ID" "preflight.pid")" \
       "$(manul_task_file_path "$MANUL_DIR" "$TASK_ID" "executor.pid")" 2>/dev/null || true
+
+if [[ "$SESSION_ABORT_RESULT" == "unconfirmed" ]]; then
+  sqlite3 "$DB" "INSERT INTO task_events (taskId,repository,issueNumber,eventType,occurredAt,attempts,eventSource)
+    SELECT commentId,repository,issueNumber,'TASK_KILL_UNCONFIRMED',strftime('%Y-%m-%dT%H:%M:%fZ','now'),attempts,'operator_task_kill'
+    FROM processed_comments WHERE commentId='$SAFE_ID';" 2>>"$LOG" || log "WARN: could not append TASK_KILL_UNCONFIRMED event for $TASK_ID"
+fi
 
 if [[ "$SESSION_ABORT_RESULT" == "unconfirmed" ]]; then
   lc_log "TASK_KILL_UNCONFIRMED" "task=$TASK_ID session=$SESSION_ID worker_pid=${WORKER_PID:-0}"

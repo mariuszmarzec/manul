@@ -105,6 +105,7 @@ assert_eq killed "$(sqlite3 "$DB" "SELECT status FROM processed_comments WHERE c
 FAKE_ACTIVE_SESSION="ses_kill_unconfirmed" OPENCODE_BIN="$FAKE_OPENCODE" bash "$SCRIPT_DIR/manul-task-kill.sh" session-unconfirmed --reason "stop uncertain OpenCode session" >"$TEST_DIR/unconfirmed.out"
 grep -q 'could not be confirmed stopped' "$TEST_DIR/unconfirmed.out" && pass "unconfirmed OpenCode session is not reported as fully stopped" || fail "unconfirmed session warning missing"
 assert_eq "1" "$(grep -c 'OPENCODE_SESSION_ABORT_UNCONFIRMED task=session-unconfirmed' "$LIFECYCLE_LOG")" "unconfirmed session outcome is recorded"
+assert_eq "1" "$(sqlite3 "$DB" "SELECT COUNT(*) FROM task_events WHERE taskId='session-unconfirmed' AND eventType='TASK_KILL_UNCONFIRMED';")" "unconfirmed session outcome is retained in the task event ledger"
 
 if ! timeout --kill-after=2s 15s bash -x "$SCRIPT_DIR/manul-task-kill.sh" queued-kill --reason "cancel queued work" > /dev/null 2>"$TEST_DIR/killer.stderr"; then
   echo "FAIL: queued task kill command returned non-zero" >&2
