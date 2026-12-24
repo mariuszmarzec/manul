@@ -943,20 +943,29 @@ recover_stale_tasks() {
 
     # Once agentStartedAt is recorded, the retry budget represents a real
     # runtime execution. Keep the existing bounded agent-attempt recovery path.
+    # Determine recovery reason: stale_lease, worker_lost, or heartbeat_lost
+    # based on actual failure conditions.
+    recovery_reason="stale_lease"
+    if [ "$worker_alive" -eq 0 ] && [[ "$worker_pid" =~ ^[0-9]+$ ]]; then
+      recovery_reason="worker_lost"
+    elif [ "$lease_stale" = "1" ] && [ "$worker_alive" -eq 1 ] && [ "$heartbeat_alive" -eq 0 ] && [ -n "$agent_started_at" ]; then
+      recovery_reason="heartbeat_lost"
+    fi
+
     local max_attempts
     max_attempts="$(jq -r '.automation.maxAttemptsBeforeFail // 3' "$CONFIG" 2>/dev/null || echo 3)"
     if [ "${attempts:-0}" -ge "$max_attempts" ]; then
-      log "recover_stale_tasks: marking stale agent execution as failed: $comment_id"
+      log "recover_stale_tasks: marking stale agent execution as failed: $comment_id (reason=$recovery_reason)"
       changed="$(sqlite3 "$DB" "UPDATE processed_comments SET status='failed', processedAt=datetime('now'), heartbeatAt=NULL, workerPid=NULL, leaseExpiresAt=NULL, claimToken=NULL, agentStartedAt=NULL, nextAttemptAt=NULL WHERE commentId='$safe_comment_id' AND status='running' $snapshot_clause; SELECT changes();" 2>>"$LOG" | tail -n 1)" || changed="0"
       if [ "${changed:-0}" -eq 1 ]; then
         terminate_task_heartbeat_for_claim "$comment_id" "$worker_pid" || true
         terminate_task_executor "$comment_id"
         recovered=$((recovered + 1))
-        lc_log "TASK_FAILED" "task=$comment_id repo=$repo issue=$issue_num reason=stale_lease_max_attempts"
-        post_task_failure_feedback "$repo" "$issue_num" "$comment_id" "Task exhausted $attempts/$max_attempts agent execution attempts; stale heartbeat/lease recovery stopped the worker (lease=${lease_expires:-missing})." "" "stale_task_recovery" || true
+        lc_log "TASK_FAILED" "task=$comment_id repo=$repo issue=$issue_num reason=$recovery_reason attempts=$attempts lease=$lease_expires worker_alive=$worker_alive heartbeat_alive=$heartbeat_alive agent_started=${agent_started_at:-no}"
+        post_task_failure_feedback "$repo" "$issue_num" "$comment_id" "Task exhausted $attempts/$max_attempts agent execution attempts; stale heartbeat/lease recovery stopped the worker (lease=${lease_expires:-missing}, reason=$recovery_reason)." "" "stale_task_recovery" || true
       else
         log "WARN: stale task $comment_id was not marked failed (changes=${changed:-unknown}); task state or claim ownership changed"
-        lc_log "RECOVERY_SKIPPED" "task=$comment_id reason=failed_transition_not_applied"
+        lc_log "RECOVERY_SKIPPED" "task=$comment_id reason=failed_transition_not_applied recovery_reason=$recovery_reason"
       fi
     else
       changed="$(sqlite3 "$DB" "
@@ -970,12 +979,12 @@ recover_stale_tasks() {
       if [ "${changed:-0}" -eq 1 ]; then
         terminate_task_heartbeat_for_claim "$comment_id" "$worker_pid" || true
         terminate_task_executor "$comment_id"
-        log "recover_stale_tasks: requeued task $comment_id after lost agent execution (agent attempts preserved=$attempts)"
-        lc_log "TASK_REQUEUED" "task=$comment_id repo=$repo issue=$issue_num attempts=$attempts reason=stale_lease"
+        log "recover_stale_tasks: requeued task $comment_id after lost agent execution (reason=$recovery_reason, agent attempts preserved=$attempts)"
+        lc_log "TASK_REQUEUED" "task=$comment_id repo=$repo issue=$issue_num attempts=$attempts reason=$recovery_reason worker_alive=$worker_alive heartbeat_alive=$heartbeat_alive agent_started=${agent_started_at:-no}"
         recovered=$((recovered + 1))
       else
         log "WARN: recover_stale_tasks: agent task $comment_id was not requeued (changes=${changed:-unknown}); task state or claim ownership changed"
-        lc_log "RECOVERY_SKIPPED" "task=$comment_id reason=requeue_transition_not_applied"
+        lc_log "RECOVERY_SKIPPED" "task=$comment_id reason=requeue_transition_not_applied recovery_reason=$recovery_reason"
       fi
     fi
   done <<<"$stale_tasks"
@@ -3708,16 +3717,19 @@ $(manul_instance_signature)"
   return 1
 }
 # Mark a running task as stale (terminal).
+# Args: comment_id safe_comment_id claim_token reason_code
+# Reason codes: invalid_monitor_id, unsupported_execution_kind, invalid_task_source_or_action,
+#               source_stale, stale_lease, worker_lost, heartbeat_lost
 mark_task_stale() {
-  local comment_id="$1" safe_comment_id="$2" claim_token="$3"
+  local comment_id="$1" safe_comment_id="$2" claim_token="$3" reason_code="$4"
   local safe_claim_token
   safe_claim_token="$(sql_escape "$claim_token")"
   local result changes
   result="$(sqlite3 "$DB" "UPDATE processed_comments SET status='stale', processedAt=datetime('now'), heartbeatAt=NULL, workerPid=NULL, leaseExpiresAt=NULL, claimToken=NULL, nextAttemptAt=NULL WHERE commentId='$safe_comment_id' AND status='running' AND claimToken='$safe_claim_token'; SELECT changes();" 2>/dev/null)"
   changes="$(printf '%s\n' "$result" | tail -1)"
   if [ "$changes" = "1" ]; then
-    log "mark_task_stale: task $comment_id marked stale"
-    lc_log "TASK_STALE" "task=$comment_id"
+    log "mark_task_stale: task $comment_id marked stale (reason=$reason_code)"
+    lc_log "TASK_STALE" "task=$comment_id reason=$reason_code"
     return 0
   fi
   log "ERROR: mark_task_stale did not update task $comment_id (changes=$changes)"
@@ -4793,7 +4805,7 @@ dispatch_once() {
     TASK_MONITOR_ID="$(printf '%s' "$TASK_CONTEXT" | jq -r '.execution.monitorId // empty' 2>/dev/null || true)"
     if [ -n "$TASK_MONITOR_ID" ] && ! [[ "$TASK_MONITOR_ID" =~ ^[a-z0-9][a-z0-9-]{0,62}$ ]]; then
       log "dispatch: refusing invalid monitor workspace reference on task $COMMENT_ID"
-      mark_task_stale "$COMMENT_ID" "$safe_comment_id" "$CLAIM_TOKEN"
+      mark_task_stale "$COMMENT_ID" "$safe_comment_id" "$CLAIM_TOKEN" "invalid_monitor_id"
       release_task_lock
       set_activity "none" "idle"
       return 0
@@ -4806,7 +4818,7 @@ dispatch_once() {
       repository|report_only|answer) ;;
       *)
         log "dispatch: refusing unsupported execution kind '$TASK_EXECUTION_KIND' for task $COMMENT_ID"
-        mark_task_stale "$COMMENT_ID" "$safe_comment_id" "$CLAIM_TOKEN"
+        mark_task_stale "$COMMENT_ID" "$safe_comment_id" "$CLAIM_TOKEN" "unsupported_execution_kind"
         release_task_lock
         set_activity "none" "idle"
         return 0
@@ -4824,7 +4836,7 @@ dispatch_once() {
     if [ "$TASK_EXECUTION_KIND" = "answer" ]; then
       if ! task_source_is_todo_type "$TASK_SOURCE_TYPE" || [ -n "$REPO" ] || [ "$TASK_ACTION" != "ANSWER" ]; then
         log "dispatch: refusing invalid no-repository answer task $COMMENT_ID (source=$TASK_SOURCE_TYPE repo=${REPO:-none} action=$TASK_ACTION)"
-        mark_task_stale "$COMMENT_ID" "$safe_comment_id" "$CLAIM_TOKEN"
+        mark_task_stale "$COMMENT_ID" "$safe_comment_id" "$CLAIM_TOKEN" "invalid_task_source_or_action"
         release_task_lock
         set_activity "none" "idle"
         return 0
@@ -4835,7 +4847,7 @@ dispatch_once() {
       legacy_report_summary="To zadanie było zapisane w wyłączonym trybie report-only. Zadania Todo MCP muszą mieć przypisane repozytorium i używać normalnego wykonania. Uzupełnij dokładne owner/repo lub alias projektu w tym podzadaniu; po edycji $(manul_instance_display_name) ponowi routing."
       if legacy_report_receipt="$(task_source_publish_update "$CONFIG" "$TASK_SOURCE_TYPE" "$TASK_SOURCE_ID" needs_input "$legacy_report_summary" 2>&1)"; then
         log "dispatch: legacy report-only Todo task $COMMENT_ID was stopped and a repository-routing subtask was verified"
-        mark_task_stale "$COMMENT_ID" "$safe_comment_id" "$CLAIM_TOKEN"
+        mark_task_stale "$COMMENT_ID" "$safe_comment_id" "$CLAIM_TOKEN" "invalid_task_source_or_action"
       else
         log "ERROR: could not publish a migration blocker for legacy report-only Todo task $COMMENT_ID: ${legacy_report_receipt:-unknown error}"
         # Do not discard the legacy row before the user-visible update is saved.
@@ -4846,7 +4858,7 @@ dispatch_once() {
       return 0
     elif [ "$TASK_EXECUTION_KIND" = "report_only" ] && ! task_source_is_todo_type "$TASK_SOURCE_TYPE"; then
       log "dispatch: refusing report-only execution for non-Todo source $TASK_SOURCE_TYPE"
-      mark_task_stale "$COMMENT_ID" "$safe_comment_id" "$CLAIM_TOKEN"
+      mark_task_stale "$COMMENT_ID" "$safe_comment_id" "$CLAIM_TOKEN" "invalid_task_source_or_action"
       release_task_lock
       set_activity "none" "idle"
       return 0
@@ -4880,7 +4892,7 @@ dispatch_once() {
     if [ "$reval_rc" -eq 1 ]; then
       log "dispatch: source stale for task $COMMENT_ID, marking terminal"
       lc_log "SOURCE_STALE_REVAL" "task=$COMMENT_ID repo=$REPO rc=$reval_rc"
-      mark_task_stale "$COMMENT_ID" "$safe_comment_id" "$CLAIM_TOKEN"
+      mark_task_stale "$COMMENT_ID" "$safe_comment_id" "$CLAIM_TOKEN" "source_stale"
       stop_heartbeat "$COMMENT_ID"
       if [ "$TASK_EXECUTION_KIND" = "repository" ]; then
         release_repo_lock "$REPO"

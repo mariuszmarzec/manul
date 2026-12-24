@@ -123,6 +123,18 @@ A stale running task is either:
 - requeued for another execution attempt, preserving its attempt count; or
 - marked failed when the configured maximum attempts has been reached.
 
+The `TASK_STALE` lifecycle event is logged with an explicit `reason` code that indicates the specific validation failure or recovery condition:
+
+| Reason code | Description |
+|-------------|-------------|
+| `invalid_monitor_id` | Task claims a monitor ID that is not recognized or not enabled in the global registry. |
+| `unsupported_execution_kind` | Task execution kind is not supported for the given source type (e.g., `answer` mode for repository-backed tasks requiring `repository` execution). |
+| `invalid_task_source_or_action` | Task source or action combination is invalid (e.g., report-only mode for non-Todo sources, answer mode with repository requirement, legacy report-only Todo migration without repository). |
+| `source_stale` | GitHub source revalidation detected a definitive terminal state (closed issue, merged/closed PR, resolved/deleted review thread, missing PR head branch). |
+| `stale_lease` | Workspace lease is stale: the lease `workspacePath` path validation failed, ownership mismatch, or lease state is not `BUSY`. |
+| `worker_lost` | Heartbeat recovery detected a stale lease but the worker PID is no longer alive; recovery can safely claim ownership. |
+| `heartbeat_lost` | Heartbeat recovery detected repeated consecutive failures or no heartbeat updates within tolerance; worker process may still be running but is not updating SQLite. |
+
 Manual `--retry-stale` recovery requeues a terminal `stale` row through an
 atomic compare-and-swap guarded by the full source identity. It must NEVER
 terminate an executor or inspect, unlink, or otherwise modify an
