@@ -1948,7 +1948,11 @@ MOCK
   [ "$permission_operation" = "external_directory (/etc/*)" ] && ok "OpenCode permission diagnostics identify the denied target" || fail "Permission target=$permission_operation"
   permission_tool="$(printf '%s' "$out" | jq -r '.diagnostics.permission_tool // empty')"
   [ "$permission_tool" = "external_directory" ] && ok "OpenCode permission diagnostics identify the tool" || fail "Permission tool=$permission_tool"
-  printf '%s' "$out" | jq -r '.summary' | grep -Fq 'external_directory (/etc/*)' && ok "User-facing failure summary contains the denied permission target" || fail "Permission target missing from user-facing summary"
+  # User-facing summary uses scope classification without raw paths
+  permission_resource_scope="$(printf '%s' "$out" | jq -r '.diagnostics.permission_resource_scope // empty')"
+  [ "$permission_resource_scope" = "other_external_path" ] && ok "User-facing summary uses scope classification" || fail "Permission resource scope=$permission_resource_scope"
+  # Verify no absolute paths in summary (redaction requirement)
+  printf '%s' "$out" | jq -r '.summary' | grep -qE '/etc/|/home/' && fail "User-facing summary leaked absolute paths" || ok "User-facing summary redacts absolute paths"
   [ "$rc" -eq 1 ] && ok "OpenCode permission rejection remains retryable"     || fail "Permission rejection rc=$rc"
 
   # Regression: JSONL may identify the denied tool but omit the requested path;
@@ -1974,9 +1978,12 @@ MOCK
     || fail "sanitized permission target was lost: $(printf '%s' "$out2" | jq -r '.diagnostics.permission_operation // empty')"
   local summary2
   summary2="$(printf '%s' "$out2" | jq -r '.summary')"
-  printf '%s' "$summary2" | grep -Fq '/home/marzec/.manul/workspace/ws-old' \
-    && ok "User-facing diagnostic contains the denied workspace root" \
-    || fail "Denied workspace root missing from summary"
+  # Summary uses scope classification without any paths (redacted for public comments)
+  if printf '%s' "$summary2" | grep -Fq '/home/marzec/.manul/workspace/ws-old'; then
+    fail "User-facing summary leaked workspace path"
+  else
+    ok "User-facing summary redacts workspace paths for public comments"
+  fi
   if printf '%s' "$summary2" | grep -Fq 'git log'; then
     fail "User-facing diagnostic leaked bash tool arguments"
   else

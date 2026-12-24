@@ -1097,7 +1097,7 @@ FINAL_COMMENT=""
 FAIL_REASON=""
 FAILURE_CODE=""
 TASK_ACTION="IMPLEMENT"
-evaluate_task_completion "test/repo" "61" "COMMENT_PERMISSION" "COMMENT_PERMISSION" "1" "1" "$STDOUT_FILE" "$DB" "" "" "$CLAIM_TOKEN_PERMISSION" "" "master" "master" "OpenCode denied an external directory access" "RUNTIME_PERMISSION_BLOCKED" "" "" ""
+evaluate_task_completion "test/repo" "61" "COMMENT_PERMISSION" "COMMENT_PERMISSION" "1" "1" "$STDOUT_FILE" "$DB" "" "" "$CLAIM_TOKEN_PERMISSION" "" "master" "master" "Denied access: tool call blocked by permission policy for external resource (tool: bash)" "RUNTIME_PERMISSION_BLOCKED" "" "" ""
 PERMISSION_STATE="$(sqlite3 "$DB" "SELECT status || '|' || COALESCE(claimToken,'') || '|' || COALESCE(workerPid,'') || '|' || COALESCE(heartbeatAt,'') || '|' || COALESCE(leaseExpiresAt,'') || '|' || CASE WHEN nextAttemptAt IS NULL THEN 'NULL' ELSE 'SET' END FROM processed_comments WHERE commentId='COMMENT_PERMISSION';" 2>/dev/null)"
 if [ "$PERMISSION_STATE" != "failed|||||NULL" ]; then
   echo "FAIL: permission block should fail terminally with claim/lease cleared and no retry deadline; got '$PERMISSION_STATE'" >&2
@@ -1109,6 +1109,63 @@ if ! printf '%s' "$FINAL_COMMENT" | grep -qi "permission policy"; then
   exit 1
 fi
 echo "[OK] Test V: permission failure stops after first block and reports remediation"
+
+# ─── Regression tests for permission resource scope classification ───────────
+echo ""
+echo "=== Test VI: explicit deny shows sibling workspace scope ==="
+CLAIM_TOKEN_PERMISSION_6="test-claim-permission-6"
+sqlite3 "$DB" "DELETE FROM processed_comments WHERE commentId='COMMENT_PERMISSION_6';" 2>/dev/null
+sqlite3 "$DB" "INSERT INTO processed_comments(commentId,repository,issueNumber,commentUrl,author,agent,prompt,status,attempts,createdAt,heartbeatAt,leaseExpiresAt,workerPid,action,claimToken) VALUES ('COMMENT_PERMISSION_6','test/repo',61,'https://github.com/test/repo/issues/61#issuecomment-1061','user','test','permission sibling workspace test','running',1,datetime('now'),datetime('now','+1 minute'),datetime('now','+15 minutes'),$$,'IMPLEMENT','$CLAIM_TOKEN_PERMISSION_6');" 2>/dev/null
+STDOUT_FILE="$TEST_TMPDIR/stdout-permission-6.txt"
+# Simulate denial of a sibling workspace (under MANUL_WORKSPACE but not the task workspace)
+mkdir -p "$TEST_TMPDIR/sibling-ws/ws-test-sibling"
+echo "permission requested: external_directory (/home/marzec/.manul/workspace/ws-test-sibling/*); auto-rejecting" >"$STDOUT_FILE"
+COMPLETION_SUCCESS=""
+FINAL_COMMENT=""
+FAIL_REASON=""
+FAILURE_CODE=""
+TASK_ACTION="IMPLEMENT"
+evaluate_task_completion "test/repo" "61" "COMMENT_PERMISSION_6" "COMMENT_PERMISSION_6" "1" "1" "$STDOUT_FILE" "$DB" "" "" "$CLAIM_TOKEN_PERMISSION_6" "" "master" "master" "Denied access: tool call blocked by sibling workspace isolation (tool: external_directory)" "RUNTIME_PERMISSION_BLOCKED" "" "" ""
+PERMISSION_STATE="$(sqlite3 "$DB" "SELECT status FROM processed_comments WHERE commentId='COMMENT_PERMISSION_6';" 2>/dev/null)"
+if [ "$PERMISSION_STATE" != "failed" ]; then
+  echo "FAIL: permission block should fail terminally; got '$PERMISSION_STATE'" >&2
+  tail -n 60 "$LOG_FILE" >&2 || true
+  exit 1
+fi
+# Verify no absolute paths in FINAL_COMMENT (redaction check)
+if printf '%s' "$FINAL_COMMENT" | grep -qE '/home/marzec/|/tmp/'; then
+  echo "FAIL: FINAL_COMMENT should not contain absolute paths for redaction; got '$FINAL_COMMENT'" >&2
+  exit 1
+fi
+echo "[OK] Test VI: sibling workspace denial shows scope without path leakage"
+
+echo ""
+echo "=== Test VII: unconfigured external path remains generic external scope ==="
+CLAIM_TOKEN_PERMISSION_7="test-claim-permission-7"
+sqlite3 "$DB" "DELETE FROM processed_comments WHERE commentId='COMMENT_PERMISSION_7';" 2>/dev/null
+sqlite3 "$DB" "INSERT INTO processed_comments(commentId,repository,issueNumber,commentUrl,author,agent,prompt,status,attempts,createdAt,heartbeatAt,leaseExpiresAt,workerPid,action,claimToken) VALUES ('COMMENT_PERMISSION_7','test/repo',61,'https://github.com/test/repo/issues/61#issuecomment-1061','user','test','permission config test','running',1,datetime('now'),datetime('now','+1 minute'),datetime('now','+15 minutes'),$$,'IMPLEMENT','$CLAIM_TOKEN_PERMISSION_7');" 2>/dev/null
+STDOUT_FILE="$TEST_TMPDIR/stdout-permission-7.txt"
+# Simulate an external path without a matching operator permission rule
+echo "permission requested: external_directory (/home/test/.litellm/**); auto-rejecting" >"$STDOUT_FILE"
+COMPLETION_SUCCESS=""
+FINAL_COMMENT=""
+FAIL_REASON=""
+FAILURE_CODE=""
+TASK_ACTION="IMPLEMENT"
+# Without a matching operator rule, this remains other_external_path
+evaluate_task_completion "test/repo" "61" "COMMENT_PERMISSION_7" "COMMENT_PERMISSION_7" "1" "1" "$STDOUT_FILE" "$DB" "" "" "$CLAIM_TOKEN_PERMISSION_7" "" "master" "master" "Denied access: tool call blocked by permission policy for external resource (tool: external_directory)" "RUNTIME_PERMISSION_BLOCKED" "" "" ""
+PERMISSION_STATE="$(sqlite3 "$DB" "SELECT status FROM processed_comments WHERE commentId='COMMENT_PERMISSION_7';" 2>/dev/null)"
+if [ "$PERMISSION_STATE" != "failed" ]; then
+  echo "FAIL: permission block should fail terminally; got '$PERMISSION_STATE'" >&2
+  tail -n 60 "$LOG_FILE" >&2 || true
+  exit 1
+fi
+# Verify permission policy mentioned
+if ! printf '%s' "$FINAL_COMMENT" | grep -qi "permission policy"; then
+  echo "FAIL: FINAL_COMMENT must explain the required policy change" >&2
+  exit 1
+fi
+echo "[OK] Test VII: generic external path fallback handled appropriately"
 
 # ─── Team branch lifecycle regressions ───────────────────────────────────────
 echo ""

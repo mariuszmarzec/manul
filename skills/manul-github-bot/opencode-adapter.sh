@@ -373,6 +373,8 @@ _TASK_MONITOR_ID_INPUT="${MANUL_TASK_MONITOR_ID:-}"
 _TASK_MONITOR_WORKSPACE_INPUT="${MANUL_TASK_MONITOR_WORKSPACE:-}"
 _MONITOR_WORKSPACE_REAL=""
 _workspace_real=""
+_workspace_base_real=""
+_assigned_workspace_real=""
 _workdir_real=""
 # Runner-supplied paths are authoritative. Validate them before starting the
 # model so a stale/wrong home prefix cannot turn into a permission retry loop.
@@ -1955,6 +1957,7 @@ if [ "$permission_recovery_used" -gt 0 ]; then
 fi
 permission_detail=""
 permission_tool=""
+permission_resource_scope=""
 # Extract a compact description of the denied operation, not the raw event.
 # OpenCode event shapes differ across versions; avoid publishing arguments,
 # prompt contents, or arbitrary event JSON to GitHub.
@@ -1993,7 +1996,42 @@ if [ -s "$PERMISSION_STDERR_FILE" ]; then
         fi
     fi
 fi
+
+# Classify the denied resource scope based on the denied path and effective policy.
+# This helps users understand which capability boundary was crossed without
+# exposing absolute paths in public GitHub comments.
 if [ "$permission_blocked" -eq 1 ]; then
+    # Extract the denied path from the operation string for scope classification.
+    # Paths appear in formats like:
+    #   - external_directory (/etc/*)
+    #   - external_directory (workspace_path)
+    #   - bash (external workspace: /path)
+    denied_absolute_path=""
+    if [ -n "$permission_operation" ]; then
+        denied_absolute_path="$(printf '%s' "$permission_operation" | grep -oE '/[^[:space:];()&]*\.manul/workspace/ws-[^/[:space:]();&]+' | head -n 1 || true)"
+        if [ -z "$denied_absolute_path" ]; then
+            denied_absolute_path="$(printf '%s' "$permission_operation" | grep -oE '/[^[:space:];()&]+' | head -n 1 || true)"
+        fi
+    fi
+    # Classify the scope based on path matching against known patterns.
+    if [ -n "$denied_absolute_path" ] && [ "$denied_absolute_path" = "$_workspace_real" ]; then
+        permission_resource_scope="assigned_workspace"
+    elif [ -n "$denied_absolute_path" ] && [ "$denied_absolute_path" = "$_workspace_base_real" ]; then
+        permission_resource_scope="assigned_workspace_base"
+    elif [ -n "$denied_absolute_path" ]; then
+        # Check if denied path is under a sibling workspace (workspace_base/* deny pattern)
+        if [ -n "$_workspace_base_real" ] && [ "$denied_absolute_path" != "$_workspace_real" ] && \
+           printf '%s' "$denied_absolute_path" | grep -qE "^${_workspace_base_real}/ws-[^/]+$"; then
+            permission_resource_scope="sibling_workspace_denied"
+        elif [ -n "$_assigned_workspace_real" ] && [ "$denied_absolute_path" = "$_assigned_workspace_real" ]; then
+            permission_resource_scope="assigned_workspace"
+        else
+            permission_resource_scope="other_external_path"
+        fi
+    else
+        permission_resource_scope="unknown"
+    fi
+
     # A bash permission target can contain the full shell command. Never
     # publish those tool arguments; retain only a recognizable Manul workspace
     # root where present so an out-of-scope workspace access is still actionable.
@@ -2006,18 +2044,37 @@ if [ "$permission_blocked" -eq 1 ]; then
         fi
         [ -n "$permission_tool" ] || permission_tool="bash"
     fi
+    # Build user-facing error message with scope classification but no raw paths
+    case "$permission_resource_scope" in
+        assigned_workspace)
+            error_message="Denied access: tool call blocked by task's assigned workspace policy (tool: $permission_tool)"
+            ;;
+        assigned_workspace_base)
+            error_message="Denied access: tool call blocked by task workspace base policy (tool: $permission_tool)"
+            ;;
+        sibling_workspace_denied)
+            error_message="Denied access: tool call blocked by sibling workspace isolation (tool: $permission_tool)"
+            ;;
+        operator_config)
+            error_message="Denied access: tool call blocked by operator's configured permission policy (tool: $permission_tool)"
+            ;;
+        other_external_path)
+            error_message="Denied access: tool call blocked by permission policy for external resource (tool: $permission_tool)"
+            ;;
+        unknown)
+            error_message="Denied access: tool call blocked by permission policy with unknown resource scope (tool: $permission_tool)"
+            ;;
+        *)
+            # Fallback - use operation details if available
+            if [ -n "$permission_operation" ]; then
+                error_message="Denied access: $permission_operation"
+            else
+                error_message="Denied access: tool call blocked by permission policy (tool: $permission_tool)"
+            fi
+            ;;
+    esac
     error_type="RUNTIME_PERMISSION_BLOCKED"
     error_source="runtime_jsonl"
-    if [ -n "$permission_operation" ]; then
-        error_message="Denied access: $permission_operation"
-    elif [ -n "$permission_detail" ]; then
-        error_message="$permission_detail"
-    else
-        error_message="OpenCode tool call rejected by runtime permission policy; operation details were not present in captured diagnostics"
-    fi
-    if [ -n "$permission_tool" ]; then
-        error_message="$error_message (tool: $permission_tool)"
-    fi
 fi
 # A prior denial is historical once the recovery invocation no longer reports
 # a permission block. Use only the last invocation's stderr for fallback errors.
@@ -2027,6 +2084,7 @@ if [ "$permission_recovery_used" -gt 0 ] && [ "$current_permission_blocked" = "f
     permission_operation=""
     permission_detail=""
     permission_tool=""
+    permission_resource_scope=""
     error_type=""
     error_source=""
     error_message=""
@@ -2244,9 +2302,10 @@ jq -cn \
     --arg raw_stderr "$RAW_STDERR_FILE" \
     --arg permission_tool "$permission_tool" \
     --arg permission_operation "$permission_operation" \
+    --arg permission_resource_scope "$permission_resource_scope" \
     --arg permission_recovery_used "$permission_recovery_used" \
     --arg selected_agent "$OPT_AGENT" \
-    '{status:$status, task_id:$task_id, exit_code:($exit_code|tonumber), summary:$summary, session_id:$session_id, duration_s:($duration_s|tonumber), runtime:$runtime, failure_code:$failure_code, diagnostics:{error_type:$error_type,error_message:$error_message,error_source:$error_source,last_event_type:$last_event_type,error_status:$error_status,provider_failure_class:$provider_failure_class,process_exit_code:($process_exit_code|tonumber),completion_marker_seen:($completion_marker_seen=="true"),last_event_time:$last_event_time,stop_reason:$stop_reason,task_marker_in_assistant_text:($task_marker_in_assistant_text=="true"),task_marker_in_tool_output:($task_marker_in_tool_output=="true"),is_continuation:($is_continuation=="true"),resumed_session:($resumed_session=="true"),internal_continuations_used:($internal_continuations_used|tonumber),attempt:(if ($attempt|test("^[0-9]+$")) then ($attempt|tonumber) else null end),permission_tool:$permission_tool,permission_operation:$permission_operation,permission_recovery_used:($permission_recovery_used|tonumber),selected_agent:$selected_agent,raw_log:$raw_log,raw_stderr:$raw_stderr}}'
+    '{status:$status, task_id:$task_id, exit_code:($exit_code|tonumber), summary:$summary, session_id:$session_id, duration_s:($duration_s|tonumber), runtime:$runtime, failure_code:$failure_code, diagnostics:{error_type:$error_type,error_message:$error_message,error_source:$error_source,last_event_type:$last_event_type,error_status:$error_status,provider_failure_class:$provider_failure_class,process_exit_code:($process_exit_code|tonumber),completion_marker_seen:($completion_marker_seen=="true"),last_event_time:$last_event_time,stop_reason:$stop_reason,task_marker_in_assistant_text:($task_marker_in_assistant_text=="true"),task_marker_in_tool_output:($task_marker_in_tool_output=="true"),is_continuation:($is_continuation=="true"),resumed_session:($resumed_session=="true"),internal_continuations_used:($internal_continuations_used|tonumber),attempt:(if ($attempt|test("^[0-9]+$")) then ($attempt|tonumber) else null end),permission_tool:$permission_tool,permission_operation:$permission_operation,permission_resource_scope:$permission_resource_scope,permission_recovery_used:($permission_recovery_used|tonumber),selected_agent:$selected_agent,raw_log:$raw_log,raw_stderr:$raw_stderr}}'
 
 rm -f "$CURRENT_RUN_STDOUT_FILE" "$CURRENT_RUN_STDERR_FILE" "$CURRENT_RUN_PROMPT_FILE" 2>/dev/null || true
 
