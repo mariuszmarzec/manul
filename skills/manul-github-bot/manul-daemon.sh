@@ -943,20 +943,29 @@ recover_stale_tasks() {
 
     # Once agentStartedAt is recorded, the retry budget represents a real
     # runtime execution. Keep the existing bounded agent-attempt recovery path.
+    # Determine recovery reason: stale_lease, worker_lost, or heartbeat_lost
+    # based on actual failure conditions.
+    recovery_reason="stale_lease"
+    if [ "$worker_alive" -eq 0 ] && [[ "$worker_pid" =~ ^[0-9]+$ ]]; then
+      recovery_reason="worker_lost"
+    elif [ "$lease_stale" = "1" ] && [ "$worker_alive" -eq 1 ] && [ "$heartbeat_alive" -eq 0 ] && [ -n "$agent_started_at" ]; then
+      recovery_reason="heartbeat_lost"
+    fi
+
     local max_attempts
     max_attempts="$(jq -r '.automation.maxAttemptsBeforeFail // 3' "$CONFIG" 2>/dev/null || echo 3)"
     if [ "${attempts:-0}" -ge "$max_attempts" ]; then
-      log "recover_stale_tasks: marking stale agent execution as failed: $comment_id"
+      log "recover_stale_tasks: marking stale agent execution as failed: $comment_id (reason=$recovery_reason)"
       changed="$(sqlite3 "$DB" "UPDATE processed_comments SET status='failed', processedAt=datetime('now'), heartbeatAt=NULL, workerPid=NULL, leaseExpiresAt=NULL, claimToken=NULL, agentStartedAt=NULL, nextAttemptAt=NULL WHERE commentId='$safe_comment_id' AND status='running' $snapshot_clause; SELECT changes();" 2>>"$LOG" | tail -n 1)" || changed="0"
       if [ "${changed:-0}" -eq 1 ]; then
         terminate_task_heartbeat_for_claim "$comment_id" "$worker_pid" || true
         terminate_task_executor "$comment_id"
         recovered=$((recovered + 1))
-        lc_log "TASK_FAILED" "task=$comment_id repo=$repo issue=$issue_num reason=stale_lease_max_attempts"
-        post_task_failure_feedback "$repo" "$issue_num" "$comment_id" "Task exhausted $attempts/$max_attempts agent execution attempts; stale heartbeat/lease recovery stopped the worker (lease=${lease_expires:-missing})." "" "stale_task_recovery" || true
+        lc_log "TASK_FAILED" "task=$comment_id repo=$repo issue=$issue_num reason=$recovery_reason attempts=$attempts lease=$lease_expires worker_alive=$worker_alive heartbeat_alive=$heartbeat_alive agent_started=${agent_started_at:-no}"
+        post_task_failure_feedback "$repo" "$issue_num" "$comment_id" "Task exhausted $attempts/$max_attempts agent execution attempts; stale heartbeat/lease recovery stopped the worker (lease=${lease_expires:-missing}, reason=$recovery_reason)." "" "stale_task_recovery" || true
       else
         log "WARN: stale task $comment_id was not marked failed (changes=${changed:-unknown}); task state or claim ownership changed"
-        lc_log "RECOVERY_SKIPPED" "task=$comment_id reason=failed_transition_not_applied"
+        lc_log "RECOVERY_SKIPPED" "task=$comment_id reason=failed_transition_not_applied recovery_reason=$recovery_reason"
       fi
     else
       changed="$(sqlite3 "$DB" "
@@ -970,12 +979,12 @@ recover_stale_tasks() {
       if [ "${changed:-0}" -eq 1 ]; then
         terminate_task_heartbeat_for_claim "$comment_id" "$worker_pid" || true
         terminate_task_executor "$comment_id"
-        log "recover_stale_tasks: requeued task $comment_id after lost agent execution (agent attempts preserved=$attempts)"
-        lc_log "TASK_REQUEUED" "task=$comment_id repo=$repo issue=$issue_num attempts=$attempts reason=stale_lease"
+        log "recover_stale_tasks: requeued task $comment_id after lost agent execution (reason=$recovery_reason, agent attempts preserved=$attempts)"
+        lc_log "TASK_REQUEUED" "task=$comment_id repo=$repo issue=$issue_num attempts=$attempts reason=$recovery_reason worker_alive=$worker_alive heartbeat_alive=$heartbeat_alive agent_started=${agent_started_at:-no}"
         recovered=$((recovered + 1))
       else
         log "WARN: recover_stale_tasks: agent task $comment_id was not requeued (changes=${changed:-unknown}); task state or claim ownership changed"
-        lc_log "RECOVERY_SKIPPED" "task=$comment_id reason=requeue_transition_not_applied"
+        lc_log "RECOVERY_SKIPPED" "task=$comment_id reason=requeue_transition_not_applied recovery_reason=$recovery_reason"
       fi
     fi
   done <<<"$stale_tasks"
