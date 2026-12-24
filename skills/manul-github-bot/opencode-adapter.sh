@@ -688,7 +688,7 @@ _OVERLAY_ERROR_FILE="$OPENCODE_TASK_CONFIG_DIR/overlay.stderr"
 if ! env -u PYTHONHOME -u PYTHONPATH python3 - "$_OVERLAY_JSON_FILE" "$_workspace_real" "$_workspace_base_real" \
     "${FITEO_BASE_URL:-}" "${FITEO_MANUL_PAT:-}" "${TODO_LOCAL_MCP_URL:-}" \
     "${OPENCODE_CONFIG:-}" "${OPENCODE_CONFIG_DIR:-}" "$HOME" "${XDG_CONFIG_HOME:-$HOME/.config}" \
-    "$_OPENCODE_SCAN_ROOT" "${OPENCODE_CONFIG_CONTENT:-}" "$_TASK_EXECUTION_KIND_INPUT" "$_MONITOR_WORKSPACE_REAL" 2>"$_OVERLAY_ERROR_FILE" <<'PY_MANUL_OVERLAY'
+    "$_OPENCODE_SCAN_ROOT" "${OPENCODE_CONFIG_CONTENT:-}" "$_TASK_EXECUTION_KIND_INPUT" "$_MONITOR_WORKSPACE_REAL" "$OPENCODE_TASK_CONFIG_DIR/operator-permission-rules.json" 2>"$_OVERLAY_ERROR_FILE" <<'PY_MANUL_OVERLAY'
 import fnmatch
 import json
 import os
@@ -696,7 +696,7 @@ import re
 import sys
 from pathlib import Path
 
-output, workspace, workspace_base, fiteo_url, fiteo_pat, todo_url, custom_config, custom_dir, home, xdg_home, project_root, inline_content, execution_kind, monitor_workspace = sys.argv[1:]
+output, workspace, workspace_base, fiteo_url, fiteo_pat, todo_url, custom_config, custom_dir, home, xdg_home, project_root, inline_content, execution_kind, monitor_workspace, permission_rules_output = sys.argv[1:]
 feedback_analysis_only = os.environ.get("MANUL_FEEDBACK_ANALYSIS_ONLY") == "1"
 
 def parse_jsonc(text):
@@ -1227,6 +1227,8 @@ if feedback_analysis_only:
                 legacy_server["disabled"] = True
     for server_name in names:
         servers[server_name] = {"disabled": True}
+
+Path(permission_rules_output).write_text(json.dumps(operator_permissions, separators=(",", ":")) + "\n", encoding="utf-8")
 
 # Model/provider selection belongs to the operator's OpenCode installation and
 # may differ between machines. Manul must never pin, rewrite or supply either.
@@ -2018,6 +2020,34 @@ if [ "$permission_blocked" -eq 1 ]; then
         permission_resource_scope="assigned_workspace"
     elif [ -n "$denied_absolute_path" ] && [ "$denied_absolute_path" = "$_workspace_base_real" ]; then
         permission_resource_scope="assigned_workspace_base"
+    elif [ -n "$denied_absolute_path" ] && python3 - "$OPENCODE_TASK_CONFIG_DIR/operator-permission-rules.json" "$permission_tool" "$denied_absolute_path" "$HOME" <<'PY_OPERATOR_PERMISSION_MATCH'
+import fnmatch
+import json
+import sys
+from pathlib import Path
+
+rules_path, tool, denied_path, home = sys.argv[1:]
+try:
+    rules = json.loads(Path(rules_path).read_text(encoding="utf-8"))
+except (OSError, ValueError):
+    rules = []
+action = {"bash": "shell", "write": "edit", "patch": "edit", "task": "subagent"}.get(tool, tool)
+matched = False
+for rule in rules:
+    if not isinstance(rule, dict) or rule.get("effect") not in ("deny", "ask"):
+        continue
+    if rule.get("action") not in (action, tool, "*"):
+        continue
+    pattern = str(rule.get("resource", "*")).replace("${HOME}", home).replace("$HOME", home)
+    if pattern.startswith("~/"):
+        pattern = str(Path(home) / pattern[2:])
+    if fnmatch.fnmatchcase(denied_path, pattern):
+        matched = True
+        break
+raise SystemExit(0 if matched else 1)
+PY_OPERATOR_PERMISSION_MATCH
+    then
+        permission_resource_scope="operator_config"
     elif [ -n "$denied_absolute_path" ]; then
         # Check if denied path is under a sibling workspace (workspace_base/* deny pattern)
         if [ -n "$_workspace_base_real" ] && [ "$denied_absolute_path" != "$_workspace_real" ] && \
