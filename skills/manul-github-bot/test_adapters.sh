@@ -2659,6 +2659,32 @@ test_opencode_adapter_syntax() {
   done
 }
 
+test_opencode_operator_config_scope() {
+  local tmp
+  tmp="$(mktemp -d)"
+  trap 'rm -rf "$tmp"' RETURN
+  mkdir -p "$tmp/bin"
+  printf '{"permissions":[{"action":"external_directory","resource":"%s/.litellm/**","effect":"deny"}]}\n' "$tmp" >"$tmp/operator-config.json"
+  cat >"$tmp/bin/opencode" <<MOCK
+#!/usr/bin/env bash
+printf '%s\n' '{"type":"tool_use","timestamp":3000,"part":{"type":"tool-use","tool":"external_directory","state":{"status":"error","error":"permission requested: external_directory ($tmp/.litellm/**); auto-rejecting"}}}'
+exit 1
+MOCK
+  chmod +x "$tmp/bin/opencode"
+  echo "Do the task" >"$tmp/prompt"
+  local out rc scope summary
+  out="$(PATH="$tmp/bin:$PATH" OPENCODE_BIN="$tmp/bin/opencode" OPENCODE_CONFIG="$tmp/operator-config.json" AGENT_RUNTIME=opencode MANUL_DIR="$tmp/runtime" \
+    bash "$SCRIPT_DIR/opencode-adapter.sh" --task-id oc-operator-perm --prompt "$tmp/prompt" --workspace "$tmp" \
+    --attempt 1 --timeout 30 --session-id "" --stdout-file "$tmp/stdout" --stderr-file "$tmp/stderr" 2>/dev/null)"
+  rc=$?
+  scope="$(printf '%s' "$out" | jq -r '.diagnostics.permission_resource_scope // empty')"
+  summary="$(printf '%s' "$out" | jq -r '.summary // empty')"
+  [ "$scope" = "operator_config" ] && ok "Operator-configured deny is classified as operator_config" || fail "Operator permission scope=$scope"
+  printf '%s' "$summary" | grep -q "operator's configured permission policy" && ok "Operator-config denial has a bounded explanation" || fail "Operator policy explanation missing: $summary"
+  printf '%s' "$summary" | grep -q "$tmp" && fail "Operator-config path leaked into user-facing summary" || ok "Operator-config path is redacted from summary"
+  [ "$rc" -eq 1 ] && ok "Operator-config permission denial remains a failed execution" || fail "Operator-config rc=$rc"
+}
+
 echo "=== Adapter Unit Tests ==="
 echo "Canonical source: $SCRIPT_DIR"
 
@@ -2708,6 +2734,7 @@ test_opencode_provider_configuration_error
 test_opencode_provider_transient_error
 test_opencode_provider_internal_connection_error
 test_opencode_permission_blocked
+test_opencode_operator_config_scope
 test_opencode_permission_recovery
 test_opencode_missing
 test_opencode_continuation
