@@ -1247,10 +1247,23 @@ No fallback provider/model is inferred or selected.
 A clean OpenCode process exit without a valid completion marker is
 `COMPLETION_MARKER_MISSING`, never success. The adapter reports the process
 exit code, last structured event type and whether a completion marker was seen,
-so a clean stop can be distinguished from a crash or timeout. Absence of
+so a clean stop can be distinguished from a crash or timeout. For
+`COMPLETION_MARKER_MISSING` and step-limit `NEEDS_CONTINUATION` results the
+diagnostics additionally preserve compact, secret-free fields: the last event
+timestamp, the runtime stop reason from the final `step_finish` event, whether
+any control marker appeared in a genuine assistant text event
+(`task_marker_in_assistant_text`) versus only inside tool payloads
+(`task_marker_in_tool_output`), and the continuation status of the attempt
+(`is_continuation`, `resumed_session`, `internal_continuations_used`,
+`attempt`). These fields are the only structured stop metadata surfaced to
+lifecycle comments; message bodies, tool arguments, credentials, and raw JSONL
+lines are never published to GitHub. Absence of
 `TASK_DONE`/ `TASK_COMPLETED` is not repaired by accepting ordinary output or
 a GitHub comment; the existing delivery and lifecycle verification gates remain
-mandatory.
+mandatory. `manul-missing-marker-report.sh` provides a read-only operator report
+that recomputes the same secret-free diagnostics from retained per-attempt
+artifacts and correlates them with the latest executor result and task record,
+reporting explicitly when artifacts are unavailable.
 
 
 ## 15. Post-update feedback diagnostics

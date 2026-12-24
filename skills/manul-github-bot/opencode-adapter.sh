@@ -1897,6 +1897,48 @@ if [ -s "$RAW_STDOUT_FILE" ]; then
     fi
 fi
 
+# Structured secret-free diagnostics for stop/missing-marker classification:
+# final event timestamp, runtime stop reason, marker presence in genuine
+# assistant text events versus tool payloads, and continuation status. Only
+# compact fields are computed; the raw JSONL stays a local retained artifact
+# and is never surfaced in GitHub comments. Truncated/partial JSONL lines are
+# skipped via `try fromjson catch empty`.
+last_event_time=""
+stop_reason=""
+task_marker_in_assistant_text="false"
+task_marker_in_tool_output="false"
+resumed_session="false"
+is_continuation="false"
+if [ -n "$OPT_SESSION_ID" ]; then
+    resumed_session="true"
+    is_continuation="true"
+fi
+if [ "$internal_continuations_used" -gt 0 ]; then
+    is_continuation="true"
+fi
+if [ -s "$RAW_STDOUT_FILE" ]; then
+    last_event_time="$(jq -Rr 'try fromjson catch empty | (.timestamp // .time // empty | tostring)' "$RAW_STDOUT_FILE" 2>/dev/null | awk 'length { value=$0 } END { print value }')"
+    stop_reason="$(jq -Rr '
+        try fromjson catch empty
+        | select(.type == "step_finish" or .type == "step-finish")
+        | (.part.reason // .reason // empty)
+        | tostring
+    ' "$RAW_STDOUT_FILE" 2>/dev/null | awk 'length { value=$0 } END { print value }')"
+    _diag_text_events="$(jq -Rr 'try fromjson catch empty | select(.type == "text") | (.part.text // .text // empty)' "$RAW_STDOUT_FILE" 2>/dev/null || true)"
+    if printf '%s\n' "$_diag_text_events" | grep -qE '^TASK_(DONE|COMPLETED|FAILED|WAITING_FOR_TEAM|NEEDS_USER_BEGIN|NEEDS_USER_END)([[:space:]:]|$)' 2>/dev/null; then
+        task_marker_in_assistant_text="true"
+    fi
+    _diag_tool_payloads="$(jq -Rr '
+        try fromjson catch empty
+        | select(.type == "tool_use")
+        | (.part.state.output // .part.state.error // .part.state.result // empty)
+        | tostring
+    ' "$RAW_STDOUT_FILE" 2>/dev/null || true)"
+    if printf '%s\n' "$_diag_tool_payloads" | grep -qE '(^|[[:space:]])TASK_(DONE|COMPLETED|FAILED|WAITING_FOR_TEAM|NEEDS_USER_BEGIN|NEEDS_USER_END)([[:space:]:]|$)' 2>/dev/null; then
+        task_marker_in_tool_output="true"
+    fi
+fi
+
 # A tool call that the runtime itself rejected is not a recoverable continuation:
 # the agent hit a hard permission boundary mid-run and exited without a completion
 # marker. Surface it as an explicit recoverable failure so the daemon retries with
@@ -2075,6 +2117,10 @@ else
         _status="NEEDS_CONTINUATION"
         _exit_code=1
         _summary="OpenCode reached its step limit without a completion marker; existing session can continue"
+        [ -n "$stop_reason" ] && _summary+="; stop_reason=$stop_reason"
+        [ -n "$last_event_type" ] && _summary+="; last_event=$last_event_type"
+        [ -n "$last_event_time" ] && _summary+="; last_event_time=$last_event_time"
+        _summary+="; marker_in_assistant_text=$task_marker_in_assistant_text; marker_in_tool_output=$task_marker_in_tool_output; continuation=true"
     elif { [ "$_TASK_EXECUTION_KIND_INPUT" = "operator_query" ] || [ "$_TASK_EXECUTION_KIND_INPUT" = "repository_resolver" ]; } &&
          [ "$pr_rc" -eq 0 ] &&
          [ -n "$(tr -d '[:space:]' < "$OPT_STDOUT_FILE" 2>/dev/null)" ]; then
@@ -2099,6 +2145,10 @@ else
             _summary="OpenCode exited successfully without a completion marker or session ID; starting a fresh retry is required"
         fi
         error_type="COMPLETION_MARKER_MISSING"
+        [ -n "$stop_reason" ] && _summary+="; stop_reason=$stop_reason"
+        [ -n "$last_event_type" ] && _summary+="; last_event=$last_event_type"
+        [ -n "$last_event_time" ] && _summary+="; last_event_time=$last_event_time"
+        _summary+="; marker_in_assistant_text=$task_marker_in_assistant_text; marker_in_tool_output=$task_marker_in_tool_output; continuation=$is_continuation"
     else
         _status="FAILED"
         if [ "$pr_rc" -eq 127 ]; then
@@ -2181,6 +2231,14 @@ jq -cn \
     --arg provider_failure_class "$provider_failure_class" \
     --arg process_exit_code "$pr_rc" \
     --arg completion_marker_seen "$completion_marker_seen" \
+    --arg last_event_time "$last_event_time" \
+    --arg stop_reason "$stop_reason" \
+    --arg task_marker_in_assistant_text "$task_marker_in_assistant_text" \
+    --arg task_marker_in_tool_output "$task_marker_in_tool_output" \
+    --arg is_continuation "$is_continuation" \
+    --arg resumed_session "$resumed_session" \
+    --arg internal_continuations_used "$internal_continuations_used" \
+    --arg attempt "$OPT_ATTEMPT" \
     --arg failure_code "$failure_code" \
     --arg raw_log "$RAW_STDOUT_FILE" \
     --arg raw_stderr "$RAW_STDERR_FILE" \
@@ -2188,7 +2246,7 @@ jq -cn \
     --arg permission_operation "$permission_operation" \
     --arg permission_recovery_used "$permission_recovery_used" \
     --arg selected_agent "$OPT_AGENT" \
-    '{status:$status, task_id:$task_id, exit_code:($exit_code|tonumber), summary:$summary, session_id:$session_id, duration_s:($duration_s|tonumber), runtime:$runtime, failure_code:$failure_code, diagnostics:{error_type:$error_type,error_message:$error_message,error_source:$error_source,last_event_type:$last_event_type,error_status:$error_status,provider_failure_class:$provider_failure_class,process_exit_code:($process_exit_code|tonumber),completion_marker_seen:($completion_marker_seen=="true"),permission_tool:$permission_tool,permission_operation:$permission_operation,permission_recovery_used:($permission_recovery_used|tonumber),selected_agent:$selected_agent,raw_log:$raw_log,raw_stderr:$raw_stderr}}'
+    '{status:$status, task_id:$task_id, exit_code:($exit_code|tonumber), summary:$summary, session_id:$session_id, duration_s:($duration_s|tonumber), runtime:$runtime, failure_code:$failure_code, diagnostics:{error_type:$error_type,error_message:$error_message,error_source:$error_source,last_event_type:$last_event_type,error_status:$error_status,provider_failure_class:$provider_failure_class,process_exit_code:($process_exit_code|tonumber),completion_marker_seen:($completion_marker_seen=="true"),last_event_time:$last_event_time,stop_reason:$stop_reason,task_marker_in_assistant_text:($task_marker_in_assistant_text=="true"),task_marker_in_tool_output:($task_marker_in_tool_output=="true"),is_continuation:($is_continuation=="true"),resumed_session:($resumed_session=="true"),internal_continuations_used:($internal_continuations_used|tonumber),attempt:(if ($attempt|test("^[0-9]+$")) then ($attempt|tonumber) else null end),permission_tool:$permission_tool,permission_operation:$permission_operation,permission_recovery_used:($permission_recovery_used|tonumber),selected_agent:$selected_agent,raw_log:$raw_log,raw_stderr:$raw_stderr}}'
 
 rm -f "$CURRENT_RUN_STDOUT_FILE" "$CURRENT_RUN_STDERR_FILE" "$CURRENT_RUN_PROMPT_FILE" 2>/dev/null || true
 

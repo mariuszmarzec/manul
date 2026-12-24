@@ -804,6 +804,7 @@ history. See `MONITORS.md` for the complete contract.
 | `manul-result.sh` | Read completed/failed/killed task results |
 | `manul-task-kill.sh` | Force-kill one queued or active task and stop its worker/runner processes |
 | `manul-status.sh` | Inspect task state, logs and durable lifecycle event history |
+| `manul-missing-marker-report.sh` | Read-only report correlating `COMPLETION_MARKER_MISSING` failures with retained per-attempt OpenCode artifacts; recomputes the adapter's secret-free stop diagnostics locally, never prints raw JSONL, tool arguments or credentials |
 | `manul-doctor.py` | Run read-only health checks for runtime, processes, SQLite, event store, workspaces and task leases |
 | `manul-submit.sh` | Submit local tasks |
 | `manul-wait.sh` | Wait for task completion/blocking |
@@ -1152,6 +1153,33 @@ change tasks or leases, or write to the database. It deliberately dispatches
 from the canonical checkout rather than calling `manul-ensure-runtime`.
 Exit status is 0 for a clean report, 1 when warnings are present, and 2 when
 a failure is detected.
+
+## Missing-marker stop diagnostics
+
+When an OpenCode task fails with `COMPLETION_MARKER_MISSING` (clean stop
+without a `TASK_DONE` marker), inspect the retained per-attempt artifacts with
+the read-only correlation report:
+
+```bash
+manul-missing-marker-report.sh issue:12345
+manul-missing-marker-report.sh issue:12345 --attempt 2
+manul-missing-marker-report.sh issue:12345 --json
+manul-missing-marker-report.sh --list
+```
+
+The report recomputes the adapter's secret-free stop diagnostics from the
+retained task logs (`$MANUL_TASK_LOG_DIR`): last event type and timestamp,
+runtime stop reason, session ID, marker presence in genuine assistant text
+versus tool payloads, and the count of retained JSONL events. It also shows
+the latest executor result and the task record when the SQLite database is
+available, and states explicitly when artifacts are unavailable. It never
+prints raw JSONL lines, message bodies, tool arguments, or credentials;
+stderr excerpts are redacted through the shared failure-detail redactor.
+The command is strictly read-only: it reads retained artifacts and the task
+database in read-only mode, and never modifies tasks, leases, or logs.
+Exit status is 0 when a report is produced (including with missing
+artifacts), 2 on usage errors, and 3 with `--strict` when the requested
+attempt artifacts are absent.
 
 ## Post-update feedback reports
 
