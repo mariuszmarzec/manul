@@ -299,7 +299,7 @@ assert_eq "unknown explicit execution kind is not silently accepted" "unsupporte
 
 echo "=== stale/requeue helpers ==="
 sqlite3 "$DB" "INSERT INTO processed_comments(commentId,repository,issueNumber,commentUrl,action,status,attempts,claimToken,workerPid,heartbeatAt,leaseExpiresAt) VALUES('stale-test','$REPO',1,'url','IMPLEMENT','running',1,'token1',123,datetime('now'),datetime('now','+900 seconds'));"
-mark_task_stale "stale-test" "stale-test" "token1"; rc=$?; assert_rc "mark_task_stale succeeds" 0 "$rc"
+mark_task_stale "stale-test" "stale-test" "token1" "source_stale"; rc=$?; assert_rc "mark_task_stale succeeds" 0 "$rc"
 assert_eq "stale is terminal" "stale" "$(sqlite3 "$DB" "SELECT status FROM processed_comments WHERE commentId='stale-test';")"
 assert_eq "stale clears claim token" "" "$(sqlite3 "$DB" "SELECT coalesce(claimToken,'') FROM processed_comments WHERE commentId='stale-test';")"
 assert_eq "stale clears heartbeat" "" "$(sqlite3 "$DB" "SELECT coalesce(heartbeatAt,'') FROM processed_comments WHERE commentId='stale-test';")"
@@ -314,8 +314,53 @@ assert_eq "requeue sets nextAttemptAt" "1" "$(sqlite3 "$DB" "SELECT nextAttemptA
 
 echo "=== claim token guards ==="
 sqlite3 "$DB" "INSERT INTO processed_comments(commentId,repository,issueNumber,commentUrl,action,status,attempts,claimToken,workerPid) VALUES('guard-test','$REPO',3,'url','IMPLEMENT','running',1,'real-token',789);"
-mark_task_stale "guard-test" "guard-test" "wrong-token"; rc=$?; assert_rc "wrong token rejected" 1 "$rc"
+mark_task_stale "guard-test" "guard-test" "wrong-token" "source_stale"; rc=$?; assert_rc "wrong token rejected" 1 "$rc"
 assert_eq "wrong token leaves task running" "running" "$(sqlite3 "$DB" "SELECT status FROM processed_comments WHERE commentId='guard-test';")"
+
+echo "=== reason codes for early stale validation ==="
+# mark_task_stale now accepts a 4th positional reason-code argument.
+# Each call must succeed (rc=0) and the lifecycle log must include reason=<code>.
+sqlite3 "$DB" "INSERT INTO processed_comments(commentId,repository,issueNumber,commentUrl,action,status,attempts,claimToken,workerPid) VALUES('reason-test-1','$REPO',10,'url','IMPLEMENT','running',2,'token-reason1',123);"
+mark_task_stale "reason-test-1" "reason-test-1" "token-reason1" "invalid_monitor_id"; rc=$?
+assert_rc "reason code invalid_monitor_id accepted" 0 "$rc"
+assert_eq "task marked stale by invalid_monitor_id" "stale" "$(sqlite3 "$DB" "SELECT status FROM processed_comments WHERE commentId='reason-test-1';")"
+grep -q "reason=invalid_monitor_id" "$LIFECYCLE_LOG" && { echo "  PASS: lifecycle log includes reason=invalid_monitor_id"; PASS=$((PASS+1)); } || { echo "  FAIL: lifecycle log missing reason=invalid_monitor_id"; FAIL=$((FAIL+1)); }
+
+sqlite3 "$DB" "INSERT INTO processed_comments(commentId,repository,issueNumber,commentUrl,action,status,attempts,claimToken,workerPid) VALUES('reason-test-2','$REPO',11,'url','IMPLEMENT','running',3,'token-reason2',456);"
+mark_task_stale "reason-test-2" "reason-test-2" "token-reason2" "source_stale"; rc=$?
+assert_rc "reason code source_stale accepted" 0 "$rc"
+assert_eq "task marked stale by source_stale" "stale" "$(sqlite3 "$DB" "SELECT status FROM processed_comments WHERE commentId='reason-test-2';")"
+grep -q "reason=source_stale" "$LIFECYCLE_LOG" && { echo "  PASS: lifecycle log includes reason=source_stale"; PASS=$((PASS+1)); } || { echo "  FAIL: lifecycle log missing reason=source_stale"; FAIL=$((FAIL+1)); }
+
+sqlite3 "$DB" "INSERT INTO processed_comments(commentId,repository,issueNumber,commentUrl,action,status,attempts,claimToken,workerPid) VALUES('reason-test-3','$REPO',12,'url','IMPLEMENT','running',1,'token-reason3',789);"
+mark_task_stale "reason-test-3" "reason-test-3" "token-reason3" "invalid_task_source_or_action"; rc=$?
+assert_rc "reason code invalid_task_source_or_action accepted" 0 "$rc"
+
+sqlite3 "$DB" "INSERT INTO processed_comments(commentId,repository,issueNumber,commentUrl,action,status,attempts,claimToken,workerPid) VALUES('reason-test-4','$REPO',13,'url','IMPLEMENT','running',5,'token-reason4',101);"
+mark_task_stale "reason-test-4" "reason-test-4" "token-reason4" "unsupported_execution_kind"; rc=$?
+assert_rc "reason code unsupported_execution_kind accepted" 0 "$rc"
+
+echo "=== immediate stale validation preserves attempt count ==="
+# A pre-agent stale transition must not burn a retry attempt:
+# the attempts column value must be unchanged after mark_task_stale.
+sqlite3 "$DB" "INSERT INTO processed_comments(commentId,repository,issueNumber,commentUrl,action,status,attempts,claimToken,workerPid,heartbeatAt) VALUES('attempt-preserve','$REPO',20,'url','IMPLEMENT','running',2,'token-preserve',555,datetime('now'));"
+mark_task_stale "attempt-preserve" "attempt-preserve" "token-preserve" "source_stale"; rc=$?
+assert_rc "pre-agent stale succeeded" 0 "$rc"
+assert_eq "attempt count preserved after pre-agent stale" "2" "$(sqlite3 "$DB" "SELECT attempts FROM processed_comments WHERE commentId='attempt-preserve';")"
+
+echo "=== claim token ownership atomic checks ==="
+# Wrong token cannot transition a running task to stale.
+sqlite3 "$DB" "INSERT INTO processed_comments(commentId,repository,issueNumber,commentUrl,action,status,attempts,claimToken,workerPid) VALUES('ownership-test','$REPO',21,'url','IMPLEMENT','running',1,'correct-token',999);"
+mark_task_stale "ownership-test" "ownership-test" "wrong-token" "source_stale"; rc=$?
+assert_rc "wrong token cannot mark stale" 1 "$rc"
+assert_eq "task remains running under correct claim" "running" "$(sqlite3 "$DB" "SELECT status FROM processed_comments WHERE commentId='ownership-test';")"
+# Correct token succeeds.
+mark_task_stale "ownership-test" "ownership-test" "correct-token" "source_stale"; rc=$?
+assert_rc "correct token marks stale" 0 "$rc"
+assert_eq "task now stale" "stale" "$(sqlite3 "$DB" "SELECT status FROM processed_comments WHERE commentId='ownership-test';")"
+# Reusing the same token after the task is already stale must fail (CAS guard).
+mark_task_stale "ownership-test" "ownership-test" "correct-token" "source_stale"; rc=$?
+assert_rc "duplicate stale request rejected" 1 "$rc"
 
 echo ""
 echo "Results: $PASS passed, $FAIL failed"

@@ -3708,16 +3708,19 @@ $(manul_instance_signature)"
   return 1
 }
 # Mark a running task as stale (terminal).
+# Args: comment_id safe_comment_id claim_token reason_code
+# Reason codes: invalid_monitor_id, unsupported_execution_kind, invalid_task_source_or_action,
+#               source_stale, stale_lease, worker_lost, heartbeat_lost
 mark_task_stale() {
-  local comment_id="$1" safe_comment_id="$2" claim_token="$3"
+  local comment_id="$1" safe_comment_id="$2" claim_token="$3" reason_code="$4"
   local safe_claim_token
   safe_claim_token="$(sql_escape "$claim_token")"
   local result changes
   result="$(sqlite3 "$DB" "UPDATE processed_comments SET status='stale', processedAt=datetime('now'), heartbeatAt=NULL, workerPid=NULL, leaseExpiresAt=NULL, claimToken=NULL, nextAttemptAt=NULL WHERE commentId='$safe_comment_id' AND status='running' AND claimToken='$safe_claim_token'; SELECT changes();" 2>/dev/null)"
   changes="$(printf '%s\n' "$result" | tail -1)"
   if [ "$changes" = "1" ]; then
-    log "mark_task_stale: task $comment_id marked stale"
-    lc_log "TASK_STALE" "task=$comment_id"
+    log "mark_task_stale: task $comment_id marked stale (reason=$reason_code)"
+    lc_log "TASK_STALE" "task=$comment_id reason=$reason_code"
     return 0
   fi
   log "ERROR: mark_task_stale did not update task $comment_id (changes=$changes)"
@@ -4793,7 +4796,7 @@ dispatch_once() {
     TASK_MONITOR_ID="$(printf '%s' "$TASK_CONTEXT" | jq -r '.execution.monitorId // empty' 2>/dev/null || true)"
     if [ -n "$TASK_MONITOR_ID" ] && ! [[ "$TASK_MONITOR_ID" =~ ^[a-z0-9][a-z0-9-]{0,62}$ ]]; then
       log "dispatch: refusing invalid monitor workspace reference on task $COMMENT_ID"
-      mark_task_stale "$COMMENT_ID" "$safe_comment_id" "$CLAIM_TOKEN"
+      mark_task_stale "$COMMENT_ID" "$safe_comment_id" "$CLAIM_TOKEN" "invalid_monitor_id"
       release_task_lock
       set_activity "none" "idle"
       return 0
@@ -4806,7 +4809,7 @@ dispatch_once() {
       repository|report_only|answer) ;;
       *)
         log "dispatch: refusing unsupported execution kind '$TASK_EXECUTION_KIND' for task $COMMENT_ID"
-        mark_task_stale "$COMMENT_ID" "$safe_comment_id" "$CLAIM_TOKEN"
+        mark_task_stale "$COMMENT_ID" "$safe_comment_id" "$CLAIM_TOKEN" "unsupported_execution_kind"
         release_task_lock
         set_activity "none" "idle"
         return 0
@@ -4824,7 +4827,7 @@ dispatch_once() {
     if [ "$TASK_EXECUTION_KIND" = "answer" ]; then
       if ! task_source_is_todo_type "$TASK_SOURCE_TYPE" || [ -n "$REPO" ] || [ "$TASK_ACTION" != "ANSWER" ]; then
         log "dispatch: refusing invalid no-repository answer task $COMMENT_ID (source=$TASK_SOURCE_TYPE repo=${REPO:-none} action=$TASK_ACTION)"
-        mark_task_stale "$COMMENT_ID" "$safe_comment_id" "$CLAIM_TOKEN"
+        mark_task_stale "$COMMENT_ID" "$safe_comment_id" "$CLAIM_TOKEN" "invalid_task_source_or_action"
         release_task_lock
         set_activity "none" "idle"
         return 0
@@ -4835,7 +4838,7 @@ dispatch_once() {
       legacy_report_summary="To zadanie było zapisane w wyłączonym trybie report-only. Zadania Todo MCP muszą mieć przypisane repozytorium i używać normalnego wykonania. Uzupełnij dokładne owner/repo lub alias projektu w tym podzadaniu; po edycji $(manul_instance_display_name) ponowi routing."
       if legacy_report_receipt="$(task_source_publish_update "$CONFIG" "$TASK_SOURCE_TYPE" "$TASK_SOURCE_ID" needs_input "$legacy_report_summary" 2>&1)"; then
         log "dispatch: legacy report-only Todo task $COMMENT_ID was stopped and a repository-routing subtask was verified"
-        mark_task_stale "$COMMENT_ID" "$safe_comment_id" "$CLAIM_TOKEN"
+        mark_task_stale "$COMMENT_ID" "$safe_comment_id" "$CLAIM_TOKEN" "invalid_task_source_or_action"
       else
         log "ERROR: could not publish a migration blocker for legacy report-only Todo task $COMMENT_ID: ${legacy_report_receipt:-unknown error}"
         # Do not discard the legacy row before the user-visible update is saved.
@@ -4846,7 +4849,7 @@ dispatch_once() {
       return 0
     elif [ "$TASK_EXECUTION_KIND" = "report_only" ] && ! task_source_is_todo_type "$TASK_SOURCE_TYPE"; then
       log "dispatch: refusing report-only execution for non-Todo source $TASK_SOURCE_TYPE"
-      mark_task_stale "$COMMENT_ID" "$safe_comment_id" "$CLAIM_TOKEN"
+      mark_task_stale "$COMMENT_ID" "$safe_comment_id" "$CLAIM_TOKEN" "invalid_task_source_or_action"
       release_task_lock
       set_activity "none" "idle"
       return 0
@@ -4880,7 +4883,7 @@ dispatch_once() {
     if [ "$reval_rc" -eq 1 ]; then
       log "dispatch: source stale for task $COMMENT_ID, marking terminal"
       lc_log "SOURCE_STALE_REVAL" "task=$COMMENT_ID repo=$REPO rc=$reval_rc"
-      mark_task_stale "$COMMENT_ID" "$safe_comment_id" "$CLAIM_TOKEN"
+      mark_task_stale "$COMMENT_ID" "$safe_comment_id" "$CLAIM_TOKEN" "source_stale"
       stop_heartbeat "$COMMENT_ID"
       if [ "$TASK_EXECUTION_KIND" = "repository" ]; then
         release_repo_lock "$REPO"
