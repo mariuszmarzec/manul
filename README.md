@@ -295,12 +295,19 @@ The initial standalone source was extracted from
 configuration outside version control.
 
 
-## Specification-Driven Development (SDD)
+## Full Specification-Driven Development (Full SDD)
 
-Manul supports an opt-in, resumable SDD workflow shared with Globalskills.
-A repository enables SDD by merging a root
+Manul supports an opt-in, resumable Full SDD workflow shared with Globalskills.
+A repository enables Full SDD by merging a root
 `/.specification/config.yaml` with `mode: specification-driven`. No config
-means the normal Manul workflow. Bootstrap must be explicit:
+means the normal Manul routing workflow. Bootstrap must be explicit:
+
+Soft SDD is a separate documentation-only policy: the repository's
+`AGENTS.md` requires agents to load Globalskills
+[`documentation-standard`](https://github.com/mariuszmarzec/globalskills/tree/master/skills/documentation-standard)
+and keep canonical docs synchronized with implementation. Soft SDD does not
+create this configuration file, change Manul routing, or add specification
+approval gates.
 
 ```text
 /manul sdd bootstrap
@@ -319,7 +326,7 @@ Manul persists workflow checkpoints in SQLite and restores the latest
 checkpoint into the next task in the same conversation, independently of the
 LLM runtime session.
 
-See the [Globalskills SDD workflow and architecture](https://github.com/mariuszmarzec/globalskills#specification-driven-development-sdd).
+See the [Globalskills SDD workflow and architecture](https://github.com/mariuszmarzec/globalskills#full-specification-driven-development-full-sdd).
 
 
 ## Task lifecycle history
