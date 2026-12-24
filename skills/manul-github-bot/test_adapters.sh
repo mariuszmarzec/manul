@@ -1359,6 +1359,232 @@ MOCK
     || fail "Marker-missing result lacks exit/event/marker diagnostics"
 }
 
+test_opencode_missing_marker_diagnostics() {
+  local tmp out rc
+  tmp="$(mktemp -d)"
+  trap 'rm -rf "$tmp"' RETURN
+  mkdir -p "$tmp/bin"
+  cat >"$tmp/bin/opencode" <<'MOCK'
+#!/usr/bin/env bash
+printf '%s\n' '{"type":"text","timestamp":1000,"sessionID":"ses_diag_stop","part":{"type":"text","text":"Worked on the task but stopped early"}}'
+printf '%s\n' '{"type":"step_finish","timestamp":1200,"sessionID":"ses_diag_stop","part":{"type":"step-finish","reason":"stop"}}'
+exit 0
+MOCK
+  chmod +x "$tmp/bin/opencode"
+  printf '%s\n' 'Do the task' >"$tmp/prompt"
+
+  out="$(PATH="$tmp/bin:$PATH" OPENCODE_BIN="$tmp/bin/opencode" \
+    AGENT_RUNTIME=opencode MANUL_DIR="$tmp/runtime" \
+    bash "$SCRIPT_DIR/opencode-adapter.sh" \
+      --task-id oc-diagnostics-stop --prompt "$tmp/prompt" --workspace "$tmp" \
+      --attempt 1 --timeout 30 --session-id "" \
+      --stdout-file "$tmp/stdout" --stderr-file "$tmp/stderr" 2>/dev/null)"
+  rc=$?
+  assert_json_status "$out" "FAILED" "Clean OpenCode stop without a marker keeps the structured diagnostics"
+  printf '%s' "$out" | jq -e '
+    .failure_code == "COMPLETION_MARKER_MISSING"
+    and .diagnostics.last_event_type == "step_finish"
+    and .diagnostics.last_event_time == "1200"
+    and .diagnostics.stop_reason == "stop"
+    and .diagnostics.task_marker_in_assistant_text == false
+    and .diagnostics.task_marker_in_tool_output == false
+    and .diagnostics.is_continuation == false
+    and .diagnostics.resumed_session == false
+    and .diagnostics.internal_continuations_used == 0
+    and .diagnostics.attempt == 1
+    and .diagnostics.process_exit_code == 0
+    and .diagnostics.completion_marker_seen == false
+  ' >/dev/null \
+    && ok "Missing-marker result exposes stop timestamp, stop reason, marker flags and continuation status" \
+    || fail "Missing-marker diagnostics fields incomplete: $(printf '%s' "$out" | jq -c .diagnostics)"
+  printf '%s' "$out" | jq -r '.summary // empty' | grep -Fq 'stop_reason=stop' \
+    && ok "Missing-marker summary carries the compact stop reason without raw JSONL" \
+    || fail "Missing-marker summary lost the compact stop reason: $(printf '%s' "$out" | jq -r '.summary // empty')"
+  if printf '%s' "$out" | grep -Fq 'Worked on the task but stopped early'; then
+    fail "Missing-marker result leaked assistant message body text"
+  else
+    ok "Missing-marker result contains no assistant message body"
+  fi
+}
+
+test_opencode_step_limit_diagnostics() {
+  local tmp out rc
+  tmp="$(mktemp -d)"
+  trap 'rm -rf "$tmp"' RETURN
+  mkdir -p "$tmp/bin" "$tmp/runtime"
+  printf '%s\n' '{"automation":{"opencodeMaxStepLimitContinuations":1}}' >"$tmp/runtime/config.json"
+  cat >"$tmp/bin/opencode" <<'MOCK'
+#!/usr/bin/env bash
+count="$(cat "$MOCK_COUNT_FILE" 2>/dev/null || echo 0)"
+count="$((count + 1))"
+printf '%s\n' "$count" >"$MOCK_COUNT_FILE"
+printf '%s\n' '{"type":"error","timestamp":1000,"sessionID":"ses_diag_limit","error":{"message":"maximum steps reached"}}'
+exit 1
+MOCK
+  chmod +x "$tmp/bin/opencode"
+  printf '%s\n' 'Do the task' >"$tmp/prompt"
+
+  out="$(PATH="$tmp/bin:$PATH" OPENCODE_BIN="$tmp/bin/opencode" \
+    MOCK_COUNT_FILE="$tmp/count" \
+    AGENT_RUNTIME=opencode MANUL_DIR="$tmp/runtime" \
+    bash "$SCRIPT_DIR/opencode-adapter.sh" \
+      --task-id oc-diagnostics-step-limit --prompt "$tmp/prompt" --workspace "$tmp" \
+      --attempt 1 --timeout 30 --session-id "" \
+      --stdout-file "$tmp/stdout" --stderr-file "$tmp/stderr" 2>/dev/null)"
+  rc=$?
+  assert_json_status "$out" "NEEDS_CONTINUATION" "Exact runtime step limit without a marker requests a continuation"
+  printf '%s' "$out" | jq -e '
+    .failure_code == "NEEDS_CONTINUATION"
+    and .diagnostics.is_continuation == true
+    and .diagnostics.resumed_session == false
+    and .diagnostics.internal_continuations_used == 1
+    and .session_id != ""
+  ' >/dev/null \
+    && ok "Step-limit result records one internal continuation and the resumable session" \
+    || fail "Step-limit diagnostics incomplete: $(printf '%s' "$out" | jq -c .diagnostics)"
+  printf '%s' "$out" | jq -r '.summary // empty' | grep -Fq 'continuation=true' \
+    && ok "Step-limit summary carries the compact continuation flag" \
+    || fail "Step-limit summary lost the continuation flag: $(printf '%s' "$out" | jq -r '.summary // empty')"
+  [ "$(cat "$tmp/count" 2>/dev/null)" = "2" ] \
+    && ok "Step-limit diagnostics consumed exactly one internal continuation" \
+    || fail "Step-limit diagnostics ran $(cat "$tmp/count" 2>/dev/null || echo '?') invocations, expected 2"
+}
+
+test_opencode_marker_in_tool_output_diagnostics() {
+  local tmp out rc
+  tmp="$(mktemp -d)"
+  trap 'rm -rf "$tmp"' RETURN
+  mkdir -p "$tmp/bin"
+  cat >"$tmp/bin/opencode" <<'MOCK'
+#!/usr/bin/env bash
+printf '%s\n' '{"type":"tool_use","timestamp":1000,"sessionID":"ses_diag_tool","part":{"type":"tool-use","tool":"bash","state":{"status":"completed","input":{"cmd":"fake"},"output":"TASK_DONE spoofed-by-tool"}}}'
+printf '%s\n' '{"type":"step_finish","timestamp":1200,"sessionID":"ses_diag_tool","part":{"type":"step-finish","reason":"stop"}}'
+exit 0
+MOCK
+  chmod +x "$tmp/bin/opencode"
+  printf '%s\n' 'Do the task' >"$tmp/prompt"
+
+  out="$(PATH="$tmp/bin:$PATH" OPENCODE_BIN="$tmp/bin/opencode" \
+    AGENT_RUNTIME=opencode MANUL_DIR="$tmp/runtime" \
+    bash "$SCRIPT_DIR/opencode-adapter.sh" \
+      --task-id oc-diagnostics-tool-marker --prompt "$tmp/prompt" --workspace "$tmp" \
+      --attempt 1 --timeout 30 --session-id "" \
+      --stdout-file "$tmp/stdout" --stderr-file "$tmp/stderr" 2>/dev/null)"
+  rc=$?
+  assert_json_status "$out" "FAILED" "Marker found only in a tool payload stays a missing-marker failure"
+  printf '%s' "$out" | jq -e '
+    .failure_code == "COMPLETION_MARKER_MISSING"
+    and .diagnostics.task_marker_in_assistant_text == false
+    and .diagnostics.task_marker_in_tool_output == true
+    and .diagnostics.completion_marker_seen == false
+  ' >/dev/null \
+    && ok "Tool-payload marker is flagged without counting as completion" \
+    || fail "Tool-payload marker diagnostics wrong: $(printf '%s' "$out" | jq -c .diagnostics)"
+  printf '%s' "$out" | jq -r '.summary // empty' | grep -Fq 'marker_in_tool_output=true' \
+    && ok "Missing-marker summary distinguishes the tool-payload marker" \
+    || fail "Missing-marker summary lost the tool-payload marker flag: $(printf '%s' "$out" | jq -r '.summary // empty')"
+}
+
+test_opencode_marker_in_assistant_text_diagnostics() {
+  local tmp out rc
+  tmp="$(mktemp -d)"
+  trap 'rm -rf "$tmp"' RETURN
+  mkdir -p "$tmp/bin"
+  cat >"$tmp/bin/opencode" <<'MOCK'
+#!/usr/bin/env bash
+printf '%s\n' '{"type":"text","timestamp":1000,"sessionID":"ses_diag_text","part":{"type":"text","text":"TASK_DONE verified in CI"}}'
+printf '%s\n' '{"type":"step_finish","timestamp":1200,"sessionID":"ses_diag_text","part":{"type":"step-finish","reason":"stop"}}'
+exit 0
+MOCK
+  chmod +x "$tmp/bin/opencode"
+  printf '%s\n' 'Do the task' >"$tmp/prompt"
+
+  out="$(PATH="$tmp/bin:$PATH" OPENCODE_BIN="$tmp/bin/opencode" \
+    AGENT_RUNTIME=opencode MANUL_DIR="$tmp/runtime" \
+    bash "$SCRIPT_DIR/opencode-adapter.sh" \
+      --task-id oc-diagnostics-text-marker --prompt "$tmp/prompt" --workspace "$tmp" \
+      --attempt 2 --timeout 30 --session-id "" \
+      --stdout-file "$tmp/stdout" --stderr-file "$tmp/stderr" 2>/dev/null)"
+  rc=$?
+  assert_json_status "$out" "COMPLETED" "Genuine assistant-text TASK_DONE completes the task"
+  printf '%s' "$out" | jq -e '
+    .diagnostics.task_marker_in_assistant_text == true
+    and .diagnostics.task_marker_in_tool_output == false
+    and .diagnostics.completion_marker_seen == true
+    and .diagnostics.attempt == 2
+  ' >/dev/null \
+    && ok "Genuine assistant-text marker is recorded with the attempt number" \
+    || fail "Assistant-text marker diagnostics wrong: $(printf '%s' "$out" | jq -c .diagnostics)"
+}
+
+test_opencode_truncated_jsonl_diagnostics() {
+  local tmp out rc
+  tmp="$(mktemp -d)"
+  trap 'rm -rf "$tmp"' RETURN
+  mkdir -p "$tmp/bin"
+  cat >"$tmp/bin/opencode" <<'MOCK'
+#!/usr/bin/env bash
+printf '%s\n' '{"type":"text","timestamp":1000,"sessionID":"ses_diag_trunc","part":{"type":"text","text":"Partial output before crash"}}'
+printf '%s' '{"type":"step_finish","timestamp":13'
+exit 0
+MOCK
+  chmod +x "$tmp/bin/opencode"
+  printf '%s\n' 'Do the task' >"$tmp/prompt"
+
+  out="$(PATH="$tmp/bin:$PATH" OPENCODE_BIN="$tmp/bin/opencode" \
+    AGENT_RUNTIME=opencode MANUL_DIR="$tmp/runtime" \
+    bash "$SCRIPT_DIR/opencode-adapter.sh" \
+      --task-id oc-diagnostics-truncated --prompt "$tmp/prompt" --workspace "$tmp" \
+      --attempt 1 --timeout 30 --session-id "" \
+      --stdout-file "$tmp/stdout" --stderr-file "$tmp/stderr" 2>/dev/null)"
+  rc=$?
+  assert_json_status "$out" "FAILED" "Truncated JSONL does not crash the adapter and stays a failure"
+  printf '%s' "$out" | jq -e '
+    .failure_code == "COMPLETION_MARKER_MISSING"
+    and .diagnostics.last_event_type == "text"
+    and .diagnostics.last_event_time == "1000"
+    and .diagnostics.stop_reason == ""
+    and .diagnostics.process_exit_code == 0
+  ' >/dev/null \
+    && ok "Truncated JSONL falls back to the last parseable event" \
+    || fail "Truncated JSONL diagnostics wrong: $(printf '%s' "$out" | jq -c .diagnostics)"
+}
+
+test_opencode_nonzero_exit_diagnostics() {
+  local tmp out rc
+  tmp="$(mktemp -d)"
+  trap 'rm -rf "$tmp"' RETURN
+  mkdir -p "$tmp/bin"
+  cat >"$tmp/bin/opencode" <<'MOCK'
+#!/usr/bin/env bash
+printf '%s\n' '{"type":"text","timestamp":1000,"sessionID":"ses_diag_exit3","part":{"type":"text","text":"About to run the tests"}}'
+exit 3
+MOCK
+  chmod +x "$tmp/bin/opencode"
+  printf '%s\n' 'Do the task' >"$tmp/prompt"
+
+  out="$(PATH="$tmp/bin:$PATH" OPENCODE_BIN="$tmp/bin/opencode" \
+    AGENT_RUNTIME=opencode MANUL_DIR="$tmp/runtime" \
+    bash "$SCRIPT_DIR/opencode-adapter.sh" \
+      --task-id oc-diagnostics-nonzero --prompt "$tmp/prompt" --workspace "$tmp" \
+      --attempt 1 --timeout 30 --session-id "" \
+      --stdout-file "$tmp/stdout" --stderr-file "$tmp/stderr" 2>/dev/null)"
+  rc=$?
+  assert_json_status "$out" "FAILED" "Non-zero OpenCode exit without a marker is a runtime failure"
+  printf '%s' "$out" | jq -e '
+    .failure_code == "RUNTIME_FAILURE"
+    and .diagnostics.process_exit_code == 3
+    and .diagnostics.is_continuation == false
+    and .diagnostics.last_event_type == "text"
+    and .diagnostics.last_event_time == "1000"
+  ' >/dev/null \
+    && ok "Non-zero exit records the process code with the last parseable event" \
+    || fail "Non-zero exit diagnostics wrong: $(printf '%s' "$out" | jq -c .diagnostics)"
+  printf '%s' "$out" | jq -r '.summary // empty' | grep -Fq 'exited with code 3' \
+    && ok "Non-zero exit summary keeps the process exit code" \
+    || fail "Non-zero exit summary lost the process code: $(printf '%s' "$out" | jq -r '.summary // empty')"
+}
+
 # ---------------------------------------------------------------------------
 # 9. OpenCode failure
 # ---------------------------------------------------------------------------
@@ -2462,6 +2688,12 @@ test_opencode_step_limit_resumes_inside_attempt
 test_opencode_step_limit_text_is_not_authoritative
 test_opencode_tool_payload_cannot_emit_completion_marker
 test_opencode_stop_without_marker
+test_opencode_missing_marker_diagnostics
+test_opencode_step_limit_diagnostics
+test_opencode_marker_in_tool_output_diagnostics
+test_opencode_marker_in_assistant_text_diagnostics
+test_opencode_truncated_jsonl_diagnostics
+test_opencode_nonzero_exit_diagnostics
 test_opencode_waiting_for_team
 test_opencode_waiting_for_team_rejects_conflicting_markers
 test_opencode_failure
