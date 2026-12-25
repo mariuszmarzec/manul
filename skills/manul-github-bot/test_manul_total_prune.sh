@@ -164,6 +164,20 @@ if command -v zsh >/dev/null 2>&1; then
   [[ "$GUARD_OUTPUT" == *"intentionally disabled by total prune"* ]] && ok 'disabled CLI explains how state is protected' || bad 'disabled CLI did not explain disabled state'
   assert_missing 'disabled CLI does not recreate runtime entrypoints' "$HOME_OK/.manul/manul-status.sh"
   assert_exists 'disabled CLI leaves configuration untouched' "$HOME_OK/.manul/config.json"
+
+  # A default-runtime disabled marker must not disable an independent named
+  # instance sharing the same canonical source checkout.
+  NAMED_RUNTIME="$HOME_OK/.serval"
+  mkdir -p "$NAMED_RUNTIME"
+  for entry in manul-daemon.sh manul-status.sh manul-query.sh manul-comments-remove.sh manul-monitor.sh; do
+    : > "$NAMED_RUNTIME/$entry"
+  done
+  set +e
+  NAMED_GUARD_OUTPUT="$(HOME="$HOME_OK" MANUL_CANONICAL_DIR="$SCRIPT_DIR" MANUL_INSTANCE_NAME=serval MANUL_RUNTIME_DIR="$NAMED_RUNTIME" zsh -c \
+    'source "$MANUL_CANONICAL_DIR/manul-shell.zsh"; manul-ensure-runtime' 2>&1)"
+  NAMED_GUARD_RC=$?
+  set -e
+  assert_eq 'named instance is not blocked by default prune marker' '0' "$NAMED_GUARD_RC"
 else
   printf '%s\n' '  SKIP: zsh is not installed'
 fi

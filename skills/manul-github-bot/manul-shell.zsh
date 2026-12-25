@@ -76,7 +76,7 @@ manul-ensure-runtime() {
     # guard also protects already-open shells whose functions were sourced
     # before the prune; never invoke self-repair against an intentionally
     # removed runtime.
-    if [[ -e "$HOME/.manul.disabled" || -L "$HOME/.manul.disabled" ]]; then
+    if [[ "$runtime_dir" == "$HOME/.manul" && ( -e "$HOME/.manul.disabled" || -L "$HOME/.manul.disabled" ) ]]; then
         echo "ERROR: Manul was intentionally disabled by total prune." >&2
         echo "Restore it explicitly with: bash \"$MANUL_CANONICAL_DIR/install-manul.sh\" --init-state" >&2
         return 1

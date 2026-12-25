@@ -560,12 +560,14 @@ if $VERIFY_OK; then
     # A successful explicit install is the supported way to re-enable a runtime
     # after manul-total-prune.sh. Remove only the regular marker created by that
     # tool; never follow or remove a symlink supplied by the operator.
-    DISABLED_MARKER="$HOME/.manul.disabled"
-    if [ -e "$DISABLED_MARKER" ] || [ -L "$DISABLED_MARKER" ]; then
-        [ -f "$DISABLED_MARKER" ] && [ ! -L "$DISABLED_MARKER" ] || \
-            fail "Manul disabled marker is not a regular file: $DISABLED_MARKER"
-        rm -f -- "$DISABLED_MARKER" || fail "Could not remove Manul disabled marker"
-        echo "Manul shell/CLI re-enabled (disabled marker removed)"
+    if [ "$RUNTIME_DIR" = "$HOME/.manul" ] && [ "$MANUL_INSTANCE_NAME" = "manul" ]; then
+        DISABLED_MARKER="$HOME/.manul.disabled"
+        if [ -e "$DISABLED_MARKER" ] || [ -L "$DISABLED_MARKER" ]; then
+            [ -f "$DISABLED_MARKER" ] && [ ! -L "$DISABLED_MARKER" ] || \
+                fail "Manul disabled marker is not a regular file: $DISABLED_MARKER"
+            rm -f -- "$DISABLED_MARKER" || fail "Could not remove Manul disabled marker"
+            echo "Default Manul shell/CLI re-enabled (disabled marker removed)"
+        fi
     fi
 
     echo "=== Install Complete ==="
