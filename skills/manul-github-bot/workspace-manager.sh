@@ -228,17 +228,41 @@ workspace_reclaim() {
 }
 
 
+# Return codes: 0 = claimed; 1 = another live task owns the workspace;
+# 2 = missing/inconsistent workspace row or SQLite failure.
 workspace_claim_id() {
   local ws_id="$1"
   local task_id="$2"
   local safe_ws_id safe_task_id
   safe_ws_id="$(sql_escape "$ws_id")"
   safe_task_id="$(sql_escape "$task_id")"
+
+  local current_owner current_status current_task
+  current_owner="$(sqlite3 "$DB" "SELECT COALESCE(status,'') || '|' || COALESCE(currentTaskId,'') FROM workspaces WHERE workspaceId='$safe_ws_id' LIMIT 1;" 2>/dev/null)" || return 2
+  [ -n "$current_owner" ] || return 2
+  IFS='|' read -r current_status current_task <<< "$current_owner"
+  if [ "$current_status" = "BUSY" ] && [ "$current_task" != "$task_id" ]; then
+    return 1
+  fi
+  if [ "$current_status" != "IDLE" ] && ! { [ "$current_status" = "BUSY" ] && [ "$current_task" = "$task_id" ]; }; then
+    return 2
+  fi
+
   local result
   result="$(sqlite3 "$DB" "BEGIN IMMEDIATE; UPDATE workspaces SET status='BUSY', currentTaskId='$safe_task_id', lastUsedAt=datetime('now') WHERE workspaceId='$safe_ws_id' AND (status='IDLE' OR (status='BUSY' AND currentTaskId='$safe_task_id')); SELECT changes(); COMMIT;" 2>/dev/null)" || return 2
   result="$(printf '%s\n' "$result" | tail -n1)"
   [[ "$result" =~ ^[0-9]+$ ]] || return 2
-  [ "$result" -eq 1 ] || return 1
+  [ "$result" -eq 1 ] && return 0
+
+  # Ownership may have changed between the read and the atomic claim. Treat
+  # only a confirmed BUSY row with a different owner as scheduling contention.
+  current_owner="$(sqlite3 "$DB" "SELECT COALESCE(status,'') || '|' || COALESCE(currentTaskId,'') FROM workspaces WHERE workspaceId='$safe_ws_id' LIMIT 1;" 2>/dev/null)" || return 2
+  [ -n "$current_owner" ] || return 2
+  IFS='|' read -r current_status current_task <<< "$current_owner"
+  if [ "$current_status" = "BUSY" ] && [ "$current_task" != "$task_id" ]; then
+    return 1
+  fi
+  return 2
 }
 
 # Acquire a workspace for a logical context (PR or review thread).
