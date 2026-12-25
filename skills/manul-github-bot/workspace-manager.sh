@@ -249,8 +249,9 @@ workspace_claim_id() {
 #
 # Return codes:
 #   0 = acquired, stdout contains workspaceId
-#   1 = no workspace currently available
-#   2 = context workspace exists but is busy with another task
+#   1 = invalid input or workspace allocation/SQLite/filesystem failure
+#   2 = the requested logical context is owned by another active task
+#   3 = configured task concurrency is full; caller must defer without an infra retry
 workspace_context_acquire() {
   local task_id="$1"
   local context_id="$2"
@@ -304,7 +305,10 @@ workspace_context_acquire() {
     busy_count="$(workspace_busy_count)"
     max_concurrent="${MAX_CONCURRENT_TASKS:-1}"
     if [ "${busy_count:-0}" -ge "${max_concurrent:-1}" ]; then
-      return 1
+      # Saturated capacity is normal scheduler backpressure, not a workspace
+      # provisioning failure. Let the dispatcher requeue without charging the
+      # bounded pre-execution infrastructure-failure budget.
+      return 3
     fi
 
     local new_index ws_id ws_path
