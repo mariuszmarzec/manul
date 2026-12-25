@@ -155,7 +155,7 @@ def publish_due(db: sqlite3.Connection, task_id: str, token: str, interval: int,
     # Recover the ambiguous post-success/process-crash case before creating a
     # comment. The deterministic marker makes retries idempotent.
     lookup = subprocess.run(
-        ["gh", "api", endpoint + "?per_page=100", "--paginate"],
+        ["gh", "api", endpoint + "?per_page=100", "--paginate", "--slurp"],
         text=True, capture_output=True, timeout=45,
     )
     if lookup.returncode != 0:
@@ -163,7 +163,8 @@ def publish_due(db: sqlite3.Connection, task_id: str, token: str, interval: int,
         return False
     marker = f"<!-- manul:progress {task_id} {row['attempt']} {row['eventHash']} -->"
     try:
-        comments = json.loads(lookup.stdout)
+        pages = json.loads(lookup.stdout)
+        comments = [item for page in pages for item in (page if isinstance(page, list) else [])]
         exists = any(marker in str(item.get("body", "")) for item in comments)
     except (json.JSONDecodeError, AttributeError, TypeError):
         print("progress publisher: cannot parse existing comments; failing closed", file=sys.stderr)
