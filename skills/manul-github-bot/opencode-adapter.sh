@@ -1712,7 +1712,7 @@ MANUL_PROGRESS_PROTOCOL
     ProcessRunner_TmpStderr="$CURRENT_RUN_STDERR_FILE"
 
     # Consume the live OpenCode JSONL stream and publish only explicit checkpoints.
-    local progress_watcher_pid=""
+    progress_watcher_pid=""
     if [ -n "${MANUL_TASK_DB:-}" ] && [ -f "$MANUL_SCRIPT_DIR/task-progress-updates.py" ]; then
         python3 "$MANUL_SCRIPT_DIR/task-progress-updates.py" --db "$MANUL_TASK_DB" --task-id "$OPT_TASK_ID" --attempt "$OPT_ATTEMPT" --event-file "$CURRENT_RUN_STDOUT_FILE" --config "$MANUL_CONFIG" --mode "${MANUL_MODE:-bot}" >>"$OPT_STDERR_FILE" 2>&1 &
         progress_watcher_pid=$!
