@@ -186,10 +186,14 @@ def publish_due(db: sqlite3.Connection, task_id: str, token: str, interval: int,
         endpoint = f"repos/{task['repository']}/issues/{task['issueNumber']}/comments"
         # Recover the ambiguous post-success/process-crash case before creating
         # a comment. The deterministic marker makes retries idempotent.
-        lookup = subprocess.run(
-            ["gh", "api", endpoint + "?per_page=100", "--paginate", "--slurp"],
-            text=True, capture_output=True, timeout=45,
-        )
+        try:
+            lookup = subprocess.run(
+                ["gh", "api", endpoint + "?per_page=100", "--paginate", "--slurp"],
+                text=True, capture_output=True, timeout=45,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            print("progress publisher: GitHub comment lookup failed or timed out", file=sys.stderr)
+            return False
         if lookup.returncode != 0:
             print("progress publisher: cannot verify existing comments; failing closed", file=sys.stderr)
             return False
@@ -208,10 +212,14 @@ def publish_due(db: sqlite3.Connection, task_id: str, token: str, interval: int,
             ).fetchone()
             if current is None or current["status"] != "running" or current["claimToken"] != token or current["attempts"] != row["attempt"]:
                 return False
-            result = subprocess.run(
-                ["gh", "api", endpoint, "-f", f"body={body}"],
-                text=True, capture_output=True, timeout=45,
-            )
+            try:
+                result = subprocess.run(
+                    ["gh", "api", endpoint, "-f", f"body={body}"],
+                    text=True, capture_output=True, timeout=45,
+                )
+            except (OSError, subprocess.TimeoutExpired):
+                print("progress publisher: GitHub comment creation failed or timed out", file=sys.stderr)
+                return False
             if result.returncode != 0:
                 print("progress publisher: GitHub comment failed", file=sys.stderr)
                 return False
@@ -289,7 +297,7 @@ def watch(args: argparse.Namespace) -> int:
                             if payload:
                                 store_checkpoint(db, args.task_id, token, args.attempt, payload)
             publish_due(db, args.task_id, token, interval, args.mode)
-            time.sleep(5)
+            time.sleep(30)
     finally:
         db.close()
     return 0
