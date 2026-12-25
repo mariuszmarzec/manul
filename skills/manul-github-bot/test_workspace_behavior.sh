@@ -93,7 +93,7 @@ reset_pool() {
 
 # Self-check: verify test discovery
 self_check() {
-  local expected_tests=32
+  local expected_tests=33
   local actual_tests
   actual_tests=$(grep -Ec "^test_[a-zA-Z0-9_]+\(\)[[:space:]]*(\{|\()" "$0" 2>/dev/null || echo 0)
 
@@ -864,6 +864,34 @@ test_workspace_capacity_is_scheduler_backpressure() {
   workspace_release "$active_ws" "task-active"
 }
 run_and_test "Test 30: Workspace capacity exhaustion is deferred, not failed" test_workspace_capacity_is_scheduler_backpressure
+
+
+# Test 31: a SQLite failure while claiming an existing context is not treated
+# as harmless contention; only a successful zero-row claim is deferrable.
+echo ""
+echo "=== Test 31: Workspace claim SQLite failures remain infrastructure errors ==="
+test_workspace_claim_sqlite_failure_is_infrastructure_error() {
+  MAX_CONCURRENT_TASKS=1
+  workspace_pool_init 0 reset
+
+  local ws claim_rc=0 context="conv-repo-issue-103"
+  ws="$(workspace_context_acquire "task-owner" "$context" "" "repo" 103)" || return 1
+  [ -n "$ws" ] || return 1
+
+  sqlite3 "$DB" "CREATE TRIGGER fail_workspace_claim BEFORE UPDATE ON workspaces BEGIN SELECT RAISE(ABORT,'simulated workspace claim database failure'); END;" || return 1
+  workspace_context_acquire "task-contender" "$context" "" "repo" 103 >/dev/null 2>&1 || claim_rc=$?
+  sqlite3 "$DB" "DROP TRIGGER fail_workspace_claim;" || return 1
+  [ "$claim_rc" -eq 1 ] || return 1
+
+  # Once the database failure is removed, an actual ownership conflict must
+  # still be reported as a deferrable logical-context-busy result.
+  claim_rc=0
+  workspace_context_acquire "task-contender" "$context" "" "repo" 103 >/dev/null 2>&1 || claim_rc=$?
+  [ "$claim_rc" -eq 2 ] || return 1
+
+  workspace_release "$ws" "task-owner"
+}
+run_and_test "Test 31: Workspace claim SQLite failures remain infrastructure errors" test_workspace_claim_sqlite_failure_is_infrastructure_error
 
 echo "═══════════════════════════════════════════════════════════════"
 echo "  Results: $PASSED passed, $FAILED failed (out of $TESTS_RUN tests)"
