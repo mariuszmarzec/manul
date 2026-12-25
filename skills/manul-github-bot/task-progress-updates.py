@@ -45,6 +45,13 @@ def connect(path: str) -> sqlite3.Connection:
         )
     """)
     db.execute("CREATE INDEX IF NOT EXISTS idx_task_progress_due ON task_progress_checkpoints(taskId, publishedAt, id)")
+    db.execute("""
+        CREATE TABLE IF NOT EXISTS task_progress_publish_locks (
+            taskId TEXT PRIMARY KEY,
+            claimToken TEXT NOT NULL,
+            acquiredAt TEXT NOT NULL
+        )
+    """)
     db.execute("DELETE FROM task_progress_checkpoints WHERE datetime(createdAt) < datetime('now', '-90 days')")
     db.commit()
     return db
@@ -153,45 +160,73 @@ def publish_due(db: sqlite3.Connection, task_id: str, token: str, interval: int,
     age = (datetime.now(timezone.utc) - datetime.fromisoformat(row["createdAt"])).total_seconds()
     if age < interval * 60:
         return False
-    body = render_report(task, row["attempt"], json.loads(row["payloadJson"]), row["createdAt"], row["eventHash"])
-    endpoint = f"repos/{task['repository']}/issues/{task['issueNumber']}/comments"
-    # Recover the ambiguous post-success/process-crash case before creating a
-    # comment. The deterministic marker makes retries idempotent.
-    lookup = subprocess.run(
-        ["gh", "api", endpoint + "?per_page=100", "--paginate", "--slurp"],
-        text=True, capture_output=True, timeout=45,
+
+    # Serialize publishers across workers/restarts. A bounded stale-lock expiry
+    # recovers from a publisher killed while talking to GitHub.
+    db.execute("BEGIN IMMEDIATE")
+    db.execute("DELETE FROM task_progress_publish_locks WHERE datetime(acquiredAt) < datetime('now', '-10 minutes')")
+    lock = db.execute(
+        "INSERT OR IGNORE INTO task_progress_publish_locks(taskId,claimToken,acquiredAt) VALUES(?,?,?)",
+        (task_id, token, utc_now()),
     )
-    if lookup.returncode != 0:
-        print("progress publisher: cannot verify existing comments; failing closed", file=sys.stderr)
+    db.commit()
+    if lock.rowcount != 1:
         return False
-    marker = f"<!-- manul:progress {task_id} {row['attempt']} {row['eventHash']} -->"
+
     try:
-        pages = json.loads(lookup.stdout)
-        comments = [item for page in pages for item in (page if isinstance(page, list) else [])]
-        exists = any(marker in str(item.get("body", "")) for item in comments)
-    except (json.JSONDecodeError, AttributeError, TypeError):
-        print("progress publisher: cannot parse existing comments; failing closed", file=sys.stderr)
-        return False
-    if not exists:
+        # Revalidate ownership after acquiring the publisher lock.
         current = db.execute(
             "SELECT status, claimToken, attempts FROM processed_comments WHERE commentId=?",
             (task_id,),
         ).fetchone()
         if current is None or current["status"] != "running" or current["claimToken"] != token or current["attempts"] != row["attempt"]:
             return False
-        result = subprocess.run(
-            ["gh", "api", endpoint, "-f", f"body={body}"],
+
+        body = render_report(task, row["attempt"], json.loads(row["payloadJson"]), row["createdAt"], row["eventHash"])
+        endpoint = f"repos/{task['repository']}/issues/{task['issueNumber']}/comments"
+        # Recover the ambiguous post-success/process-crash case before creating
+        # a comment. The deterministic marker makes retries idempotent.
+        lookup = subprocess.run(
+            ["gh", "api", endpoint + "?per_page=100", "--paginate", "--slurp"],
             text=True, capture_output=True, timeout=45,
         )
-        if result.returncode != 0:
-            print("progress publisher: GitHub comment failed", file=sys.stderr)
+        if lookup.returncode != 0:
+            print("progress publisher: cannot verify existing comments; failing closed", file=sys.stderr)
             return False
-    db.execute(
-        "UPDATE task_progress_checkpoints SET publishedAt=? WHERE id=? AND publishedAt IS NULL",
-        (utc_now(), row["id"]),
-    )
-    db.commit()
-    return True
+        marker = f"<!-- manul:progress {task_id} {row['attempt']} {row['eventHash']} -->"
+        try:
+            pages = json.loads(lookup.stdout)
+            comments = [item for page in pages for item in (page if isinstance(page, list) else [])]
+            exists = any(marker in str(item.get("body", "")) for item in comments)
+        except (json.JSONDecodeError, AttributeError, TypeError):
+            print("progress publisher: cannot parse existing comments; failing closed", file=sys.stderr)
+            return False
+        if not exists:
+            current = db.execute(
+                "SELECT status, claimToken, attempts FROM processed_comments WHERE commentId=?",
+                (task_id,),
+            ).fetchone()
+            if current is None or current["status"] != "running" or current["claimToken"] != token or current["attempts"] != row["attempt"]:
+                return False
+            result = subprocess.run(
+                ["gh", "api", endpoint, "-f", f"body={body}"],
+                text=True, capture_output=True, timeout=45,
+            )
+            if result.returncode != 0:
+                print("progress publisher: GitHub comment failed", file=sys.stderr)
+                return False
+        db.execute(
+            "UPDATE task_progress_checkpoints SET publishedAt=? WHERE id=? AND publishedAt IS NULL",
+            (utc_now(), row["id"]),
+        )
+        db.commit()
+        return True
+    finally:
+        db.execute(
+            "DELETE FROM task_progress_publish_locks WHERE taskId=? AND claimToken=?",
+            (task_id, token),
+        )
+        db.commit()
 
 
 def watch(args: argparse.Namespace) -> int:
