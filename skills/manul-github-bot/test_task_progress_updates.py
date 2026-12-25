@@ -16,7 +16,7 @@ class TaskProgressUpdatesTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.db_path = str(Path(self.temp.name) / "manul.db")
-        self.db = sqlite3.connect(self.db_path)
+        self.db = module.connect(self.db_path)
         self.db.row_factory = sqlite3.Row
         self.db.execute("""
             CREATE TABLE processed_comments(
