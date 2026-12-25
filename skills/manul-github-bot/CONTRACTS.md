@@ -1338,7 +1338,7 @@ Progress updates are opt-in per task-source adapter through
   configured interval. It does not infer progress from heartbeat, lease,
   elapsed time, tool activity, or a generated summary. No checkpoint means
   no mid-work comment.
-- Publication uses a deterministic marker and verifies existing issue
+- Publication uses a deterministic marker, a SQLite publisher lock and verifies existing issue
   comments before retrying an ambiguous post. Human mode remains silent.
 - These updates are independent of heartbeat, lease renewal, recovery, task
   completion and the final result-delivery path.
