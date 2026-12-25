@@ -241,10 +241,10 @@ workspace_claim_id() {
   current_owner="$(sqlite3 "$DB" "SELECT COALESCE(status,'') || '|' || COALESCE(currentTaskId,'') FROM workspaces WHERE workspaceId='$safe_ws_id' LIMIT 1;" 2>/dev/null)" || return 2
   [ -n "$current_owner" ] || return 2
   IFS='|' read -r current_status current_task <<< "$current_owner"
-  if [ "$current_status" = "BUSY" ] && [ "$current_task" != "$task_id" ]; then
-    return 1
-  fi
-  if [ "$current_status" != "IDLE" ] && ! { [ "$current_status" = "BUSY" ] && [ "$current_task" = "$task_id" ]; }; then
+  if [ "$current_status" = "BUSY" ]; then
+    [ -n "$current_task" ] || return 2
+    [ "$current_task" = "$task_id" ] || return 1
+  elif [ "$current_status" != "IDLE" ]; then
     return 2
   fi
 
@@ -259,8 +259,9 @@ workspace_claim_id() {
   current_owner="$(sqlite3 "$DB" "SELECT COALESCE(status,'') || '|' || COALESCE(currentTaskId,'') FROM workspaces WHERE workspaceId='$safe_ws_id' LIMIT 1;" 2>/dev/null)" || return 2
   [ -n "$current_owner" ] || return 2
   IFS='|' read -r current_status current_task <<< "$current_owner"
-  if [ "$current_status" = "BUSY" ] && [ "$current_task" != "$task_id" ]; then
-    return 1
+  if [ "$current_status" = "BUSY" ]; then
+    [ -n "$current_task" ] || return 2
+    [ "$current_task" = "$task_id" ] || return 1
   fi
   return 2
 }
