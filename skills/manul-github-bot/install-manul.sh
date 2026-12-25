@@ -488,7 +488,21 @@ if ! cmp -s "$ZSHRC" "$ZSHRC_TMP"; then
 fi
 rm -f "$ZSHRC_TMP"
 
-if grep -Fq "$MANUL_SHELL_LINE" "$ZSHRC"; then
+manul_zsh_integration_is_active() {
+    awk -v expected="$MANUL_SHELL_LINE" '
+      {
+        trimmed=$0
+        sub(/^[[:space:]]*/, "", trimmed)
+        if (trimmed !~ /^#/ && index($0, expected) > 0) found=1
+      }
+      END { exit(found ? 0 : 1) }
+    ' "$ZSHRC"
+}
+
+# A commented-out line is not an installed integration. In particular, a
+# prior total-prune leaves a reversible commented history/disabled marker; do
+# not mistake that text for an active shell function definition.
+if manul_zsh_integration_is_active; then
     echo "[6/7] Manul zsh integration already installed"
 else
     echo >> "$ZSHRC"
@@ -525,10 +539,10 @@ for data_path in "$RUNTIME_DIR/config.json" "$RUNTIME_DIR/state/manul.db" "$RUNT
     fi
 done
 
-if grep -Fq "$MANUL_SHELL_LINE" "$ZSHRC"; then
-    echo "OK zsh integration present"
+if manul_zsh_integration_is_active; then
+    echo "OK active zsh integration present"
 else
-    echo "FAIL zsh integration missing from $ZSHRC" >&2
+    echo "FAIL active zsh integration missing from $ZSHRC" >&2
     VERIFY_OK=false
 fi
 
@@ -542,6 +556,20 @@ fi
 echo
 if $VERIFY_OK; then
     record_deployed_source || fail "Could not record the deployed Manul source in system_updates"
+
+    # A successful explicit install is the supported way to re-enable a runtime
+    # after manul-total-prune.sh. Remove only the regular marker created by that
+    # tool; never follow or remove a symlink supplied by the operator.
+    if [ "$RUNTIME_DIR" = "$HOME/.manul" ] && [ "$MANUL_INSTANCE_NAME" = "manul" ]; then
+        DISABLED_MARKER="$HOME/.manul.disabled"
+        if [ -e "$DISABLED_MARKER" ] || [ -L "$DISABLED_MARKER" ]; then
+            [ -f "$DISABLED_MARKER" ] && [ ! -L "$DISABLED_MARKER" ] || \
+                fail "Manul disabled marker is not a regular file: $DISABLED_MARKER"
+            rm -f -- "$DISABLED_MARKER" || fail "Could not remove Manul disabled marker"
+            echo "Default Manul shell/CLI re-enabled (disabled marker removed)"
+        fi
+    fi
+
     echo "=== Install Complete ==="
     echo "Runtime:    $RUNTIME_DIR"
     echo "Canonical:  $CANONICAL_DIR"

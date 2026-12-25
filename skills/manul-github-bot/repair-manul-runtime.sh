@@ -63,6 +63,18 @@ fail() {
     exit 1
 }
 
+# A total prune deliberately destroys the default runtime. Block implicit
+# self-repair even when an already-open shell still has an older
+# manul-ensure-runtime function loaded. An operator may still restore a known
+# backup explicitly with --source-db; the marker is cleared only after that
+# recovery has completed successfully.
+DISABLED_MARKER="$HOME/.manul.disabled"
+if [[ "$RUNTIME_DIR" == "$HOME/.manul" ]] &&
+   { [[ -e "$DISABLED_MARKER" ]] || [[ -L "$DISABLED_MARKER" ]]; } &&
+   [[ -z "$SOURCE_DB" ]]; then
+    fail "Default Manul runtime was intentionally pruned; refusing implicit repair. Use install-manul.sh --init-state for a fresh runtime or pass --source-db for an explicit backup restore."
+fi
+
 if [ ! -d "$CANONICAL_DIR" ]; then
     fail "Canonical Manul directory does not exist: $CANONICAL_DIR"
 fi
@@ -260,6 +272,13 @@ fi
 
 echo "  Required tables present: $REQUIRED_TABLES"
 echo
+if [[ "$RUNTIME_DIR" == "$HOME/.manul" && -n "$SOURCE_DB" ]] &&
+   { [[ -e "$DISABLED_MARKER" ]] || [[ -L "$DISABLED_MARKER" ]]; }; then
+    [[ -f "$DISABLED_MARKER" && ! -L "$DISABLED_MARKER" ]] || fail "Manul disabled marker is not a regular file: $DISABLED_MARKER"
+    rm -f -- "$DISABLED_MARKER" || fail "Could not remove Manul disabled marker after explicit backup recovery"
+    echo "  Disabled marker removed after explicit backup recovery"
+fi
+
 echo "=== Repair Complete ==="
 echo "Start daemon with:"
 echo "  setsid $RUNTIME_DIR/manul-daemon.sh start >/dev/null 2>&1 &"

@@ -86,11 +86,13 @@ bash "$HOME/.manul-repo/skills/manul-github-bot/manul-total-prune.sh"
 
 The script stops automation first, verifies the daemon/watchdog state, and
 refuses to delete quarantined workspaces unless OpenCode confirms their
-sessions are inactive. It then preserves only `~/.manul/config.json` and
-`~/.manul/.env`, and removes `~/.manul-archive-*` snapshots. This is
-irreversible. It affects only the default `~/.manul` runtime: named
-instances, the shared source checkout, `~/.zshrc`, and global OpenCode
-configuration are left untouched. See
+sessions are inactive. It preserves `~/.manul/config.json` and `~/.manul/.env`, creates
+`~/.manul.disabled` so CLI calls fail closed rather than trying to self-repair,
+and leaves `~/.manul-archive-*` recovery snapshots intact. This is
+irreversible for the active runtime. It affects only the default `~/.manul`
+runtime: named instances, the shared source checkout, `~/.zshrc`, and global
+OpenCode configuration are left untouched. A successful explicit installer
+run removes the disabled marker only after runtime verification. See
 [`MANUL_TOTAL_PRUNE.md`](skills/manul-github-bot/MANUL_TOTAL_PRUNE.md)
 for the full scope and safety checks.
 
