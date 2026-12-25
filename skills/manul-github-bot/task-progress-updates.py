@@ -118,9 +118,10 @@ def store_checkpoint(db: sqlite3.Connection, task_id: str, token: str, attempt: 
     return cur.rowcount == 1
 
 
-def render_report(task: sqlite3.Row, attempt: int, payload: dict, timestamp: str) -> str:
+def render_report(task: sqlite3.Row, attempt: int, payload: dict, timestamp: str, event_hash: str) -> str:
     labels = {"completed": "Completed", "doing": "In progress", "blockers": "Blockers", "next": "Next"}
-    lines = ["### Manul progress update", "", f"**Attempt:** {attempt}", f"**Checkpoint:** {timestamp}"]
+    marker = f"<!-- manul:progress {task['commentId']} {attempt} {event_hash} -->"
+    lines = [marker, "### Manul progress update", "", f"**Attempt:** {attempt}", f"**Checkpoint:** {timestamp}"]
     for key in FIELDS:
         value = payload.get(key, "")
         if value:
@@ -140,7 +141,7 @@ def publish_due(db: sqlite3.Connection, task_id: str, token: str, interval: int,
     if task is None or task["status"] != "running" or task["claimToken"] != token or task["sourceType"] != "github_issues":
         return False
     row = db.execute(
-        "SELECT id, attempt, payloadJson, createdAt FROM task_progress_checkpoints "
+        "SELECT id, attempt, eventHash, payloadJson, createdAt FROM task_progress_checkpoints "
         "WHERE taskId=? AND claimToken=? AND publishedAt IS NULL ORDER BY id DESC LIMIT 1",
         (task_id, token),
     ).fetchone()
@@ -149,15 +150,38 @@ def publish_due(db: sqlite3.Connection, task_id: str, token: str, interval: int,
     age = (datetime.now(timezone.utc) - datetime.fromisoformat(row["createdAt"])).total_seconds()
     if age < interval * 60:
         return False
-    body = render_report(task, row["attempt"], json.loads(row["payloadJson"]), row["createdAt"])
+    body = render_report(task, row["attempt"], json.loads(row["payloadJson"]), row["createdAt"], row["eventHash"])
     endpoint = f"repos/{task['repository']}/issues/{task['issueNumber']}/comments"
-    result = subprocess.run(
-        ["gh", "api", endpoint, "-f", f"body={body}"],
+    # Recover the ambiguous post-success/process-crash case before creating a
+    # comment. The deterministic marker makes retries idempotent.
+    lookup = subprocess.run(
+        ["gh", "api", endpoint + "?per_page=100", "--paginate"],
         text=True, capture_output=True, timeout=45,
     )
-    if result.returncode != 0:
-        print("progress publisher: GitHub comment failed", file=sys.stderr)
+    if lookup.returncode != 0:
+        print("progress publisher: cannot verify existing comments; failing closed", file=sys.stderr)
         return False
+    marker = f"<!-- manul:progress {task_id} {row['attempt']} {row['eventHash']} -->"
+    try:
+        comments = json.loads(lookup.stdout)
+        exists = any(marker in str(item.get("body", "")) for item in comments)
+    except (json.JSONDecodeError, AttributeError, TypeError):
+        print("progress publisher: cannot parse existing comments; failing closed", file=sys.stderr)
+        return False
+    if not exists:
+        current = db.execute(
+            "SELECT status, claimToken, attempts FROM processed_comments WHERE commentId=?",
+            (task_id,),
+        ).fetchone()
+        if current is None or current["status"] != "running" or current["claimToken"] != token or current["attempts"] != row["attempt"]:
+            return False
+        result = subprocess.run(
+            ["gh", "api", endpoint, "-f", f"body={body}"],
+            text=True, capture_output=True, timeout=45,
+        )
+        if result.returncode != 0:
+            print("progress publisher: GitHub comment failed", file=sys.stderr)
+            return False
     db.execute(
         "UPDATE task_progress_checkpoints SET publishedAt=? WHERE id=? AND publishedAt IS NULL",
         (utc_now(), row["id"]),
