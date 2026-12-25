@@ -98,6 +98,7 @@ OPENCLAW_AGENT_ID="main"
 ROLE_BODY_FILE=""
 ROLE_PROMPT_FILE=""
 PROGRESS_PROMPT_FILE=""
+trap 'rm -f -- "$ROLE_BODY_FILE" "$ROLE_PROMPT_FILE" "$PROGRESS_PROMPT_FILE"' EXIT HUP INT TERM
 if [ -n "$OPT_AGENT" ] && [ "$OPT_AGENT" != "main" ]; then
     if [[ ! "$OPT_AGENT" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
         jq -cn --arg taskId "$OPT_TASK_ID" --arg role "$OPT_AGENT" \
