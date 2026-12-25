@@ -847,8 +847,10 @@ test_workspace_capacity_is_scheduler_backpressure() {
   [[ "$defer_block" != *"preExecutionFailures"* ]] || return 1
 
   # A real filesystem provisioning failure must retain the infrastructure
-  # error result instead of being mistaken for capacity backpressure.
-  workspace_release "$active_ws" "task-active" || return 1
+  # error result instead of being mistaken for capacity backpressure. Keep the
+  # first workspace BUSY, raise capacity to two, and force allocation of a
+  # second workspace below a path that is deliberately a regular file.
+  MAX_CONCURRENT_TASKS=2
   local saved_workspace_root="$WORKSPACES_DIR"
   local blocked_workspace_root="$MANUL_DIR/workspace-root-is-a-file"
   local provision_rc=0
@@ -858,6 +860,8 @@ test_workspace_capacity_is_scheduler_backpressure() {
   WORKSPACES_DIR="$saved_workspace_root"
   rm -f "$blocked_workspace_root"
   [ "$provision_rc" -eq 1 ] || return 1
+  [ "$(sqlite3 "$DB" "SELECT currentTaskId FROM workspaces WHERE workspaceId='$active_ws';")" = "task-active" ] || return 1
+  workspace_release "$active_ws" "task-active"
 }
 run_and_test "Test 30: Workspace capacity exhaustion is deferred, not failed" test_workspace_capacity_is_scheduler_backpressure
 
