@@ -94,6 +94,10 @@ PR_RESULT="$(ProcessRunner.run --timeout "$AGENT_TIMEOUT" --idle-timeout "$AGENT
   if [ -n "$MANUL_CLAUDE_MODEL" ]; then set -- "$@" --model "$MANUL_CLAUDE_MODEL"; fi
   exec "$@" < "$MANUL_PROMPT_FILE"
 ' manul-claude-code "$CLAUDE_BIN")"
+if [ -n "$progress_watcher_pid" ]; then
+  kill "$progress_watcher_pid" 2>/dev/null || true
+  wait "$progress_watcher_pid" 2>/dev/null || true
+fi
 PR_HEADER="$(printf '%s\n' "$PR_RESULT" | head -1)"
 PR_RC="$(printf '%s' "$PR_HEADER" | cut -d'|' -f1)"; PR_DURATION="$(printf '%s' "$PR_HEADER" | cut -d'|' -f2)"
 PR_TIMED_OUT="$(printf '%s' "$PR_HEADER" | cut -d'|' -f4)"; PR_TIMEOUT_REASON="$(printf '%s' "$PR_HEADER" | cut -d'|' -f5)"
