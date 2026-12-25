@@ -193,7 +193,6 @@ log "starting task=$OPT_TASK_ID session=$SESSION_KEY timeout=${OPENCLAW_AGENT_TI
 # Each attempt owns a fresh output stream; never replay prior-attempt text as
 # a new checkpoint.
 : > "$OPT_STDOUT_FILE"
-: > "$OPT_STDERR_FILE"
 ProcessRunner_TmpStdout="$OPT_STDOUT_FILE"
 ProcessRunner_TmpStderr="$OPT_STDERR_FILE"
 
