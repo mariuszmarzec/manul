@@ -894,6 +894,13 @@ test_workspace_claim_sqlite_failure_is_infrastructure_error() {
   workspace_context_acquire "task-contender" "$context" "" "repo" 103 >/dev/null 2>&1 || claim_rc=$?
   [ "$claim_rc" -eq 2 ] || return 1
 
+  # BUSY without an owner is inconsistent state, not a valid contention lock.
+  sqlite3 "$DB" "UPDATE workspaces SET currentTaskId=NULL WHERE workspaceId='$ws';" || return 1
+  claim_rc=0
+  workspace_context_acquire "task-contender" "$context" "" "repo" 103 >/dev/null 2>&1 || claim_rc=$?
+  [ "$claim_rc" -eq 1 ] || return 1
+  sqlite3 "$DB" "UPDATE workspaces SET currentTaskId='task-owner' WHERE workspaceId='$ws';" || return 1
+
   # A context mapping whose workspace row vanished is broken state, not a
   # live owner conflict; route it through bounded infrastructure recovery.
   local orphan_context="conv-repo-issue-104"
