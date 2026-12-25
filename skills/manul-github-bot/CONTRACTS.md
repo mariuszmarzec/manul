@@ -1318,3 +1318,27 @@ reporting explicitly when artifacts are unavailable.
 - The report must not claim duplicate execution, a regression, or a root cause
   without explicit supporting evidence. Current task rows and retained logs
   are partial operational evidence, not a complete immutable event history.
+
+
+## Agent progress updates
+
+Progress updates are opt-in per task-source adapter through
+`taskSources[].progressUpdates`:
+
+- GitHub Issues defaults to enabled with a 30-minute interval.
+- Todo and Jira adapters default to disabled.
+- Any explicitly configured adapter can override `enabled` and
+  `intervalMinutes`; unconfigured/future adapters default to disabled.
+- The runtime prompt asks for factual `MANUL_PROGRESS: {...}` checkpoint
+  lines containing `completed`, `doing`, `blockers`, and `next`.
+- Runtime watchers consume live adapter output and persist checkpoints in
+  `task_progress_checkpoints`, scoped to the current task claim token and
+  attempt. Duplicate payloads are ignored; secret-like values are redacted.
+- The publisher posts only an explicit checkpoint that has reached the
+  configured interval. It does not infer progress from heartbeat, lease,
+  elapsed time, tool activity, or a generated summary. No checkpoint means
+  no mid-work comment.
+- Publication uses a deterministic marker, a SQLite publisher lock and verifies existing issue
+  comments before retrying an ambiguous post. Human mode remains silent.
+- These updates are independent of heartbeat, lease renewal, recovery, task
+  completion and the final result-delivery path.

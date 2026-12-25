@@ -75,6 +75,7 @@ SCRIPTS=(
     "team-policy.py"
     "team-coordinator.py"
     "workflow-state.py"
+    "task-progress-updates.py"
     "manul-conversation-linker.sh"
     "manul-conversation.sh"
     "manul-daemon.sh"

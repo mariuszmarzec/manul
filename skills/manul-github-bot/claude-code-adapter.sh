@@ -49,7 +49,16 @@ RAW_STDOUT_FILE="$(manul_task_file_path "$LOG_DIR" "$OPT_TASK_ID" "attempt-$OPT_
 RAW_STDERR_FILE="$(manul_task_file_path "$LOG_DIR" "$OPT_TASK_ID" "attempt-$OPT_ATTEMPT.claude-code.stderr")"
 CURRENT_PROMPT_FILE="$(manul_task_file_path "$LOG_DIR" "$OPT_TASK_ID" "attempt-$OPT_ATTEMPT.claude-code.prompt")"
 ROLE_BODY_FILE="$(manul_task_file_path "$LOG_DIR" "$OPT_TASK_ID" "attempt-$OPT_ATTEMPT.claude-code.role")"
-trap 'rm -f -- "$ROLE_BODY_FILE"' EXIT HUP INT TERM
+progress_watcher_pid=""
+cleanup_claude_code_adapter() {
+  if [ -n "${progress_watcher_pid:-}" ]; then
+    kill "$progress_watcher_pid" 2>/dev/null || true
+    wait "$progress_watcher_pid" 2>/dev/null || true
+    progress_watcher_pid=""
+  fi
+  rm -f -- "$ROLE_BODY_FILE"
+}
+trap cleanup_claude_code_adapter EXIT HUP INT TERM
 if [ -n "$OPT_AGENT" ]; then
   ROLE_DIR="$MANUL_AGENT_DEFINITIONS_DIR"; [ -n "$ROLE_DIR" ] || ROLE_DIR="$HOME/.agents/agents"
   ROLE_FILE="$ROLE_DIR/$OPT_AGENT.md"
@@ -64,11 +73,25 @@ else
   cp -- "$OPT_PROMPT" "$CURRENT_PROMPT_FILE" || fail 1 "Could not stage task prompt"
 fi
 
+if [ "${MANUL_TASK_EXECUTION_KIND:-repository}" = "repository" ]; then
+  {
+    printf '\n\n%s\n' '## Manul progress checkpoints'
+    printf '%s\n' 'At meaningful work milestones, emit one standalone line exactly as:'
+    printf '%s\n' 'MANUL_PROGRESS: {"completed":"...","doing":"...","blockers":"...","next":"..."}'
+    printf '%s\n' 'Use concise factual statements based only on work actually performed. Empty strings mean unknown/not applicable. Do not emit routine updates, invent progress, or treat heartbeat/elapsed time as progress. Emit a new checkpoint after a substantial milestone or material blocker.'
+  } >> "$CURRENT_PROMPT_FILE"
+fi
+
 : > "$RAW_STDOUT_FILE"; : > "$RAW_STDERR_FILE"
 ProcessRunner_TmpStdout="$RAW_STDOUT_FILE"; ProcessRunner_TmpStderr="$RAW_STDERR_FILE"
 printf '[%s] claude-code-adapter: task=%s attempt=%s session=%s role=%s binary=%s permission_mode=acceptEdits\n' "$(date -Is)" "$OPT_TASK_ID" "$OPT_ATTEMPT" "${OPT_SESSION_ID:-new}" "${OPT_AGENT:-automatic}" "$CLAUDE_BIN" >> "$OPT_STDERR_FILE"
 CLAUDE_OPERATOR_QUERY=false
 if [ "${MANUL_TASK_EXECUTION_KIND:-repository}" = "operator_query" ]; then CLAUDE_OPERATOR_QUERY=true; fi
+progress_watcher_pid=""
+if [ "${MANUL_TASK_EXECUTION_KIND:-repository}" = "repository" ] && [ -n "${MANUL_TASK_DB:-}" ] && [ -f "$MANUL_SCRIPT_DIR/task-progress-updates.py" ]; then
+  python3 "$MANUL_SCRIPT_DIR/task-progress-updates.py" --db "$MANUL_TASK_DB" --task-id "$OPT_TASK_ID" --attempt "$OPT_ATTEMPT" --event-file "$RAW_STDOUT_FILE" --config "$MANUL_CONFIG" --mode "${MANUL_MODE:-bot}" >>"$OPT_STDERR_FILE" 2>&1 &
+  progress_watcher_pid=$!
+fi
 PR_RESULT="$(ProcessRunner.run --timeout "$AGENT_TIMEOUT" --idle-timeout "$AGENT_IDLE_TIMEOUT" --idle-jsonl-file "$RAW_STDOUT_FILE" --idle-tool-timeout "$AGENT_TOOL_IDLE_TIMEOUT" --pid-file "$(manul_task_file_path "$MANUL_TASKS_DIR" "$OPT_TASK_ID" "runtime.pid")" --cwd "$OPT_WORKSPACE" --env "MANUL_PROMPT_FILE=$CURRENT_PROMPT_FILE" --env "MANUL_SESSION_ID=$OPT_SESSION_ID" --env "MANUL_CLAUDE_MODEL=$CLAUDE_MODEL" --env "MANUL_CLAUDE_OPERATOR_QUERY=$CLAUDE_OPERATOR_QUERY" -- bash -c '
   bin="$1"
   if [ "$MANUL_CLAUDE_OPERATOR_QUERY" = "true" ]; then
@@ -80,6 +103,11 @@ PR_RESULT="$(ProcessRunner.run --timeout "$AGENT_TIMEOUT" --idle-timeout "$AGENT
   if [ -n "$MANUL_CLAUDE_MODEL" ]; then set -- "$@" --model "$MANUL_CLAUDE_MODEL"; fi
   exec "$@" < "$MANUL_PROMPT_FILE"
 ' manul-claude-code "$CLAUDE_BIN")"
+if [ -n "$progress_watcher_pid" ]; then
+  kill "$progress_watcher_pid" 2>/dev/null || true
+  wait "$progress_watcher_pid" 2>/dev/null || true
+  progress_watcher_pid=""
+fi
 PR_HEADER="$(printf '%s\n' "$PR_RESULT" | head -1)"
 PR_RC="$(printf '%s' "$PR_HEADER" | cut -d'|' -f1)"; PR_DURATION="$(printf '%s' "$PR_HEADER" | cut -d'|' -f2)"
 PR_TIMED_OUT="$(printf '%s' "$PR_HEADER" | cut -d'|' -f4)"; PR_TIMEOUT_REASON="$(printf '%s' "$PR_HEADER" | cut -d'|' -f5)"

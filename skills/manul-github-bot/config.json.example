@@ -37,11 +37,13 @@
   "taskSources": [
     {
       "type": "github_issues",
-      "enabled": true
+      "enabled": true,
+      "progressUpdates": { "enabled": true, "intervalMinutes": 30 }
     },
     {
       "type": "jira_tasks",
       "enabled": false,
+      "progressUpdates": { "enabled": false, "intervalMinutes": 30 },
       "baseUrl": "https://your-domain.atlassian.net",
       "repository": "mariuszmarzec/your-repo",
       "userEnv": "MANUL_JIRA_USER",
@@ -52,11 +54,13 @@
     {
       "type": "todo_local_mcp",
       "enabled": false,
+      "progressUpdates": { "enabled": false, "intervalMinutes": 30 },
       "url": "http://127.0.0.1:8765/mcp"
     },
     {
       "type": "todo_remote_mcp",
       "enabled": false,
+      "progressUpdates": { "enabled": false, "intervalMinutes": 30 },
       "url": "{env:FITEO_BASE_URL}/mcp",
       "tokenEnv": "FITEO_MANUL_PAT",
       "manulUserIdEnv": "MANUL_USER_ID",
