@@ -234,6 +234,11 @@ PY
 # through OPENCODE_CONFIG_CONTENT and never rewrites operator-owned files.
 OPENCODE_TASK_CONFIG_DIR="$(mktemp -d "${TMPDIR:-/tmp}/manul-opencode-config.XXXXXX")" || exit 1
 cleanup_opencode_task_config() {
+    if [ -n "${progress_watcher_pid:-}" ]; then
+        kill "$progress_watcher_pid" 2>/dev/null || true
+        wait "$progress_watcher_pid" 2>/dev/null || true
+        progress_watcher_pid=""
+    fi
     if [ -n "${OPENCODE_TASK_CONFIG_DIR:-}" ]; then
         rm -rf -- "$OPENCODE_TASK_CONFIG_DIR"
         OPENCODE_TASK_CONFIG_DIR=""
