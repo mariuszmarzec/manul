@@ -1193,8 +1193,8 @@ ok "Preserved DB retains all required tables"
 # ── Test 15-20: canonical installer lifecycle ────────────────────────────────
 echo
 echo "Test 15-20: Canonical installer lifecycle"
-INSTALL_ROOT="$INSTALL_HOME/.manul"
 INSTALL_HOME="$TMPROOT/install-home"
+INSTALL_ROOT="$INSTALL_HOME/.manul"
 FAKE_BIN="$TMPROOT/fake-bin"
 mkdir -p "$INSTALL_HOME" "$FAKE_BIN"
 # Simulate a stale Manul shell entry from a previous skill checkout plus
