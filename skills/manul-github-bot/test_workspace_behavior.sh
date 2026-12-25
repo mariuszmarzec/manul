@@ -839,7 +839,7 @@ test_workspace_capacity_is_scheduler_backpressure() {
   [ "$(sqlite3 "$DB" "SELECT COUNT(*) FROM workspace_contexts WHERE contextId='conv-repo-issue-101';")" = "0" ] || return 1
 
   local defer_block
-  defer_block="$(sed -n '/if \[ "$workspace_acquire_rc" -eq 2 \] || \[ "$workspace_acquire_rc" -eq 3 \]; then/,/if \[ -z "$WORKSPACE_ID" \]; then/p' "$SCRIPT_DIR/manul-daemon.sh")"
+  defer_block="$(sed -n '/if \[ "$workspace_acquire_rc" -eq 2 \] || \[ "$workspace_acquire_rc" -eq 3 \]; then/,/if \[ -z "$WORKSPACE_ID" \]; then/p' "$_script_dir/manul-daemon.sh")"
   [[ "$defer_block" == *'lc_log "WORKSPACE_CAPACITY_BUSY"'* ]] || return 1
   [[ "$defer_block" == *"status='queued'"* ]] || return 1
   [[ "$defer_block" == *"attempts=CASE WHEN attempts>0 THEN attempts-1 ELSE 0 END"* ]] || return 1
