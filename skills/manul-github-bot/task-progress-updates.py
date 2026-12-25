@@ -203,7 +203,7 @@ def watch(args: argparse.Namespace) -> int:
             return 0
         offset = 0
         pending = ""
-        while Path(args.event_file).exists():
+        while True:
             current = db.execute(
                 "SELECT status, claimToken, attempts FROM processed_comments WHERE commentId=?",
                 (args.task_id,),
