@@ -45,6 +45,7 @@ def connect(path: str) -> sqlite3.Connection:
         )
     """)
     db.execute("CREATE INDEX IF NOT EXISTS idx_task_progress_due ON task_progress_checkpoints(taskId, publishedAt, id)")
+    db.execute("DELETE FROM task_progress_checkpoints WHERE datetime(createdAt) < datetime('now', '-90 days')")
     db.commit()
     return db
 
@@ -230,9 +231,18 @@ def watch(args: argparse.Namespace) -> int:
                             event = json.loads(line)
                         except json.JSONDecodeError:
                             continue
-                        if event.get("type") != "text":
+                        event_type = event.get("type")
+                        if event_type == "text":
+                            text = event.get("part", {}).get("text", event.get("text", ""))
+                        elif event_type == "item.completed" and event.get("item", {}).get("type") == "agent_message":
+                            text = event.get("item", {}).get("text", "")
+                        elif event_type == "assistant":
+                            text = "\\n".join(
+                                part.get("text", "") for part in event.get("message", {}).get("content", [])
+                                if isinstance(part, dict) and part.get("type") == "text"
+                            )
+                        else:
                             continue
-                        text = event.get("part", {}).get("text", event.get("text", ""))
                     if not isinstance(text, str):
                         continue
                     for candidate in text.splitlines():
