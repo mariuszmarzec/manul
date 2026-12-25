@@ -93,7 +93,7 @@ reset_pool() {
 
 # Self-check: verify test discovery
 self_check() {
-  local expected_tests=31
+  local expected_tests=32
   local actual_tests
   actual_tests=$(grep -Ec "^test_[a-zA-Z0-9_]+\(\)[[:space:]]*(\{|\()" "$0" 2>/dev/null || echo 0)
 
@@ -818,6 +818,37 @@ test_stale_busy_workspace_is_archived_before_reclaim() {
   [ "$(sqlite3 "$DB" "SELECT status || '|' || currentTaskId FROM workspaces WHERE workspaceId='$ws';")" = "BUSY|task-rebooted" ] || return 1
 }
 run_and_test "Test 29: Stale workspace is archived before reclaim" test_stale_busy_workspace_is_archived_before_reclaim
+
+
+# Test 30: hitting maxConcurrentTasks is scheduling backpressure, not a
+# workspace provisioning failure. The daemon must defer it without infra retries.
+echo ""
+echo "=== Test 30: Workspace capacity exhaustion is deferred ==="
+test_workspace_capacity_is_scheduler_backpressure() {
+  MAX_CONCURRENT_TASKS=1
+  workspace_pool_init 0 reset
+
+  local active_ws waiting_rc=0
+  active_ws="$(workspace_context_acquire "task-active" "conv-repo-issue-100" "" "repo" 100)" || return 1
+  [ -n "$active_ws" ] || return 1
+
+  workspace_context_acquire "task-waiting" "conv-repo-issue-101" "" "repo" 101 >/dev/null 2>&1 || waiting_rc=$?
+  [ "$waiting_rc" -eq 3 ] || return 1
+  [ "$(sqlite3 "$DB" "SELECT COUNT(*) FROM workspaces WHERE status='BUSY';")" = "1" ] || return 1
+  [ "$(sqlite3 "$DB" "SELECT currentTaskId FROM workspaces WHERE workspaceId='$active_ws';")" = "task-active" ] || return 1
+  [ "$(sqlite3 "$DB" "SELECT COUNT(*) FROM workspace_contexts WHERE contextId='conv-repo-issue-101';")" = "0" ] || return 1
+
+  local defer_block
+  defer_block="$(sed -n '/if \[ "$workspace_acquire_rc" -eq 2 \] || \[ "$workspace_acquire_rc" -eq 3 \]; then/,/if \[ -z "$WORKSPACE_ID" \]; then/p' "$SCRIPT_DIR/manul-daemon.sh")"
+  [[ "$defer_block" == *'lc_log "WORKSPACE_CAPACITY_BUSY"'* ]] || return 1
+  [[ "$defer_block" == *"status='queued'"* ]] || return 1
+  [[ "$defer_block" == *"attempts=CASE WHEN attempts>0 THEN attempts-1 ELSE 0 END"* ]] || return 1
+  [[ "$defer_block" != *"handle_pre_execution_failure"* ]] || return 1
+  [[ "$defer_block" != *"preExecutionFailures"* ]] || return 1
+
+  workspace_release "$active_ws" "task-active"
+}
+run_and_test "Test 30: Workspace capacity exhaustion is deferred, not failed" test_workspace_capacity_is_scheduler_backpressure
 
 echo "═══════════════════════════════════════════════════════════════"
 echo "  Results: $PASSED passed, $FAILED failed (out of $TESTS_RUN tests)"
