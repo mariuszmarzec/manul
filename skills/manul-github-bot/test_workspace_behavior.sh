@@ -877,14 +877,19 @@ test_workspace_claim_sqlite_failure_is_infrastructure_error() {
   local ws claim_rc=0 context="conv-repo-issue-103"
   ws="$(workspace_context_acquire "task-owner" "$context" "" "repo" 103)" || return 1
   [ -n "$ws" ] || return 1
+  workspace_release "$ws" "task-owner" || return 1
 
+  # The mapped row is IDLE so the claim reaches the UPDATE statement and the
+  # trigger exercises the database-error path rather than the owner-conflict path.
   sqlite3 "$DB" "CREATE TRIGGER fail_workspace_claim BEFORE UPDATE ON workspaces BEGIN SELECT RAISE(ABORT,'simulated workspace claim database failure'); END;" || return 1
   workspace_context_acquire "task-contender" "$context" "" "repo" 103 >/dev/null 2>&1 || claim_rc=$?
   sqlite3 "$DB" "DROP TRIGGER fail_workspace_claim;" || return 1
   [ "$claim_rc" -eq 1 ] || return 1
 
-  # Once the database failure is removed, an actual ownership conflict must
-  # still be reported as a deferrable logical-context-busy result.
+  # Reclaim the workspace for its owner. A subsequent contender must then be
+  # reported as a deferrable logical-context-busy result.
+  ws="$(workspace_context_acquire "task-owner" "$context" "" "repo" 103)" || return 1
+  [ -n "$ws" ] || return 1
   claim_rc=0
   workspace_context_acquire "task-contender" "$context" "" "repo" 103 >/dev/null 2>&1 || claim_rc=$?
   [ "$claim_rc" -eq 2 ] || return 1
