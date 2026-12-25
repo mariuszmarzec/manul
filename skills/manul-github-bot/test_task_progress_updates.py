@@ -44,6 +44,12 @@ class TaskProgressUpdatesTests(unittest.TestCase):
             {"completed": "Tests passed", "doing": "Reviewing", "blockers": "", "next": ""},
         )
 
+    def test_checkpoint_secret_values_are_redacted(self):
+        payload = module.normalize_checkpoint(
+            '{"completed":"Tests passed","doing":"token=supersecret Authorization: Bearer abc123"}'
+        )
+        self.assertEqual(payload["doing"], "token=[REDACTED] Authorization: Bearer [REDACTED]")
+
     def test_checkpoint_is_bound_to_current_claim_and_attempt(self):
         payload = {"completed": "Tests passed", "doing": "", "blockers": "", "next": ""}
         self.assertTrue(module.store_checkpoint(self.db, "task-1", "claim-a", 2, payload))
