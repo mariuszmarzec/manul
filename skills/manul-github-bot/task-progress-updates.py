@@ -92,8 +92,8 @@ def normalize_checkpoint(raw: str) -> dict | None:
             item = "; ".join(str(x) for x in item[:8])
         if not isinstance(item, str):
             return None
-        item = re.sub(r"(?i)(authorization\\s*[:=]\\s*bearer\\s+)\\S+", r"\\1[REDACTED]", item)
-        item = re.sub(r"(?i)(\\b(?:password|passwd|token|secret|api[_-]?key|access[_-]?key)\\b\\s*[:=]\\s*)[^\\s,;]+", r"\\1[REDACTED]", item)
+        item = re.sub(r"(?i)(authorization *[:=] *bearer +)[^ ,;]+", lambda m: m.group(1) + "[REDACTED]", item)
+        item = re.sub(r"(?i)(password|passwd|token|secret|api[_-]?key|access[_-]?key)( *[:=] *)[^ ,;]+", lambda m: m.group(1) + m.group(2) + "[REDACTED]", item)
         item = re.sub(r"\s+", " ", item).strip()
         if len(item) > 700:
             item = item[:697] + "..."
