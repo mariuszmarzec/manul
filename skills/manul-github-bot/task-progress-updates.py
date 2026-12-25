@@ -222,13 +222,16 @@ def watch(args: argparse.Namespace) -> int:
                 if complete and not complete[-1].endswith(("\n", "\r")):
                     pending = complete.pop()
                 for line in complete:
-                    try:
-                        event = json.loads(line)
-                    except json.JSONDecodeError:
-                        continue
-                    if event.get("type") != "text":
-                        continue
-                    text = event.get("part", {}).get("text", event.get("text", ""))
+                    if args.format == "text":
+                        text = line
+                    else:
+                        try:
+                            event = json.loads(line)
+                        except json.JSONDecodeError:
+                            continue
+                        if event.get("type") != "text":
+                            continue
+                        text = event.get("part", {}).get("text", event.get("text", ""))
                     if not isinstance(text, str):
                         continue
                     for candidate in text.splitlines():
@@ -252,6 +255,7 @@ def main() -> int:
     parser.add_argument("--event-file", required=True)
     parser.add_argument("--config", required=True)
     parser.add_argument("--mode", choices=("bot", "human"), default="bot")
+    parser.add_argument("--format", choices=("jsonl", "text"), default="jsonl")
     args = parser.parse_args()
     return watch(args)
 
