@@ -1333,7 +1333,7 @@ Progress updates are opt-in per task-source adapter through
   lines containing `completed`, `doing`, `blockers`, and `next`.
 - Runtime watchers consume live adapter output and persist checkpoints in
   `task_progress_checkpoints`, scoped to the current task claim token and
-  attempt. Duplicate payloads are ignored.
+  attempt. Duplicate payloads are ignored; secret-like values are redacted.
 - The publisher posts only an explicit checkpoint that has reached the
   configured interval. It does not infer progress from heartbeat, lease,
   elapsed time, tool activity, or a generated summary. No checkpoint means
