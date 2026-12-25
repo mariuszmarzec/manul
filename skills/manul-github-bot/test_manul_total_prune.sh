@@ -26,6 +26,7 @@ make_fixture() {
   mkdir -p "$runtime/state" "$runtime/logs" "$runtime/workspace/demo" "$canonical" "$bin"
   printf '{"fixture":true}\n' > "$runtime/config.json"
   printf 'TOKEN=fixture\n' > "$runtime/.env"
+  printf 'export MANUL_CANONICAL_DIR="%s"; source "%s/manul-shell.zsh"\n' "$canonical" "$canonical" > "$home/.zshrc"
   printf 'runtime-state\n' > "$runtime/logs/lifecycle.log"
   printf 'workspace-data\n' > "$runtime/workspace/demo/data.txt"
   printf 'hidden-state\n' > "$runtime/.hidden-state"
@@ -92,7 +93,7 @@ setup_script_copy() {
   cp "$PRUNE_SCRIPT" "$1/manul-total-prune.sh"
 }
 
-printf '%s\n' 'Test 1: prune preserves config and env, removes runtime and archives'
+printf '%s\n' 'Test 1: prune removes active runtime, preserves config/archive, and disables CLI'
 HOME_OK="$(make_fixture success false)"
 setup_script_copy "$HOME_OK"
 RC="$(run_prune "$HOME_OK")"
@@ -102,8 +103,12 @@ assert_exists 'env preserved' "$HOME_OK/.manul/.env"
 assert_missing 'logs removed' "$HOME_OK/.manul/logs"
 assert_missing 'workspaces removed' "$HOME_OK/.manul/workspace"
 assert_missing 'hidden state removed' "$HOME_OK/.manul/.hidden-state"
-assert_missing 'archive removed' "$HOME_OK/.manul-archive-test"
+assert_exists 'recovery archive preserved' "$HOME_OK/.manul-archive-test/data.txt"
 assert_missing 'enabled marker removed' "$HOME_OK/.manul/.enabled"
+assert_exists 'persistent disabled marker created' "$HOME_OK/.manul.disabled"
+assert_exists 'operator zshrc preserved' "$HOME_OK/.zshrc"
+ZSHRC_EXPECTED="export MANUL_CANONICAL_DIR=\"$HOME_OK/.manul-repo/skills/manul-github-bot\"; source \"$HOME_OK/.manul-repo/skills/manul-github-bot/manul-shell.zsh\""
+assert_eq 'operator zshrc content unchanged' "$ZSHRC_EXPECTED" "$(cat "$HOME_OK/.zshrc")"
 
 printf '\n%s\n' 'Test 2: active quarantined session blocks deletion'
 HOME_ACTIVE="$(make_fixture active true)"
@@ -117,6 +122,7 @@ RC="$(run_prune "$HOME_ACTIVE" OPENCODE_BIN="$HOME_ACTIVE/bin/opencode")"
 assert_eq 'active session aborts' '1' "$RC"
 assert_exists 'workspace retained' "$HOME_ACTIVE/.manul/workspace/demo/data.txt"
 assert_exists 'archive retained' "$HOME_ACTIVE/.manul-archive-test/data.txt"
+assert_missing 'disabled marker not created when session check refuses prune' "$HOME_ACTIVE/.manul.disabled"
 
 printf '\n%s\n' 'Test 3: valid data-map with no quarantined session allows prune'
 HOME_INACTIVE="$(make_fixture inactive true)"
@@ -130,6 +136,8 @@ RC="$(run_prune "$HOME_INACTIVE" OPENCODE_BIN="$HOME_INACTIVE/bin/opencode")"
 assert_eq 'inactive session allows prune' '0' "$RC"
 assert_missing 'workspace removed after inactive verification' "$HOME_INACTIVE/.manul/workspace"
 assert_exists 'config still preserved' "$HOME_INACTIVE/.manul/config.json"
+assert_exists 'disabled marker created after successful prune' "$HOME_INACTIVE/.manul.disabled"
+assert_exists 'recovery archive retained after successful prune' "$HOME_INACTIVE/.manul-archive-test/data.txt"
 
 printf '\n%s\n' 'Test 4: unknown OpenCode response blocks deletion'
 HOME_UNKNOWN="$(make_fixture unknown true)"
@@ -142,6 +150,23 @@ chmod +x "$HOME_UNKNOWN/bin/opencode"
 RC="$(run_prune "$HOME_UNKNOWN" OPENCODE_BIN="$HOME_UNKNOWN/bin/opencode")"
 assert_eq 'unknown response aborts' '1' "$RC"
 assert_exists 'workspace retained after unknown response' "$HOME_UNKNOWN/.manul/workspace/demo/data.txt"
+assert_missing 'disabled marker not created after unknown response' "$HOME_UNKNOWN/.manul.disabled"
+
+
+printf '\n%s\n' 'Test 5: Manul CLI fails closed after prune instead of attempting repair'
+if command -v zsh >/dev/null 2>&1; then
+  set +e
+  GUARD_OUTPUT="$(HOME="$HOME_OK" MANUL_CANONICAL_DIR="$SCRIPT_DIR" zsh -c \
+    'source "$MANUL_CANONICAL_DIR/manul-shell.zsh"; manul-status --list --wide' 2>&1)"
+  GUARD_RC=$?
+  set -e
+  [[ "$GUARD_RC" -ne 0 ]] && ok 'disabled CLI returns non-zero' || bad 'disabled CLI unexpectedly succeeded'
+  [[ "$GUARD_OUTPUT" == *"intentionally disabled by total prune"* ]] && ok 'disabled CLI explains how state is protected' || bad 'disabled CLI did not explain disabled state'
+  assert_missing 'disabled CLI does not recreate runtime entrypoints' "$HOME_OK/.manul/manul-status.sh"
+  assert_exists 'disabled CLI leaves configuration untouched' "$HOME_OK/.manul/config.json"
+else
+  printf '%s\n' '  SKIP: zsh is not installed'
+fi
 
 printf '\nSummary: %s passed, %s failed\n' "$PASS" "$FAIL"
 [[ "$FAIL" -eq 0 ]]
