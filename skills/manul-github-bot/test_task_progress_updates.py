@@ -25,8 +25,8 @@ class TaskProgressUpdatesTests(unittest.TestCase):
             )
         """)
         self.db.execute(
-            "INSERT INTO processed_comments VALUES(?,?,?,?,?,?,?)",
-            ("task-1", "owner/repo", 12, "running", "claim-a", 2, "github_issues"),
+            "INSERT INTO processed_comments VALUES(?,?,?,?,?,?,?,?)",
+            ("task-1", "owner/repo", 12, "running", "claim-a", 2, "github_issues", "2026-12-25 12:00:00"),
         )
         self.db.commit()
         self.config_path = str(Path(self.temp.name) / "config.json")
