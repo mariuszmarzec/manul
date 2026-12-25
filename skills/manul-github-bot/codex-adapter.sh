@@ -70,9 +70,23 @@ else
   cp -- "$OPT_PROMPT" "$CURRENT_PROMPT_FILE" || fail 1 "Could not stage task prompt"
 fi
 
+if [ "${MANUL_TASK_EXECUTION_KIND:-repository}" = "repository" ]; then
+  {
+    printf '\n\n%s\n' '## Manul progress checkpoints'
+    printf '%s\n' 'At meaningful work milestones, emit one standalone line exactly as:'
+    printf '%s\n' 'MANUL_PROGRESS: {"completed":"...","doing":"...","blockers":"...","next":"..."}'
+    printf '%s\n' 'Use concise factual statements based only on work actually performed. Empty strings mean unknown/not applicable. Do not emit routine updates, invent progress, or treat heartbeat/elapsed time as progress. Emit a new checkpoint after a substantial milestone or material blocker.'
+  } >> "$CURRENT_PROMPT_FILE"
+fi
+
 : > "$RAW_STDOUT_FILE"; : > "$RAW_STDERR_FILE"
 ProcessRunner_TmpStdout="$RAW_STDOUT_FILE"; ProcessRunner_TmpStderr="$RAW_STDERR_FILE"
 printf '[%s] codex-adapter: task=%s attempt=%s session=%s role=%s binary=%s\n' "$(date -Is)" "$OPT_TASK_ID" "$OPT_ATTEMPT" "${OPT_SESSION_ID:-new}" "${OPT_AGENT:-automatic}" "$CODEX_BIN" >> "$OPT_STDERR_FILE"
+progress_watcher_pid=""
+if [ "${MANUL_TASK_EXECUTION_KIND:-repository}" = "repository" ] && [ -n "${MANUL_TASK_DB:-}" ] && [ -f "$MANUL_SCRIPT_DIR/task-progress-updates.py" ]; then
+  python3 "$MANUL_SCRIPT_DIR/task-progress-updates.py" --db "$MANUL_TASK_DB" --task-id "$OPT_TASK_ID" --attempt "$OPT_ATTEMPT" --event-file "$RAW_STDOUT_FILE" --config "$MANUL_CONFIG" --mode "${MANUL_MODE:-bot}" >>"$OPT_STDERR_FILE" 2>&1 &
+  progress_watcher_pid=$!
+fi
 PR_RESULT="$(ProcessRunner.run --timeout "$AGENT_TIMEOUT" --idle-timeout "$AGENT_IDLE_TIMEOUT" --idle-jsonl-file "$RAW_STDOUT_FILE" --idle-tool-timeout "$AGENT_TOOL_IDLE_TIMEOUT" --pid-file "$(manul_task_file_path "$MANUL_TASKS_DIR" "$OPT_TASK_ID" "runtime.pid")" --cwd "$OPT_WORKSPACE" --env "MANUL_PROMPT_FILE=$CURRENT_PROMPT_FILE" --env "MANUL_WORKDIR=$OPT_WORKSPACE" --env "MANUL_SESSION_ID=$OPT_SESSION_ID" --env "CODEX_MODEL=$CODEX_MODEL" -- bash -c '
   bin="$1"
   set -- "$bin" exec --json --cd "$MANUL_WORKDIR" --sandbox workspace-write --ask-for-approval never
@@ -81,6 +95,10 @@ PR_RESULT="$(ProcessRunner.run --timeout "$AGENT_TIMEOUT" --idle-timeout "$AGENT
   set -- "$@" -
   exec "$@" < "$MANUL_PROMPT_FILE"
 ' manul-codex "$CODEX_BIN")"
+if [ -n "$progress_watcher_pid" ]; then
+  kill "$progress_watcher_pid" 2>/dev/null || true
+  wait "$progress_watcher_pid" 2>/dev/null || true
+fi
 PR_HEADER="$(printf '%s\n' "$PR_RESULT" | head -1)"
 PR_RC="$(printf '%s' "$PR_HEADER" | cut -d'|' -f1)"; PR_DURATION="$(printf '%s' "$PR_HEADER" | cut -d'|' -f2)"
 PR_TIMED_OUT="$(printf '%s' "$PR_HEADER" | cut -d'|' -f4)"; PR_TIMEOUT_REASON="$(printf '%s' "$PR_HEADER" | cut -d'|' -f5)"
