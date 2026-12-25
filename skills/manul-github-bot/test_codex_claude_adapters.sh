@@ -98,7 +98,10 @@ run_adapter() {
       grep -Fq -- "--resume claude-test-session" "$args" && ok "Claude Code resumes the supplied session" || no "Claude session resume flag missing"
     fi
   fi
-  cmp -s "$TMP/prompt" "$received" && ok "$runtime receives the exact prompt via stdin" || no "$runtime prompt stdin mismatch"
+  head -n 1 "$received" | grep -Fxq "Task prompt input" &&
+    grep -Fq 'MANUL_PROGRESS: {"completed":"...","doing":"...","blockers":"...","next":"..."}' "$received" &&
+    ok "$runtime preserves the original prompt and receives the progress checkpoint protocol" ||
+    no "$runtime prompt or progress protocol mismatch"
   grep -Fq "TASK_DONE $runtime-adapter-test" "$stdout" && ok "$runtime preserves the Manul completion marker" || no "$runtime lost TASK_DONE"
 }
 
