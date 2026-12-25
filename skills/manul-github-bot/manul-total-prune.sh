@@ -8,6 +8,7 @@ HOME_REAL="$(cd -- "$HOME" && pwd -P)"
 MANUL_DIR="$HOME_REAL/.manul"
 CANONICAL_DIR="${MANUL_CANONICAL_DIR:-$HOME_REAL/.manul-repo/skills/manul-github-bot}"
 DB="$MANUL_DIR/state/manul.db"
+DISABLED_MARKER="$HOME_REAL/.manul.disabled"
 
 fail() { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
 
@@ -23,15 +24,17 @@ source "$CANONICAL_DIR/manul-platform.sh"
 manul_platform_prepare || fail "Could not prepare the host utility environment"
 manul_platform_reexec_if_needed "$0" "$@"
 [[ ! -e "$MANUL_DIR/.env" || ( -f "$MANUL_DIR/.env" && ! -L "$MANUL_DIR/.env" ) ]] || fail ".env exists but is not a regular, non-symlink file"
+[[ ! -e "$DISABLED_MARKER" && ! -L "$DISABLED_MARKER" ]] || \
+  [[ -f "$DISABLED_MARKER" && ! -L "$DISABLED_MARKER" ]] || fail "Disabled marker path is not a regular file: $DISABLED_MARKER"
 command -v timeout >/dev/null 2>&1 || fail "timeout is required"
 command -v sqlite3 >/dev/null 2>&1 || fail "sqlite3 is required"
 command -v jq >/dev/null 2>&1 || fail "jq is required"
 
 printf '%s\n' "This will permanently delete the default Manul runtime state under:" \
   "  $MANUL_DIR" \
-  "It preserves only config.json and .env (when present)." \
+  "It preserves config.json and .env (when present), plus all ~/.manul-archive-* recovery archives." \
   "It does NOT delete ~/.manul-repo, ~/.zshrc, OpenCode configuration, or named Manul instances (for example ~/.serval)." \
-  "It also deletes ~/.manul-archive-* runtime archives." \
+  "It creates ~/.manul.disabled so existing/new Zsh CLI calls fail closed instead of self-repairing." \
   ""
 read -r -p 'Type PRUNE MANUL to continue: ' CONFIRM
 [[ "$CONFIRM" == "PRUNE MANUL" ]] || { echo "Cancelled."; exit 1; }
@@ -99,7 +102,15 @@ else
   echo "No quarantined OpenCode sessions recorded in Manul DB."
 fi
 
-printf '\n=== 3/5 Remove runtime contents except configuration ===\n'
+printf '\n=== 3/5 Disable shell CLI and remove runtime contents except configuration ===\n'
+# The marker is checked by manul-ensure-runtime, including in shells that
+# already loaded manul-shell.zsh. It prevents the CLI from attempting to rebuild
+# a deliberately pruned runtime. The installer removes it after successful
+# explicit reinitialization.
+umask 077
+printf 'Manul runtime intentionally pruned at %s\n' "$(date -Is)" > "$DISABLED_MARKER"
+chmod 600 "$DISABLED_MARKER"
+
 # Keep only the operator's two runtime configuration files; delete every other
 # top-level runtime entry (DB, WAL/SHM, locks, queue, events, logs, workspaces,
 # monitors, PID files, scripts/symlinks, .enabled marker, and task artifacts).
@@ -111,30 +122,31 @@ for ENTRY in "$MANUL_DIR"/*; do
 done
 shopt -u dotglob nullglob
 
-printf '\n=== 4/5 Remove archived Manul runtime snapshots ===\n'
+printf '\n=== 4/5 Preserve archived Manul runtime snapshots ===\n'
+# Archives may contain the only recoverable database/workspace snapshot. Keep
+# them by default; total prune removes the active runtime, not recovery copies.
 shopt -s nullglob
+ARCHIVE_COUNT=0
 for ARCHIVE in "$HOME_REAL"/.manul-archive-*; do
   [[ -d "$ARCHIVE" && ! -L "$ARCHIVE" ]] || continue
-  case "$ARCHIVE" in
-    "$HOME_REAL"/.manul-archive-*)
-      echo "Removing $ARCHIVE"
-      rm -rf -- "$ARCHIVE"
-      ;;
-    *) fail "Unexpected archive path: $ARCHIVE" ;;
-  esac
+  ARCHIVE_COUNT=$((ARCHIVE_COUNT + 1))
+  echo "Preserving recovery archive: $ARCHIVE"
 done
 shopt -u nullglob
+[[ "$ARCHIVE_COUNT" -gt 0 ]] || echo "No runtime recovery archives found."
 
 printf '\n=== 5/5 Verify final state ===\n'
 [[ -f "$MANUL_DIR/config.json" ]] || fail "config.json was not preserved"
 if [[ -e "$MANUL_DIR/.env" ]]; then [[ -f "$MANUL_DIR/.env" ]] || fail ".env is not a regular file after prune"; fi
 if [[ -e "$MANUL_DIR/.enabled" ]]; then fail ".enabled unexpectedly remains"; fi
+[[ -f "$DISABLED_MARKER" && ! -L "$DISABLED_MARKER" ]] || fail "Manul disabled marker was not preserved"
 
 printf 'Remaining entries in %s:\n' "$MANUL_DIR"
 shopt -s dotglob nullglob
 for ENTRY in "$MANUL_DIR"/*; do printf '  %s\n' "${ENTRY##*/}"; done | sort
 shopt -u dotglob nullglob
 printf '\nManul runtime pruned. Automation remains disabled; watchdog cron removed.\n'
+printf 'CLI guard marker: %s\n' "$DISABLED_MARKER"
 printf 'Preserved: %s/config.json' "$MANUL_DIR"
 [[ -f "$MANUL_DIR/.env" ]] && printf ' and %s/.env' "$MANUL_DIR"
 printf '\nPreserved source checkout: %s\n' "$HOME_REAL/.manul-repo"

@@ -26,6 +26,7 @@ make_fixture() {
   mkdir -p "$runtime/state" "$runtime/logs" "$runtime/workspace/demo" "$canonical" "$bin"
   printf '{"fixture":true}\n' > "$runtime/config.json"
   printf 'TOKEN=fixture\n' > "$runtime/.env"
+  printf 'export MANUL_CANONICAL_DIR="%s"; source "%s/manul-shell.zsh"\n' "$canonical" "$canonical" > "$home/.zshrc"
   printf 'runtime-state\n' > "$runtime/logs/lifecycle.log"
   printf 'workspace-data\n' > "$runtime/workspace/demo/data.txt"
   printf 'hidden-state\n' > "$runtime/.hidden-state"
@@ -130,6 +131,8 @@ RC="$(run_prune "$HOME_INACTIVE" OPENCODE_BIN="$HOME_INACTIVE/bin/opencode")"
 assert_eq 'inactive session allows prune' '0' "$RC"
 assert_missing 'workspace removed after inactive verification' "$HOME_INACTIVE/.manul/workspace"
 assert_exists 'config still preserved' "$HOME_INACTIVE/.manul/config.json"
+assert_exists 'disabled marker created after successful prune' "$HOME_INACTIVE/.manul.disabled"
+assert_exists 'recovery archive retained after successful prune' "$HOME_INACTIVE/.manul-archive-test/data.txt"
 
 printf '\n%s\n' 'Test 4: unknown OpenCode response blocks deletion'
 HOME_UNKNOWN="$(make_fixture unknown true)"
@@ -142,6 +145,22 @@ chmod +x "$HOME_UNKNOWN/bin/opencode"
 RC="$(run_prune "$HOME_UNKNOWN" OPENCODE_BIN="$HOME_UNKNOWN/bin/opencode")"
 assert_eq 'unknown response aborts' '1' "$RC"
 assert_exists 'workspace retained after unknown response' "$HOME_UNKNOWN/.manul/workspace/demo/data.txt"
+assert_missing 'disabled marker not created after unknown response' "$HOME_UNKNOWN/.manul.disabled"
+
+
+printf '\n%s\n' 'Test 5: Manul CLI fails closed after prune instead of attempting repair'
+if command -v zsh >/dev/null 2>&1; then
+  set +e
+  GUARD_OUTPUT="$(HOME="$HOME_OK" MANUL_CANONICAL_DIR="$SCRIPT_DIR" zsh -c \
+    'source "$MANUL_CANONICAL_DIR/manul-shell.zsh"; manul-status --list --wide' 2>&1)"
+  GUARD_RC=$?
+  set -e
+  [[ "$GUARD_RC" -ne 0 ]] && ok 'disabled CLI returns non-zero' || bad 'disabled CLI unexpectedly succeeded'
+  [[ "$GUARD_OUTPUT" == *"intentionally disabled by total prune"* ]] && ok 'disabled CLI explains how state is protected' || bad 'disabled CLI did not explain disabled state'
+  assert_exists 'disabled CLI does not recreate runtime' "$HOME_OK/.manul/config.json"
+else
+  printf '%s\n' '  SKIP: zsh is not installed'
+fi
 
 printf '\nSummary: %s passed, %s failed\n' "$PASS" "$FAIL"
 [[ "$FAIL" -eq 0 ]]

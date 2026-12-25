@@ -72,6 +72,16 @@ manul-ensure-runtime() {
     local runtime_dir="${MANUL_RUNTIME_DIR:-${MANUL_DIR:-$HOME/.${MANUL_INSTANCE_NAME:-manul}}}"
     local repair="$MANUL_CANONICAL_DIR/repair-manul-runtime.sh"
 
+    # The total-prune marker deliberately survives deletion of ~/.manul. This
+    # guard also protects already-open shells whose functions were sourced
+    # before the prune; never invoke self-repair against an intentionally
+    # removed runtime.
+    if [[ -e "$HOME/.manul.disabled" || -L "$HOME/.manul.disabled" ]]; then
+        echo "ERROR: Manul was intentionally disabled by total prune." >&2
+        echo "Restore it explicitly with: bash \"$MANUL_CANONICAL_DIR/install-manul.sh\" --init-state" >&2
+        return 1
+    fi
+
     manul-normalize-script-line-endings || {
         echo "ERROR: failed to normalize Manul script line endings" >&2
         return 1

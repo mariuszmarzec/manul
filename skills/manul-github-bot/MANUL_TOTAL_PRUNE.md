@@ -23,8 +23,11 @@ The script removes all top-level contents of `~/.manul/` except:
 
 This includes the default runtime's SQLite databases and journals, task queue
 and history, logs, locks, workspaces, monitor state, PID files, runtime scripts
-and symlinks, and the `.enabled` marker. It also removes directory snapshots
-matching `~/.manul-archive-*`.
+and symlinks, and the `.enabled` marker. It creates a persistent
+`~/.manul.disabled` guard so existing Manul shell functions refuse to invoke
+self-repair after the runtime has been intentionally removed. Recovery archives
+matching `~/.manul-archive-*` are preserved by default because they may be the
+only remaining copy of the old database and workspaces.
 
 It does **not** remove:
 
@@ -32,6 +35,12 @@ It does **not** remove:
 - the shared source checkout at `~/.manul-repo/`;
 - shell configuration such as `~/.zshrc`;
 - global OpenCode configuration or other applications' data.
+
+The marker `~/.manul.disabled` is the only file created outside the runtime.
+A successful explicit run of `install-manul.sh` removes it after the runtime,
+database, symlinks, and active Zsh integration have all passed verification.
+Recovery archives are left untouched; review and remove them separately only
+after deciding that the old task/workspace state is no longer needed.
 
 This is a runtime prune, not a source-code uninstall. The preserved checkout
 can be used to reinstall Manul later. Runtime task history, logs, workspaces,
@@ -55,7 +64,10 @@ Before deleting runtime contents, the script:
 
 The lifecycle stop is performed before the session verification. Therefore,
 a refused prune can still leave automation stopped, but it retains the runtime
-data and workspaces for inspection.
+data and workspaces for inspection. The disabled marker is created only after
+the stop and session checks succeed, immediately before runtime deletion. The
+Zsh integration itself is not edited; the marker makes both already-loaded and
+newly-loaded CLI functions fail closed rather than attempting runtime repair.
 
 The script is covered by the hermetic regression test:
 
