@@ -93,7 +93,7 @@ reset_pool() {
 
 # Self-check: verify test discovery
 self_check() {
-  local expected_tests=31
+  local expected_tests=33
   local actual_tests
   actual_tests=$(grep -Ec "^test_[a-zA-Z0-9_]+\(\)[[:space:]]*(\{|\()" "$0" 2>/dev/null || echo 0)
 
@@ -818,6 +818,100 @@ test_stale_busy_workspace_is_archived_before_reclaim() {
   [ "$(sqlite3 "$DB" "SELECT status || '|' || currentTaskId FROM workspaces WHERE workspaceId='$ws';")" = "BUSY|task-rebooted" ] || return 1
 }
 run_and_test "Test 29: Stale workspace is archived before reclaim" test_stale_busy_workspace_is_archived_before_reclaim
+
+
+# Test 30: hitting maxConcurrentTasks is scheduling backpressure, not a
+# workspace provisioning failure. The daemon must defer it without infra retries.
+echo ""
+echo "=== Test 30: Workspace capacity exhaustion is deferred ==="
+test_workspace_capacity_is_scheduler_backpressure() {
+  MAX_CONCURRENT_TASKS=1
+  workspace_pool_init 0 reset
+
+  local active_ws waiting_rc=0
+  active_ws="$(workspace_context_acquire "task-active" "conv-repo-issue-100" "" "repo" 100)" || return 1
+  [ -n "$active_ws" ] || return 1
+
+  workspace_context_acquire "task-waiting" "conv-repo-issue-101" "" "repo" 101 >/dev/null 2>&1 || waiting_rc=$?
+  [ "$waiting_rc" -eq 3 ] || return 1
+  [ "$(sqlite3 "$DB" "SELECT COUNT(*) FROM workspaces WHERE status='BUSY';")" = "1" ] || return 1
+  [ "$(sqlite3 "$DB" "SELECT currentTaskId FROM workspaces WHERE workspaceId='$active_ws';")" = "task-active" ] || return 1
+  [ "$(sqlite3 "$DB" "SELECT COUNT(*) FROM workspace_contexts WHERE contextId='conv-repo-issue-101';")" = "0" ] || return 1
+
+  local defer_block
+  defer_block="$(sed -n '/if \[ "$workspace_acquire_rc" -eq 2 \] || \[ "$workspace_acquire_rc" -eq 3 \]; then/,/if \[ -z "$WORKSPACE_ID" \]; then/p' "$_script_dir/manul-daemon.sh")"
+  [[ "$defer_block" == *'lc_log "WORKSPACE_CAPACITY_BUSY"'* ]] || return 1
+  [[ "$defer_block" == *"status='queued'"* ]] || return 1
+  [[ "$defer_block" == *"attempts=CASE WHEN attempts>0 THEN attempts-1 ELSE 0 END"* ]] || return 1
+  [[ "$defer_block" != *"handle_pre_execution_failure"* ]] || return 1
+  [[ "$defer_block" != *"preExecutionFailures"* ]] || return 1
+
+  # A real filesystem provisioning failure must retain the infrastructure
+  # error result instead of being mistaken for capacity backpressure. Keep the
+  # first workspace BUSY, raise capacity to two, and force allocation of a
+  # second workspace below a path that is deliberately a regular file.
+  MAX_CONCURRENT_TASKS=2
+  local saved_workspace_root="$WORKSPACES_DIR"
+  local blocked_workspace_root="$MANUL_DIR/workspace-root-is-a-file"
+  local provision_rc=0
+  printf '%s\\n' "not a directory" > "$blocked_workspace_root"
+  WORKSPACES_DIR="$blocked_workspace_root"
+  workspace_context_acquire "task-provision-failure" "conv-repo-issue-102" "" "repo" 102 >/dev/null 2>&1 || provision_rc=$?
+  WORKSPACES_DIR="$saved_workspace_root"
+  rm -f "$blocked_workspace_root"
+  [ "$provision_rc" -eq 1 ] || return 1
+  [ "$(sqlite3 "$DB" "SELECT currentTaskId FROM workspaces WHERE workspaceId='$active_ws';")" = "task-active" ] || return 1
+  workspace_release "$active_ws" "task-active"
+}
+run_and_test "Test 30: Workspace capacity exhaustion is deferred, not failed" test_workspace_capacity_is_scheduler_backpressure
+
+
+# Test 31: a SQLite failure while claiming an existing context is not treated
+# as harmless contention; only a successful zero-row claim is deferrable.
+echo ""
+echo "=== Test 31: Workspace claim SQLite failures remain infrastructure errors ==="
+test_workspace_claim_sqlite_failure_is_infrastructure_error() {
+  MAX_CONCURRENT_TASKS=1
+  workspace_pool_init 0 reset
+
+  local ws claim_rc=0 context="conv-repo-issue-103"
+  ws="$(workspace_context_acquire "task-owner" "$context" "" "repo" 103)" || return 1
+  [ -n "$ws" ] || return 1
+  workspace_release "$ws" "task-owner" || return 1
+
+  # The mapped row is IDLE so the claim reaches the UPDATE statement and the
+  # trigger exercises the database-error path rather than the owner-conflict path.
+  sqlite3 "$DB" "CREATE TRIGGER fail_workspace_claim BEFORE UPDATE ON workspaces BEGIN SELECT RAISE(ABORT,'simulated workspace claim database failure'); END;" || return 1
+  workspace_context_acquire "task-contender" "$context" "" "repo" 103 >/dev/null 2>&1 || claim_rc=$?
+  sqlite3 "$DB" "DROP TRIGGER fail_workspace_claim;" || return 1
+  [ "$claim_rc" -eq 1 ] || return 1
+
+  # Reclaim the workspace for its owner. A subsequent contender must then be
+  # reported as a deferrable logical-context-busy result.
+  ws="$(workspace_context_acquire "task-owner" "$context" "" "repo" 103)" || return 1
+  [ -n "$ws" ] || return 1
+  claim_rc=0
+  workspace_context_acquire "task-contender" "$context" "" "repo" 103 >/dev/null 2>&1 || claim_rc=$?
+  [ "$claim_rc" -eq 2 ] || return 1
+
+  # BUSY without an owner is inconsistent state, not a valid contention lock.
+  sqlite3 "$DB" "UPDATE workspaces SET currentTaskId=NULL WHERE workspaceId='$ws';" || return 1
+  claim_rc=0
+  workspace_context_acquire "task-contender" "$context" "" "repo" 103 >/dev/null 2>&1 || claim_rc=$?
+  [ "$claim_rc" -eq 1 ] || return 1
+  sqlite3 "$DB" "UPDATE workspaces SET currentTaskId='task-owner' WHERE workspaceId='$ws';" || return 1
+
+  # A context mapping whose workspace row vanished is broken state, not a
+  # live owner conflict; route it through bounded infrastructure recovery.
+  local orphan_context="conv-repo-issue-104"
+  sqlite3 "$DB" "INSERT INTO workspace_contexts(contextId,workspaceId,repository) VALUES('$orphan_context','ws-missing-row','repo');" || return 1
+  claim_rc=0
+  workspace_context_acquire "task-orphan" "$orphan_context" "" "repo" 104 >/dev/null 2>&1 || claim_rc=$?
+  [ "$claim_rc" -eq 1 ] || return 1
+
+  workspace_release "$ws" "task-owner"
+}
+run_and_test "Test 31: Workspace claim SQLite failures remain infrastructure errors" test_workspace_claim_sqlite_failure_is_infrastructure_error
 
 echo "═══════════════════════════════════════════════════════════════"
 echo "  Results: $PASSED passed, $FAILED failed (out of $TESTS_RUN tests)"

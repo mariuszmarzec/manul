@@ -228,16 +228,42 @@ workspace_reclaim() {
 }
 
 
+# Return codes: 0 = claimed; 1 = another live task owns the workspace;
+# 2 = missing/inconsistent workspace row or SQLite failure.
 workspace_claim_id() {
   local ws_id="$1"
   local task_id="$2"
   local safe_ws_id safe_task_id
   safe_ws_id="$(sql_escape "$ws_id")"
   safe_task_id="$(sql_escape "$task_id")"
+
+  local current_owner current_status current_task
+  current_owner="$(sqlite3 "$DB" "SELECT COALESCE(status,'') || '|' || COALESCE(currentTaskId,'') FROM workspaces WHERE workspaceId='$safe_ws_id' LIMIT 1;" 2>/dev/null)" || return 2
+  [ -n "$current_owner" ] || return 2
+  IFS='|' read -r current_status current_task <<< "$current_owner"
+  if [ "$current_status" = "BUSY" ]; then
+    [ -n "$current_task" ] || return 2
+    [ "$current_task" = "$task_id" ] || return 1
+  elif [ "$current_status" != "IDLE" ]; then
+    return 2
+  fi
+
   local result
-  result="$(sqlite3 "$DB" "BEGIN IMMEDIATE; UPDATE workspaces SET status='BUSY', currentTaskId='$safe_task_id', lastUsedAt=datetime('now') WHERE workspaceId='$safe_ws_id' AND (status='IDLE' OR (status='BUSY' AND currentTaskId='$safe_task_id')); SELECT changes(); COMMIT;" 2>/dev/null)"
+  result="$(sqlite3 -bail "$DB" "BEGIN IMMEDIATE; UPDATE workspaces SET status='BUSY', currentTaskId='$safe_task_id', lastUsedAt=datetime('now') WHERE workspaceId='$safe_ws_id' AND (status='IDLE' OR (status='BUSY' AND currentTaskId='$safe_task_id')); SELECT changes(); COMMIT;" 2>/dev/null)" || return 2
   result="$(printf '%s\n' "$result" | tail -n1)"
-  [ "${result:-0}" -eq 1 ] || return 1
+  [[ "$result" =~ ^[0-9]+$ ]] || return 2
+  [ "$result" -eq 1 ] && return 0
+
+  # Ownership may have changed between the read and the atomic claim. Treat
+  # only a confirmed BUSY row with a different owner as scheduling contention.
+  current_owner="$(sqlite3 "$DB" "SELECT COALESCE(status,'') || '|' || COALESCE(currentTaskId,'') FROM workspaces WHERE workspaceId='$safe_ws_id' LIMIT 1;" 2>/dev/null)" || return 2
+  [ -n "$current_owner" ] || return 2
+  IFS='|' read -r current_status current_task <<< "$current_owner"
+  if [ "$current_status" = "BUSY" ]; then
+    [ -n "$current_task" ] || return 2
+    [ "$current_task" = "$task_id" ] || return 1
+  fi
+  return 2
 }
 
 # Acquire a workspace for a logical context (PR or review thread).
@@ -249,8 +275,9 @@ workspace_claim_id() {
 #
 # Return codes:
 #   0 = acquired, stdout contains workspaceId
-#   1 = no workspace currently available
-#   2 = context workspace exists but is busy with another task
+#   1 = invalid input or workspace allocation/SQLite/filesystem failure
+#   2 = the requested logical context is owned by another active task
+#   3 = configured task concurrency is full; caller must defer without an infra retry
 workspace_context_acquire() {
   local task_id="$1"
   local context_id="$2"
@@ -270,27 +297,35 @@ workspace_context_acquire() {
   mapped_ws="$(sqlite3 "$DB" "SELECT workspaceId FROM workspace_contexts WHERE contextId='$safe_context_id' LIMIT 1;" 2>/dev/null || true)"
 
   if [ -n "$mapped_ws" ]; then
-    if workspace_claim_id "$mapped_ws" "$task_id"; then
+    local mapped_claim_rc=0
+    workspace_claim_id "$mapped_ws" "$task_id" || mapped_claim_rc=$?
+    if [ "$mapped_claim_rc" -eq 0 ]; then
       sqlite3 "$DB" "UPDATE workspace_contexts SET lastUsedAt=datetime('now') WHERE contextId='$safe_context_id';" 2>/dev/null || true
       printf '%s\n' "$mapped_ws"
       return 0
+    elif [ "$mapped_claim_rc" -eq 1 ]; then
+      return 2
     fi
-    return 2
+    return 1
   fi
 
   if [ -n "$parent_context_id" ]; then
     local parent_ws
     parent_ws="$(sqlite3 "$DB" "SELECT workspaceId FROM workspace_contexts WHERE contextId='$safe_parent_id' LIMIT 1;" 2>/dev/null || true)"
     if [ -n "$parent_ws" ]; then
-      if workspace_claim_id "$parent_ws" "$task_id"; then
+      local parent_claim_rc=0
+      workspace_claim_id "$parent_ws" "$task_id" || parent_claim_rc=$?
+      if [ "$parent_claim_rc" -eq 0 ]; then
         sqlite3 "$DB" "
           INSERT OR IGNORE INTO workspace_contexts(contextId,parentContextId,workspaceId,repository,prNumber,createdAt,lastUsedAt)
           VALUES('$safe_context_id','$safe_parent_id','$(sql_escape "$parent_ws")','$safe_repo',${pr_number:-NULL},datetime('now'),datetime('now'));
         " 2>/dev/null || true
         printf '%s\n' "$parent_ws"
         return 0
+      elif [ "$parent_claim_rc" -eq 1 ]; then
+        return 2
       fi
-      return 2
+      return 1
     fi
   fi
 
@@ -304,7 +339,10 @@ workspace_context_acquire() {
     busy_count="$(workspace_busy_count)"
     max_concurrent="${MAX_CONCURRENT_TASKS:-1}"
     if [ "${busy_count:-0}" -ge "${max_concurrent:-1}" ]; then
-      return 1
+      # Saturated capacity is normal scheduler backpressure, not a workspace
+      # provisioning failure. Let the dispatcher requeue without charging the
+      # bounded pre-execution infrastructure-failure budget.
+      return 3
     fi
 
     local new_index ws_id ws_path
