@@ -97,6 +97,7 @@ EXECUTION_PROMPT="$OPT_PROMPT"
 OPENCLAW_AGENT_ID="main"
 ROLE_BODY_FILE=""
 ROLE_PROMPT_FILE=""
+PROGRESS_PROMPT_FILE=""
 if [ -n "$OPT_AGENT" ] && [ "$OPT_AGENT" != "main" ]; then
     if [[ ! "$OPT_AGENT" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
         jq -cn --arg taskId "$OPT_TASK_ID" --arg role "$OPT_AGENT" \
@@ -111,7 +112,7 @@ if [ -n "$OPT_AGENT" ] && [ "$OPT_AGENT" != "main" ]; then
     else
     ROLE_BODY_FILE="$(manul_task_file_path "$MANUL_TASK_LOG_DIR" "$OPT_TASK_ID" "attempt-${OPT_ATTEMPT}.openclaw.role")"
     ROLE_PROMPT_FILE="$(manul_task_file_path "$MANUL_TASK_LOG_DIR" "$OPT_TASK_ID" "attempt-${OPT_ATTEMPT}.openclaw.prompt")"
-    trap 'rm -f -- "$ROLE_BODY_FILE" "$ROLE_PROMPT_FILE"' EXIT HUP INT TERM
+
     if ! awk 'NR == 1 && $0 == "---" { front=1; next } front && $0 == "---" { front=0; next } !front { print }' "$ROLE_FILE" > "$ROLE_BODY_FILE"; then
         jq -cn --arg taskId "$OPT_TASK_ID" '{status:"FAILED",task_id:$taskId,exit_code:1,summary:"Could not read canonical role instructions",session_id:"",duration_s:0}'
         exit 1
@@ -129,6 +130,23 @@ if [ -n "$OPT_AGENT" ] && [ "$OPT_AGENT" != "main" ]; then
     OPENCLAW_AGENT_ID="main"
     fi
 fi
+
+# Add explicit progress protocol to repository tasks; operator queries stay excluded.
+if [ "${MANUL_TASK_EXECUTION_KIND:-repository}" != "operator_query" ]; then
+    PROGRESS_PROMPT_FILE="$(manul_task_file_path "$MANUL_TASK_LOG_DIR" "$OPT_TASK_ID" "attempt-${OPT_ATTEMPT}.openclaw.progress.prompt")"
+    if ! {
+        cat "$EXECUTION_PROMPT"
+        printf '\n\n%s\n' '## Manul progress checkpoints'
+        printf '%s\n' 'At meaningful work milestones, emit one standalone line exactly as:'
+        printf '%s\n' 'MANUL_PROGRESS: {"completed":"...","doing":"...","blockers":"...","next":"..."}'
+        printf '%s\n' 'Use concise factual statements based only on work actually performed. Empty strings mean unknown/not applicable. Do not emit routine updates, invent progress, or treat heartbeat/elapsed time as progress. Emit a new checkpoint after a substantial milestone or material blocker.'
+    } > "$PROGRESS_PROMPT_FILE"; then
+        jq -cn --arg taskId "$OPT_TASK_ID" '{status:"FAILED",task_id:$taskId,exit_code:1,summary:"Could not prepare progress checkpoint prompt",session_id:"",duration_s:0}'
+        exit 1
+    fi
+    EXECUTION_PROMPT="$PROGRESS_PROMPT_FILE"
+fi
+trap 'rm -f -- "$ROLE_BODY_FILE" "$ROLE_PROMPT_FILE" "$PROGRESS_PROMPT_FILE"' EXIT HUP INT TERM
 
 # --- Session key derivation ---
 _TASK_NAME="$(basename "$OPT_PROMPT")"
@@ -174,6 +192,13 @@ log "starting task=$OPT_TASK_ID session=$SESSION_KEY timeout=${OPENCLAW_AGENT_TI
 ProcessRunner_TmpStdout="$OPT_STDOUT_FILE"
 ProcessRunner_TmpStderr="$OPT_STDERR_FILE"
 
+progress_watcher_pid=""
+if [ "${MANUL_TASK_EXECUTION_KIND:-repository}" != "operator_query" ] &&
+   [ -n "${MANUL_TASK_DB:-}" ] && [ -f "$MANUL_SCRIPT_DIR/task-progress-updates.py" ]; then
+    python3 "$MANUL_SCRIPT_DIR/task-progress-updates.py" --db "$MANUL_TASK_DB" --task-id "$OPT_TASK_ID" --attempt "$OPT_ATTEMPT" --event-file "$OPT_STDOUT_FILE" --config "$MANUL_CONFIG" --mode "${MANUL_MODE:-bot}" --format text >>"$OPT_STDERR_FILE" 2>&1 &
+    progress_watcher_pid=$!
+fi
+
 if [ "${MANUL_TASK_EXECUTION_KIND:-repository}" = "operator_query" ]; then
     # Embedded one-shot execution does not connect to or mutate the Gateway.
     # The per-run deny-all policy is composed in memory and never persisted.
@@ -195,6 +220,10 @@ else
             --session-key "$SESSION_KEY" \
             --timeout "$OPENCLAW_AGENT_TIMEOUT" \
             --message-file "$EXECUTION_PROMPT")"
+fi
+if [ -n "$progress_watcher_pid" ]; then
+    kill "$progress_watcher_pid" 2>/dev/null || true
+    wait "$progress_watcher_pid" 2>/dev/null || true
 fi
 _pr_header="$(printf '%s\n' "$_pr_result" | head -1)"
 _pr_rc="$(printf '%s' "$_pr_header" | cut -d'|' -f1)"
