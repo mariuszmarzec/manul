@@ -98,7 +98,16 @@ OPENCLAW_AGENT_ID="main"
 ROLE_BODY_FILE=""
 ROLE_PROMPT_FILE=""
 PROGRESS_PROMPT_FILE=""
-trap 'rm -f -- "$ROLE_BODY_FILE" "$ROLE_PROMPT_FILE" "$PROGRESS_PROMPT_FILE"' EXIT HUP INT TERM
+progress_watcher_pid=""
+cleanup_openclaw_adapter() {
+    if [ -n "${progress_watcher_pid:-}" ]; then
+        kill "$progress_watcher_pid" 2>/dev/null || true
+        wait "$progress_watcher_pid" 2>/dev/null || true
+        progress_watcher_pid=""
+    fi
+    rm -f -- "$ROLE_BODY_FILE" "$ROLE_PROMPT_FILE" "$PROGRESS_PROMPT_FILE"
+}
+trap cleanup_openclaw_adapter EXIT HUP INT TERM
 if [ -n "$OPT_AGENT" ] && [ "$OPT_AGENT" != "main" ]; then
     if [[ ! "$OPT_AGENT" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
         jq -cn --arg taskId "$OPT_TASK_ID" --arg role "$OPT_AGENT" \
@@ -147,7 +156,7 @@ if [ "${MANUL_TASK_EXECUTION_KIND:-repository}" != "operator_query" ]; then
     fi
     EXECUTION_PROMPT="$PROGRESS_PROMPT_FILE"
 fi
-trap 'rm -f -- "$ROLE_BODY_FILE" "$ROLE_PROMPT_FILE" "$PROGRESS_PROMPT_FILE"' EXIT HUP INT TERM
+trap cleanup_openclaw_adapter EXIT HUP INT TERM
 
 # --- Session key derivation ---
 _TASK_NAME="$(basename "$OPT_PROMPT")"
