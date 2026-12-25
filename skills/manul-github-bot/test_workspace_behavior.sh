@@ -846,7 +846,18 @@ test_workspace_capacity_is_scheduler_backpressure() {
   [[ "$defer_block" != *"handle_pre_execution_failure"* ]] || return 1
   [[ "$defer_block" != *"preExecutionFailures"* ]] || return 1
 
-  workspace_release "$active_ws" "task-active"
+  # A real filesystem provisioning failure must retain the infrastructure
+  # error result instead of being mistaken for capacity backpressure.
+  workspace_release "$active_ws" "task-active" || return 1
+  local saved_workspace_root="$WORKSPACES_DIR"
+  local blocked_workspace_root="$MANUL_DIR/workspace-root-is-a-file"
+  local provision_rc=0
+  printf '%s\\n' "not a directory" > "$blocked_workspace_root"
+  WORKSPACES_DIR="$blocked_workspace_root"
+  workspace_context_acquire "task-provision-failure" "conv-repo-issue-102" "" "repo" 102 >/dev/null 2>&1 || provision_rc=$?
+  WORKSPACES_DIR="$saved_workspace_root"
+  rm -f "$blocked_workspace_root"
+  [ "$provision_rc" -eq 1 ] || return 1
 }
 run_and_test "Test 30: Workspace capacity exhaustion is deferred, not failed" test_workspace_capacity_is_scheduler_backpressure
 
