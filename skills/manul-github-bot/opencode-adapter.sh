@@ -1693,6 +1693,14 @@ while true; do
     fi
     printf '\n\n' >> "$CURRENT_RUN_PROMPT_FILE"
     write_runtime_capability_context >> "$CURRENT_RUN_PROMPT_FILE"
+    if [ "${_TASK_EXECUTION_KIND_INPUT:-repository}" = "repository" ]; then
+        cat >> "$CURRENT_RUN_PROMPT_FILE" <<'MANUL_PROGRESS_PROTOCOL'
+## Manul progress checkpoints
+For meaningful work milestones, emit a single standalone text line in exactly this format:
+MANUL_PROGRESS: {"completed":"...","doing":"...","blockers":"...","next":"..."}
+Use concise factual statements. Include only facts established by work actually performed; use empty strings for unknown/not applicable fields. Do not emit a checkpoint for routine tool calls. Do not invent progress, and do not treat heartbeat or elapsed time as progress. Emit a new checkpoint whenever a substantial milestone or material blocker is reached.
+MANUL_PROGRESS_PROTOCOL
+    fi
     SESSION_ARGS=()
     if [ -n "$session_id" ]; then
         SESSION_ARGS=(--session "$session_id")
@@ -1702,6 +1710,13 @@ while true; do
     : >"$CURRENT_RUN_STDERR_FILE"
     ProcessRunner_TmpStdout="$CURRENT_RUN_STDOUT_FILE"
     ProcessRunner_TmpStderr="$CURRENT_RUN_STDERR_FILE"
+
+    # Consume the live OpenCode JSONL stream and publish only explicit checkpoints.
+    local progress_watcher_pid=""
+    if [ -n "${MANUL_TASK_DB:-}" ] && [ -f "$MANUL_SCRIPT_DIR/task-progress-updates.py" ]; then
+        python3 "$MANUL_SCRIPT_DIR/task-progress-updates.py" --db "$MANUL_TASK_DB" --task-id "$OPT_TASK_ID" --attempt "$OPT_ATTEMPT" --event-file "$CURRENT_RUN_STDOUT_FILE" --config "$MANUL_CONFIG" --mode "${MANUL_MODE:-bot}" >>"$OPT_STDERR_FILE" 2>&1 &
+        progress_watcher_pid=$!
+    fi
 
     # Keep ProcessRunner's protocol line out of AgentExecutor's JSON result.
     local_runner_result="$(ProcessRunner.run \
@@ -1719,6 +1734,10 @@ while true; do
             --format json \
             < "$CURRENT_RUN_PROMPT_FILE")"
     pr_rc=$?
+    if [ -n "$progress_watcher_pid" ]; then
+        kill "$progress_watcher_pid" 2>/dev/null || true
+        wait "$progress_watcher_pid" 2>/dev/null || true
+    fi
     runner_timeout_reason="$(printf '%s\n' "$local_runner_result" | head -n 1 | cut -d'|' -f5)"
     if [ "$runner_timeout_reason" = "tool_idle_timeout" ]; then
         tool_idle_timeout_detected="true"
