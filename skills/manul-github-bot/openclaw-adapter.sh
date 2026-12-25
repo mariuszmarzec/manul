@@ -237,6 +237,7 @@ fi
 if [ -n "$progress_watcher_pid" ]; then
     kill "$progress_watcher_pid" 2>/dev/null || true
     wait "$progress_watcher_pid" 2>/dev/null || true
+    progress_watcher_pid=""
 fi
 _pr_header="$(printf '%s\n' "$_pr_result" | head -1)"
 _pr_rc="$(printf '%s' "$_pr_header" | cut -d'|' -f1)"
