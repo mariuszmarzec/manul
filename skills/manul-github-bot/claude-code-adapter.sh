@@ -49,7 +49,16 @@ RAW_STDOUT_FILE="$(manul_task_file_path "$LOG_DIR" "$OPT_TASK_ID" "attempt-$OPT_
 RAW_STDERR_FILE="$(manul_task_file_path "$LOG_DIR" "$OPT_TASK_ID" "attempt-$OPT_ATTEMPT.claude-code.stderr")"
 CURRENT_PROMPT_FILE="$(manul_task_file_path "$LOG_DIR" "$OPT_TASK_ID" "attempt-$OPT_ATTEMPT.claude-code.prompt")"
 ROLE_BODY_FILE="$(manul_task_file_path "$LOG_DIR" "$OPT_TASK_ID" "attempt-$OPT_ATTEMPT.claude-code.role")"
-trap 'rm -f -- "$ROLE_BODY_FILE"' EXIT HUP INT TERM
+progress_watcher_pid=""
+cleanup_claude_code_adapter() {
+  if [ -n "${progress_watcher_pid:-}" ]; then
+    kill "$progress_watcher_pid" 2>/dev/null || true
+    wait "$progress_watcher_pid" 2>/dev/null || true
+    progress_watcher_pid=""
+  fi
+  rm -f -- "$ROLE_BODY_FILE"
+}
+trap cleanup_claude_code_adapter EXIT HUP INT TERM
 if [ -n "$OPT_AGENT" ]; then
   ROLE_DIR="$MANUL_AGENT_DEFINITIONS_DIR"; [ -n "$ROLE_DIR" ] || ROLE_DIR="$HOME/.agents/agents"
   ROLE_FILE="$ROLE_DIR/$OPT_AGENT.md"
@@ -97,6 +106,7 @@ PR_RESULT="$(ProcessRunner.run --timeout "$AGENT_TIMEOUT" --idle-timeout "$AGENT
 if [ -n "$progress_watcher_pid" ]; then
   kill "$progress_watcher_pid" 2>/dev/null || true
   wait "$progress_watcher_pid" 2>/dev/null || true
+  progress_watcher_pid=""
 fi
 PR_HEADER="$(printf '%s\n' "$PR_RESULT" | head -1)"
 PR_RC="$(printf '%s' "$PR_HEADER" | cut -d'|' -f1)"; PR_DURATION="$(printf '%s' "$PR_HEADER" | cut -d'|' -f2)"
