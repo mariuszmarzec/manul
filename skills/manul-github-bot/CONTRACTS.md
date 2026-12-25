@@ -213,6 +213,18 @@ The default configuration uses:
 
 Repository locks prevent two tasks from concurrently modifying the same repository workspace.
 
+Workspace-capacity exhaustion is scheduler backpressure, not an infrastructure
+failure. When the configured number of task workspaces is already BUSY, the
+workspace manager returns a distinct capacity result and the dispatcher MUST
+requeue the claimed task using the normal retry delay. It MUST refund the
+claim-time attempts increment and clear the claim/lease/worker/agent-start
+fields, without incrementing preExecutionFailures. A quarantined workspace
+whose runtime stop is unconfirmed remains BUSY and unavailable; reaching the
+concurrency limit must defer other work rather than consume their bounded
+infrastructure-retry budget. Actual SQLite, filesystem, input-validation, or
+workspace-provisioning failures remain pre-execution infrastructure failures
+and use the bounded recovery contract above.
+
 A task lock/flock is a safety mechanism, not a replacement for SQLite ownership checks. Startup must serialize preparation and hold a separate OS-level daemon-owner lock for the full supervisor lifetime; a stale/reused PID must not allow a second supervisor to start. The dispatcher and daemon-owner lock descriptors must not be inherited by long-lived background helpers, workers, or isolated agent executors. Stopping/recovering a task must terminate the complete executor and heartbeat process trees—including descendants that create their own process groups—before the workspace can be reused. Stale recovery transitions the claim first, then terminates the task-scoped heartbeat child and executor tree; it may signal a heartbeat only when its PID, parent worker PID and Manul loop command identity match the exact claim, otherwise it leaves the process unsignalled so the changed SQLite ownership makes it exit normally. PID-file cleanup must not hide a still-running process. The daemon and watchdog must use the same task-scoped process-control helpers so recovery can rediscover an executor after a stale/missing PID file and does not signal unrelated/reused PIDs.
 
 
