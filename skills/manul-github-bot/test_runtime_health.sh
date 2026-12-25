@@ -1337,6 +1337,29 @@ else
 fi
 rm -rf "$FAIL_CLOSED_ROOT"
 
+# ── Test: total-prune marker blocks legacy automatic repair ─────────────────
+echo
+echo "Test: Total-prune marker blocks implicit repair for default runtime"
+DISABLED_ROOT="$(mktemp -d /tmp/manul-pruned-guard-XXXXXX)"
+mkdir -p "$DISABLED_ROOT"
+printf 'pruned by test\n' > "$DISABLED_ROOT/.manul.disabled"
+set +e
+DISABLED_REPAIR_OUTPUT="$(HOME="$DISABLED_ROOT" MANUL_RUNTIME_DIR="$DISABLED_ROOT/.manul" MANUL_CANONICAL_DIR="$SCRIPT_DIR" "$SCRIPT_DIR/repair-manul-runtime.sh" 2>&1)"
+DISABLED_REPAIR_EXIT=$?
+set -e
+if [ "$DISABLED_REPAIR_EXIT" -ne 0 ] && echo "$DISABLED_REPAIR_OUTPUT" | grep -q "intentionally pruned"; then
+  ok "Repair refuses implicit recreation after total prune"
+else
+  fail "Repair did not honor the total-prune marker (exit=$DISABLED_REPAIR_EXIT)"
+  echo "$DISABLED_REPAIR_OUTPUT"
+fi
+if [ ! -e "$DISABLED_ROOT/.manul" ]; then
+  ok "Blocked repair does not recreate the default runtime directory"
+else
+  fail "Blocked repair recreated the pruned runtime directory"
+fi
+rm -rf "$DISABLED_ROOT"
+
 # ── Test: explicit installer opt-in is the only fresh-DB path ────────────────
 INIT_ROOT="$(mktemp -d /tmp/manul-init-optin-XXXXXX)"
 INIT_RUNTIME="$INIT_ROOT/runtime"
