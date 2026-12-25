@@ -5427,9 +5427,18 @@ prompt_content="${prompt_content//__INSTANCE_NAME__/$INSTANCE_NAME}"
       log "dispatch: reclaimed exact workspace $WORKSPACE_ID for continuation task $COMMENT_ID"
     else
       WORKSPACE_ID="$(workspace_context_acquire "$COMMENT_ID" "$CONVERSATION_ID" "$PARENT_WORKSPACE_CONTEXT_ID" "$REPO" "${PR_NUM_FROM_URL:-$ISSUE_NUM}")" || workspace_acquire_rc=$?
-      if [ "$workspace_acquire_rc" -eq 2 ]; then
-        log "dispatch: logical workspace context is busy for task $COMMENT_ID; requeueing"
-        lc_log "WORKSPACE_CONTEXT_BUSY" "task=$COMMENT_ID context=$CONVERSATION_ID parent=${PARENT_WORKSPACE_CONTEXT_ID:-none}"
+      if [ "$workspace_acquire_rc" -eq 2 ] || [ "$workspace_acquire_rc" -eq 3 ]; then
+        if [ "$workspace_acquire_rc" -eq 3 ]; then
+          local busy_workspace_count
+          busy_workspace_count="$(workspace_busy_count 2>/dev/null || echo unknown)"
+          log "dispatch: workspace concurrency is full for task $COMMENT_ID (busy=${busy_workspace_count}, max=$MAX_CONCURRENT_TASKS); requeueing without an infrastructure failure"
+          lc_log "WORKSPACE_CAPACITY_BUSY" "task=$COMMENT_ID context=$CONVERSATION_ID busy=${busy_workspace_count} max=$MAX_CONCURRENT_TASKS"
+        else
+          log "dispatch: logical workspace context is busy for task $COMMENT_ID; requeueing"
+          lc_log "WORKSPACE_CONTEXT_BUSY" "task=$COMMENT_ID context=$CONVERSATION_ID parent=${PARENT_WORKSPACE_CONTEXT_ID:-none}"
+        fi
+        # A capacity/context scheduling miss is not an execution attempt or an
+        # infrastructure failure. Refund the claim-time attempt and retry later.
         sqlite3 "$DB" "UPDATE processed_comments SET status='queued', attempts=CASE WHEN attempts>0 THEN attempts-1 ELSE 0 END, agentStartedAt=NULL, processedAt=NULL, heartbeatAt=NULL, leaseExpiresAt=NULL, workerPid=NULL, claimToken=NULL, nextAttemptAt=datetime('now', '+${RETRY_DELAY_SECONDS} seconds') WHERE commentId='$safe_comment_id' AND status='running' AND claimToken='$safe_claim_token';" 2>/dev/null
         release_task_repo_lock "$REPO"
         release_task_lock
