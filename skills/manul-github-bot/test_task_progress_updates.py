@@ -80,6 +80,22 @@ class TaskProgressUpdatesTests(unittest.TestCase):
         _, _, enabled = module.config_for_task(self.db, "task-1", self.config_path)
         self.assertFalse(enabled)
 
+    def test_report_contains_deterministic_checkpoint_marker_and_truthful_fields(self):
+        task = self.db.execute(
+            "SELECT commentId, repository, issueNumber FROM processed_comments WHERE commentId='task-1'"
+        ).fetchone()
+        report = module.render_report(
+            task, 2,
+            {"completed": "Tests passed", "doing": "Reviewing diff", "blockers": "", "next": "Run CI"},
+            "2026-12-25T12:00:00+00:00",
+            "abc123",
+        )
+        self.assertIn("<!-- manul:progress task-1 2 abc123 -->", report)
+        self.assertIn("**Completed:** Tests passed", report)
+        self.assertIn("**In progress:** Reviewing diff", report)
+        self.assertIn("**Next:** Run CI", report)
+        self.assertIn("not a heartbeat", report)
+
 
 if __name__ == "__main__":
     unittest.main()
