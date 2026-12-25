@@ -21,7 +21,7 @@ class TaskProgressUpdatesTests(unittest.TestCase):
         self.db.execute("""
             CREATE TABLE processed_comments(
                 commentId TEXT PRIMARY KEY, repository TEXT, issueNumber INTEGER,
-                status TEXT, claimToken TEXT, attempts INTEGER, taskSourceType TEXT
+                status TEXT, claimToken TEXT, attempts INTEGER, taskSourceType TEXT, agentStartedAt TEXT
             )
         """)
         self.db.execute(
@@ -35,6 +35,16 @@ class TaskProgressUpdatesTests(unittest.TestCase):
     def tearDown(self):
         self.db.close()
         self.temp.cleanup()
+
+    def test_sqlite_and_iso_timestamps_are_normalized_to_utc(self):
+        self.assertEqual(
+            module.parse_timestamp("2026-12-25 12:00:00").utcoffset().total_seconds(),
+            0,
+        )
+        self.assertEqual(
+            module.parse_timestamp("2026-12-25T12:00:00+00:00").utcoffset().total_seconds(),
+            0,
+        )
 
     def test_only_explicit_nonempty_checkpoint_is_accepted(self):
         self.assertIsNone(module.normalize_checkpoint("not json"))
