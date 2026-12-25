@@ -150,7 +150,7 @@ def publish_due(db: sqlite3.Connection, task_id: str, token: str, interval: int,
         return False
     task = db.execute(
         "SELECT commentId, repository, issueNumber, status, claimToken, attempts, "
-        "COALESCE(taskSourceType,'github_issues') AS sourceType "
+        "COALESCE(taskSourceType,'github_issues') AS sourceType, agentStartedAt "
         "FROM processed_comments WHERE commentId=?", (task_id,)
     ).fetchone()
     if task is None or task["status"] != "running" or task["claimToken"] != token or task["sourceType"] != "github_issues":
