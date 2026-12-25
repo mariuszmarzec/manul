@@ -1,0 +1,236 @@
+#!/usr/bin/env python3
+"""Capture and publish real agent progress checkpoints for GitHub issue tasks.
+
+The runtime adapter feeds this process a live JSONL event file. Only explicit
+MANUL_PROGRESS records from agent text are persisted; heartbeats and runtime
+activity are never treated as work progress.
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import re
+import sqlite3
+import subprocess
+import sys
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+
+MARKER = "MANUL_PROGRESS:"
+FIELDS = ("completed", "doing", "blockers", "next")
+
+
+def utc_now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def connect(path: str) -> sqlite3.Connection:
+    db = sqlite3.connect(path, timeout=5)
+    db.row_factory = sqlite3.Row
+    db.execute("PRAGMA busy_timeout=5000")
+    db.execute("""
+        CREATE TABLE IF NOT EXISTS task_progress_checkpoints (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            taskId TEXT NOT NULL,
+            claimToken TEXT NOT NULL,
+            attempt INTEGER NOT NULL,
+            eventHash TEXT NOT NULL,
+            payloadJson TEXT NOT NULL,
+            createdAt TEXT NOT NULL,
+            publishedAt TEXT,
+            UNIQUE(taskId, claimToken, attempt, eventHash)
+        )
+    """)
+    db.execute("CREATE INDEX IF NOT EXISTS idx_task_progress_due ON task_progress_checkpoints(taskId, publishedAt, id)")
+    db.commit()
+    return db
+
+
+def config_for_task(db: sqlite3.Connection, task_id: str, config_path: str) -> tuple[sqlite3.Row, int, bool]:
+    task = db.execute(
+        "SELECT commentId, repository, issueNumber, status, claimToken, attempts, "
+        "COALESCE(taskSourceType,'github_issues') AS sourceType "
+        "FROM processed_comments WHERE commentId=?", (task_id,)
+    ).fetchone()
+    if task is None:
+        raise ValueError("task does not exist")
+    cfg = {}
+    try:
+        cfg = json.loads(Path(config_path).read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        pass
+    sources = cfg.get("taskSources", [])
+    source_cfg = next((x for x in sources if x.get("type") == task["sourceType"]), {})
+    override = source_cfg.get("progressUpdates")
+    if isinstance(override, dict) and isinstance(override.get("enabled"), bool):
+        enabled = override["enabled"]
+    else:
+        enabled = task["sourceType"] == "github_issues"
+    interval = 30
+    if isinstance(override, dict):
+        raw = override.get("intervalMinutes", 30)
+        if isinstance(raw, int) and 1 <= raw <= 1440:
+            interval = raw
+    return task, interval, enabled
+
+
+def normalize_checkpoint(raw: str) -> dict | None:
+    try:
+        value = json.loads(raw)
+    except json.JSONDecodeError:
+        return None
+    if not isinstance(value, dict):
+        return None
+    clean = {}
+    for key in FIELDS:
+        item = value.get(key, "")
+        if isinstance(item, list):
+            item = "; ".join(str(x) for x in item[:8])
+        if not isinstance(item, str):
+            return None
+        item = re.sub(r"\s+", " ", item).strip()
+        if len(item) > 700:
+            item = item[:697] + "..."
+        clean[key] = item
+    if not any(clean.values()):
+        return None
+    return clean
+
+
+def store_checkpoint(db: sqlite3.Connection, task_id: str, token: str, attempt: int, payload: dict) -> bool:
+    row = db.execute(
+        "SELECT status, claimToken, attempts FROM processed_comments WHERE commentId=?",
+        (task_id,),
+    ).fetchone()
+    if row is None or row["status"] != "running" or row["claimToken"] != token or row["attempts"] != attempt:
+        return False
+    encoded = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    digest = hashlib.sha256(encoded.encode()).hexdigest()
+    cur = db.execute(
+        "INSERT OR IGNORE INTO task_progress_checkpoints(taskId,claimToken,attempt,eventHash,payloadJson,createdAt) "
+        "VALUES(?,?,?,?,?,?)",
+        (task_id, token, attempt, digest, encoded, utc_now()),
+    )
+    db.commit()
+    return cur.rowcount == 1
+
+
+def render_report(task: sqlite3.Row, attempt: int, payload: dict, timestamp: str) -> str:
+    labels = {"completed": "Completed", "doing": "In progress", "blockers": "Blockers", "next": "Next"}
+    lines = ["### Manul progress update", "", f"**Attempt:** {attempt}", f"**Checkpoint:** {timestamp}"]
+    for key in FIELDS:
+        value = payload.get(key, "")
+        if value:
+            lines.extend(["", f"**{labels[key]}:** {value}"])
+    lines.extend(["", "_This update reflects an explicit agent checkpoint; it is not a heartbeat._"])
+    return "\n".join(lines)
+
+
+def publish_due(db: sqlite3.Connection, task_id: str, token: str, interval: int, mode: str) -> bool:
+    if mode == "human":
+        return False
+    task = db.execute(
+        "SELECT repository, issueNumber, status, claimToken, attempts, "
+        "COALESCE(taskSourceType,'github_issues') AS sourceType "
+        "FROM processed_comments WHERE commentId=?", (task_id,)
+    ).fetchone()
+    if task is None or task["status"] != "running" or task["claimToken"] != token or task["sourceType"] != "github_issues":
+        return False
+    row = db.execute(
+        "SELECT id, attempt, payloadJson, createdAt FROM task_progress_checkpoints "
+        "WHERE taskId=? AND claimToken=? AND publishedAt IS NULL ORDER BY id DESC LIMIT 1",
+        (task_id, token),
+    ).fetchone()
+    if row is None:
+        return False
+    age = (datetime.now(timezone.utc) - datetime.fromisoformat(row["createdAt"])).total_seconds()
+    if age < interval * 60:
+        return False
+    body = render_report(task, row["attempt"], json.loads(row["payloadJson"]), row["createdAt"])
+    endpoint = f"repos/{task['repository']}/issues/{task['issueNumber']}/comments"
+    result = subprocess.run(
+        ["gh", "api", endpoint, "-f", f"body={body}"],
+        text=True, capture_output=True, timeout=45,
+    )
+    if result.returncode != 0:
+        print("progress publisher: GitHub comment failed", file=sys.stderr)
+        return False
+    db.execute(
+        "UPDATE task_progress_checkpoints SET publishedAt=? WHERE id=? AND publishedAt IS NULL",
+        (utc_now(), row["id"]),
+    )
+    db.commit()
+    return True
+
+
+def watch(args: argparse.Namespace) -> int:
+    db = connect(args.db)
+    try:
+        task, interval, enabled = config_for_task(db, args.task_id, args.config)
+        if not enabled or task["sourceType"] != "github_issues":
+            return 0
+        token = task["claimToken"]
+        if not token or task["status"] != "running":
+            return 0
+        offset = 0
+        pending = ""
+        while Path(args.event_file).exists():
+            current = db.execute(
+                "SELECT status, claimToken, attempts FROM processed_comments WHERE commentId=?",
+                (args.task_id,),
+            ).fetchone()
+            if current is None or current["status"] != "running" or current["claimToken"] != token or current["attempts"] != args.attempt:
+                break
+            try:
+                with open(args.event_file, "r", encoding="utf-8", errors="replace") as stream:
+                    stream.seek(offset)
+                    chunk = stream.read()
+                    offset = stream.tell()
+            except OSError:
+                chunk = ""
+            if chunk:
+                pending += chunk
+                complete = pending.splitlines(keepends=True)
+                pending = ""
+                if complete and not complete[-1].endswith(("\n", "\r")):
+                    pending = complete.pop()
+                for line in complete:
+                    try:
+                        event = json.loads(line)
+                    except json.JSONDecodeError:
+                        continue
+                    if event.get("type") != "text":
+                        continue
+                    text = event.get("part", {}).get("text", event.get("text", ""))
+                    if not isinstance(text, str):
+                        continue
+                    for candidate in text.splitlines():
+                        marker = candidate.strip()
+                        if marker.startswith(MARKER):
+                            payload = normalize_checkpoint(marker[len(MARKER):].strip())
+                            if payload:
+                                store_checkpoint(db, args.task_id, token, args.attempt, payload)
+            publish_due(db, args.task_id, token, interval, args.mode)
+            time.sleep(5)
+    finally:
+        db.close()
+    return 0
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--db", required=True)
+    parser.add_argument("--task-id", required=True)
+    parser.add_argument("--attempt", required=True, type=int)
+    parser.add_argument("--event-file", required=True)
+    parser.add_argument("--config", required=True)
+    parser.add_argument("--mode", choices=("bot", "human"), default="bot")
+    args = parser.parse_args()
+    return watch(args)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
