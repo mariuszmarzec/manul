@@ -135,7 +135,7 @@ def publish_due(db: sqlite3.Connection, task_id: str, token: str, interval: int,
     if mode == "human":
         return False
     task = db.execute(
-        "SELECT repository, issueNumber, status, claimToken, attempts, "
+        "SELECT commentId, repository, issueNumber, status, claimToken, attempts, "
         "COALESCE(taskSourceType,'github_issues') AS sourceType "
         "FROM processed_comments WHERE commentId=?", (task_id,)
     ).fetchone()
