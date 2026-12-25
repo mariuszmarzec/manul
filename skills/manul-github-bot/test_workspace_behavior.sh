@@ -889,6 +889,14 @@ test_workspace_claim_sqlite_failure_is_infrastructure_error() {
   workspace_context_acquire "task-contender" "$context" "" "repo" 103 >/dev/null 2>&1 || claim_rc=$?
   [ "$claim_rc" -eq 2 ] || return 1
 
+  # A context mapping whose workspace row vanished is broken state, not a
+  # live owner conflict; route it through bounded infrastructure recovery.
+  local orphan_context="conv-repo-issue-104"
+  sqlite3 "$DB" "INSERT INTO workspace_contexts(contextId,workspaceId,repository) VALUES('$orphan_context','ws-missing-row','repo');" || return 1
+  claim_rc=0
+  workspace_context_acquire "task-orphan" "$orphan_context" "" "repo" 104 >/dev/null 2>&1 || claim_rc=$?
+  [ "$claim_rc" -eq 1 ] || return 1
+
   workspace_release "$ws" "task-owner"
 }
 run_and_test "Test 31: Workspace claim SQLite failures remain infrastructure errors" test_workspace_claim_sqlite_failure_is_infrastructure_error
