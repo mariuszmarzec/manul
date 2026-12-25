@@ -239,7 +239,7 @@ def watch(args: argparse.Namespace) -> int:
                         elif event_type == "item.completed" and event.get("item", {}).get("type") == "agent_message":
                             text = event.get("item", {}).get("text", "")
                         elif event_type == "assistant":
-                            text = "\\n".join(
+                            text = "\n".join(
                                 part.get("text", "") for part in event.get("message", {}).get("content", [])
                                 if isinstance(part, dict) and part.get("type") == "text"
                             )
