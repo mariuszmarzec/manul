@@ -27,6 +27,11 @@ def utc_now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
+def parse_timestamp(value: str) -> datetime:
+    parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    return parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=timezone.utc)
+
+
 def connect(path: str) -> sqlite3.Connection:
     db = sqlite3.connect(path, timeout=5)
     db.row_factory = sqlite3.Row
@@ -60,7 +65,7 @@ def connect(path: str) -> sqlite3.Connection:
 def config_for_task(db: sqlite3.Connection, task_id: str, config_path: str) -> tuple[sqlite3.Row, int, bool]:
     task = db.execute(
         "SELECT commentId, repository, issueNumber, status, claimToken, attempts, "
-        "COALESCE(taskSourceType,'github_issues') AS sourceType "
+        "COALESCE(taskSourceType,'github_issues') AS sourceType, agentStartedAt "
         "FROM processed_comments WHERE commentId=?", (task_id,)
     ).fetchone()
     if task is None:
@@ -157,7 +162,16 @@ def publish_due(db: sqlite3.Connection, task_id: str, token: str, interval: int,
     ).fetchone()
     if row is None:
         return False
-    age = (datetime.now(timezone.utc) - datetime.fromisoformat(row["createdAt"])).total_seconds()
+    # The cadence is measured from agent start, then from the previous
+    # publication—not from the newest checkpoint. Frequent real checkpoints
+    # must not keep pushing the next 30-minute report out indefinitely.
+    last_published = db.execute(
+        "SELECT MAX(publishedAt) FROM task_progress_checkpoints "
+        "WHERE taskId=? AND claimToken=? AND attempt=? AND publishedAt IS NOT NULL",
+        (task_id, token, row["attempt"]),
+    ).fetchone()[0]
+    cadence_anchor = last_published or task["agentStartedAt"] or row["createdAt"]
+    age = (datetime.now(timezone.utc) - parse_timestamp(cadence_anchor)).total_seconds()
     if age < interval * 60:
         return False
 
@@ -224,8 +238,9 @@ def publish_due(db: sqlite3.Connection, task_id: str, token: str, interval: int,
                 print("progress publisher: GitHub comment failed", file=sys.stderr)
                 return False
         db.execute(
-            "UPDATE task_progress_checkpoints SET publishedAt=? WHERE id=? AND publishedAt IS NULL",
-            (utc_now(), row["id"]),
+            "UPDATE task_progress_checkpoints SET publishedAt=? "
+            "WHERE taskId=? AND claimToken=? AND attempt=? AND id<=? AND publishedAt IS NULL",
+            (utc_now(), task_id, token, row["attempt"], row["id"]),
         )
         db.commit()
         return True
