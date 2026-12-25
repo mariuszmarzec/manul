@@ -1,0 +1,147 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+
+SCRIPT_DIR="$(cd -- "$(dirname -- "$0")" && pwd -P)"
+PRUNE_SCRIPT="$SCRIPT_DIR/manul-total-prune.sh"
+TEST_ROOT="$(mktemp -d "/tmp/manul-total-prune-test.XXXXXX")"
+PASS=0
+FAIL=0
+cleanup() { rm -rf -- "$TEST_ROOT"; }
+trap cleanup EXIT
+
+ok() { PASS=$((PASS + 1)); printf '  PASS: %s\n' "$1"; }
+bad() { FAIL=$((FAIL + 1)); printf '  FAIL: %s\n' "$1"; }
+assert_eq() {
+  if [[ "$2" == "$3" ]]; then ok "$1"; else bad "$1 (expected=$2 got=$3)"; fi
+}
+assert_exists() { [[ -e "$2" ]] && ok "$1" || bad "$1"; }
+assert_missing() { [[ ! -e "$2" ]] && ok "$1" || bad "$1"; }
+
+make_fixture() {
+  local name="$1" quarantine="$2" home runtime canonical bin
+  home="$TEST_ROOT/$name"
+  runtime="$home/.manul"
+  canonical="$home/.manul-repo/skills/manul-github-bot"
+  bin="$home/bin"
+  mkdir -p "$runtime/state" "$runtime/logs" "$runtime/workspace/demo" "$canonical" "$bin"
+  printf '{"fixture":true}\n' > "$runtime/config.json"
+  printf 'TOKEN=fixture\n' > "$runtime/.env"
+  printf 'runtime-state\n' > "$runtime/logs/lifecycle.log"
+  printf 'workspace-data\n' > "$runtime/workspace/demo/data.txt"
+  printf 'hidden-state\n' > "$runtime/.hidden-state"
+  : > "$runtime/.enabled"
+  mkdir -p "$home/.manul-archive-test"
+  printf 'archive\n' > "$home/.manul-archive-test/data.txt"
+
+  cat > "$canonical/start-manul-automation.sh" <<'STOP'
+#!/usr/bin/env bash
+set -euo pipefail
+[[ "$1" == stop ]]
+rm -f -- "$MANUL_DIR/.enabled"
+STOP
+  cat > "$canonical/manul-daemon.sh" <<'DAEMON'
+#!/usr/bin/env bash
+[[ "$1" == status ]]
+printf 'stopped\n'
+DAEMON
+  cat > "$canonical/manul-platform.sh" <<'PLATFORM'
+#!/usr/bin/env bash
+manul_platform_prepare() { return 0; }
+manul_platform_reexec_if_needed() { return 0; }
+PLATFORM
+  cat > "$runtime/manul-daemon.sh" <<'DAEMON_RUNTIME'
+#!/usr/bin/env bash
+[[ "$1" == status ]]
+printf 'stopped\n'
+DAEMON_RUNTIME
+  cat > "$bin/crontab" <<'CRON'
+#!/usr/bin/env bash
+[[ "$1" == -l ]] && exit 0
+exit 0
+CRON
+  chmod +x "$canonical/start-manul-automation.sh" "$canonical/manul-daemon.sh" \
+    "$runtime/manul-daemon.sh" "$bin/crontab"
+
+  sqlite3 "$runtime/state/manul.db" <<'SQL'
+CREATE TABLE workspaces (
+  workspaceId TEXT PRIMARY KEY,
+  status TEXT NOT NULL,
+  sessionStopUnconfirmed INTEGER NOT NULL DEFAULT 0,
+  sessionStopUnconfirmedSessionId TEXT
+);
+SQL
+  if [[ "$quarantine" == true ]]; then
+    sqlite3 "$runtime/state/manul.db" \
+      "INSERT INTO workspaces VALUES ('ws-1','BUSY',1,'ses_quarantined');"
+  fi
+  printf '%s\n' "$home"
+}
+
+run_prune() {
+  local home="$1"
+  shift
+  set +e
+  printf 'PRUNE MANUL\n' | env HOME="$home" PATH="$home/bin:$PATH" "$@" \
+    bash "$home/manul-total-prune.sh" > "$home/prune.out" 2>&1
+  local rc=$?
+  set -e
+  printf '%s\n' "$rc"
+}
+
+setup_script_copy() {
+  cp "$PRUNE_SCRIPT" "$1/manul-total-prune.sh"
+}
+
+printf '%s\n' 'Test 1: prune preserves config and env, removes runtime and archives'
+HOME_OK="$(make_fixture success false)"
+setup_script_copy "$HOME_OK"
+RC="$(run_prune "$HOME_OK")"
+assert_eq 'prune succeeds' '0' "$RC"
+assert_exists 'config preserved' "$HOME_OK/.manul/config.json"
+assert_exists 'env preserved' "$HOME_OK/.manul/.env"
+assert_missing 'logs removed' "$HOME_OK/.manul/logs"
+assert_missing 'workspaces removed' "$HOME_OK/.manul/workspace"
+assert_missing 'hidden state removed' "$HOME_OK/.manul/.hidden-state"
+assert_missing 'archive removed' "$HOME_OK/.manul-archive-test"
+assert_missing 'enabled marker removed' "$HOME_OK/.manul/.enabled"
+
+printf '\n%s\n' 'Test 2: active quarantined session blocks deletion'
+HOME_ACTIVE="$(make_fixture active true)"
+setup_script_copy "$HOME_ACTIVE"
+cat > "$HOME_ACTIVE/bin/opencode" <<'OPENCODE'
+#!/usr/bin/env bash
+printf '{"data":{"ses_quarantined":{"id":"ses_quarantined"}}}\n'
+OPENCODE
+chmod +x "$HOME_ACTIVE/bin/opencode"
+RC="$(run_prune "$HOME_ACTIVE" OPENCODE_BIN="$HOME_ACTIVE/bin/opencode")"
+assert_eq 'active session aborts' '1' "$RC"
+assert_exists 'workspace retained' "$HOME_ACTIVE/.manul/workspace/demo/data.txt"
+assert_exists 'archive retained' "$HOME_ACTIVE/.manul-archive-test/data.txt"
+
+printf '\n%s\n' 'Test 3: valid data-map with no quarantined session allows prune'
+HOME_INACTIVE="$(make_fixture inactive true)"
+setup_script_copy "$HOME_INACTIVE"
+cat > "$HOME_INACTIVE/bin/opencode" <<'OPENCODE'
+#!/usr/bin/env bash
+printf '{"data":{"ses_other":{"id":"ses_other"}}}\n'
+OPENCODE
+chmod +x "$HOME_INACTIVE/bin/opencode"
+RC="$(run_prune "$HOME_INACTIVE" OPENCODE_BIN="$HOME_INACTIVE/bin/opencode")"
+assert_eq 'inactive session allows prune' '0' "$RC"
+assert_missing 'workspace removed after inactive verification' "$HOME_INACTIVE/.manul/workspace"
+assert_exists 'config still preserved' "$HOME_INACTIVE/.manul/config.json"
+
+printf '\n%s\n' 'Test 4: unknown OpenCode response blocks deletion'
+HOME_UNKNOWN="$(make_fixture unknown true)"
+setup_script_copy "$HOME_UNKNOWN"
+cat > "$HOME_UNKNOWN/bin/opencode" <<'OPENCODE'
+#!/usr/bin/env bash
+printf 'not-json\n'
+OPENCODE
+chmod +x "$HOME_UNKNOWN/bin/opencode"
+RC="$(run_prune "$HOME_UNKNOWN" OPENCODE_BIN="$HOME_UNKNOWN/bin/opencode")"
+assert_eq 'unknown response aborts' '1' "$RC"
+assert_exists 'workspace retained after unknown response' "$HOME_UNKNOWN/.manul/workspace/demo/data.txt"
+
+printf '\nSummary: %s passed, %s failed\n' "$PASS" "$FAIL"
+[[ "$FAIL" -eq 0 ]]
