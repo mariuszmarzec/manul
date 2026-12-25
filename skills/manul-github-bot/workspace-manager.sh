@@ -249,7 +249,7 @@ workspace_claim_id() {
   fi
 
   local result
-  result="$(sqlite3 "$DB" "BEGIN IMMEDIATE; UPDATE workspaces SET status='BUSY', currentTaskId='$safe_task_id', lastUsedAt=datetime('now') WHERE workspaceId='$safe_ws_id' AND (status='IDLE' OR (status='BUSY' AND currentTaskId='$safe_task_id')); SELECT changes(); COMMIT;" 2>/dev/null)" || return 2
+  result="$(sqlite3 -bail "$DB" "BEGIN IMMEDIATE; UPDATE workspaces SET status='BUSY', currentTaskId='$safe_task_id', lastUsedAt=datetime('now') WHERE workspaceId='$safe_ws_id' AND (status='IDLE' OR (status='BUSY' AND currentTaskId='$safe_task_id')); SELECT changes(); COMMIT;" 2>/dev/null)" || return 2
   result="$(printf '%s\n' "$result" | tail -n1)"
   [[ "$result" =~ ^[0-9]+$ ]] || return 2
   [ "$result" -eq 1 ] && return 0
