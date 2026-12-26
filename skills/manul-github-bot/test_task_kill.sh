@@ -167,6 +167,9 @@ if flock -n "$LOCK_FILE" true >/dev/null 2>&1; then
 fi
 FAKE_ACTIVE_SESSION= OPENCODE_BIN="$FAKE_OPENCODE" workspace_reconcile_quarantined_sessions
 assert_eq BUSY "$(sqlite3 "$DB" "SELECT status FROM workspaces WHERE workspaceId='ws-auto-recovery';")" "reconciliation skips a task while its kill lock is held by another process"
+# Keep xtrace enabled through the next two reconciliation assertions so a
+# fail-fast exit identifies the exact command rather than hiding behind set -e.
+set -x
 kill "$LOCK_HOLDER_PID" 2>/dev/null || true
 wait "$LOCK_HOLDER_PID" 2>/dev/null || true
 LOCK_HOLDER_PID=""
@@ -174,6 +177,7 @@ LIVE_WORKER_MARKER="$(task_worker_marker_path "$BASHPID")"
 printf '%s\n' session-auto-recovery >"$LIVE_WORKER_MARKER"
 FAKE_ACTIVE_SESSION= OPENCODE_BIN="$FAKE_OPENCODE" workspace_reconcile_quarantined_sessions
 assert_eq BUSY "$(sqlite3 "$DB" "SELECT status FROM workspaces WHERE workspaceId='ws-auto-recovery';")" "live task worker prevents release after OpenCode session becomes inactive"
+set +x
 rm -f "$LIVE_WORKER_MARKER"
 FAKE_ACTIVE_SESSION= OPENCODE_BIN="$FAKE_OPENCODE" workspace_reconcile_quarantined_sessions
 assert_eq IDLE "$(sqlite3 "$DB" "SELECT status FROM workspaces WHERE workspaceId='ws-auto-recovery';")" "inactive session and stopped local processes automatically release workspace"
