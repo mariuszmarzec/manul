@@ -18,16 +18,34 @@ task_opencode_session_for_attempt() {
   printf '%s\n' "$sid"
 }
 # 0=confirmed inactive; 1=invalid input; 2=API unavailable; 3=still active.
+# This check is read-only so a periodic reconciler can verify a quarantined
+# session without repeatedly sending interrupts or delaying task dispatch.
+task_opencode_session_verify_inactive() {
+  local session_id="$1" opencode_bin="$2" active_output active
+  [[ "$session_id" =~ ^ses_[A-Za-z0-9]+$ && -x "$opencode_bin" ]] || return 1
+  active_output="$(timeout --kill-after=1s 3s "$opencode_bin" api get /api/session/active 2>/dev/null)" || return 2
+  printf '%s' "$active_output" | jq -e 'type == "array" or (.sessions | type == "array")' >/dev/null 2>&1 || return 2
+  active="$(printf '%s' "$active_output" | jq -r --arg sid "$session_id" 'if type == "array" then any(.[]; (.id // .sessionID // "") == $sid) else any(.sessions[]?; (.id // .sessionID // "") == $sid) end' 2>/dev/null)" || return 2
+  case "$active" in
+    false) return 0 ;;
+    true) return 3 ;;
+    *) return 2 ;;
+  esac
+}
+
 task_opencode_abort_and_verify() {
-  local session_id="$1" opencode_bin="$2" active_output active attempt
+  local session_id="$1" opencode_bin="$2" attempt verify_rc
   [[ "$session_id" =~ ^ses_[A-Za-z0-9]+$ && -x "$opencode_bin" ]] || return 1
   timeout --kill-after=1s 3s "$opencode_bin" api post "/api/session/${session_id}/interrupt" >/dev/null 2>&1 || true
   for attempt in $(seq 1 20); do
-    active_output="$(timeout --kill-after=1s 3s "$opencode_bin" api get /api/session/active 2>/dev/null)" || return 2
-    printf '%s' "$active_output" | jq -e 'type == "array" or (.sessions | type == "array")' >/dev/null 2>&1 || return 2
-    active="$(printf '%s' "$active_output" | jq -r --arg sid "$session_id" 'if type == "array" then any(.[]; (.id // .sessionID // "") == $sid) else any(.sessions[]?; (.id // .sessionID // "") == $sid) end' 2>/dev/null)" || return 2
-    [[ "$active" == "false" ]] && return 0
-    sleep 0.2
+    verify_rc=0
+    task_opencode_session_verify_inactive "$session_id" "$opencode_bin" || verify_rc=$?
+    case "$verify_rc" in
+      0) return 0 ;;
+      1|2) return "$verify_rc" ;;
+      3) sleep 0.2 ;;
+      *) return 2 ;;
+    esac
   done
   return 3
 }
