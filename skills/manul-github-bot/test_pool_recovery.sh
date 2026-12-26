@@ -89,6 +89,8 @@ sqlite3 "$DB" "DELETE FROM workspaces;"
 # Reproduce that runtime layout inside the isolated test directory.
 cp "$SCRIPT_DIR/workspace-manager.sh" "$MANUL_DIR/workspace-manager.sh"
 cp "$SCRIPT_DIR/manul-paths.sh" "$MANUL_DIR/manul-paths.sh"
+cp "$SCRIPT_DIR/task-process-control.sh" "$MANUL_DIR/task-process-control.sh"
+cp "$SCRIPT_DIR/task-opencode-session.sh" "$MANUL_DIR/task-opencode-session.sh"
 set +e
 MANUL_TESTING=true source "$SCRIPT_DIR/manul-daemon.sh"
 source_rc=$?
