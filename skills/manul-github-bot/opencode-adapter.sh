@@ -1893,7 +1893,7 @@ MANUL_PROGRESS_PROTOCOL
        # Do not let ordinary assistant prose/tool context that mentions a step
        # limit enter the generic clean-stop recovery path. Only the exact
        # runtime signal above is allowed to consume the step-limit budget.
-       ! printf '%s\\n' "$current_text_events" | grep -Eiq 'max(imum)?[[:space:]_-]+steps|steps?[[:space:]_-]+limit|step[[:space:]_-]+limit' &&
+       ! printf '%s\n' "$current_text_events" | grep -Eiq 'max(imum)?[[:space:]_-]+steps|steps?[[:space:]_-]+limit|step[[:space:]_-]+limit' &&
        ! jq -s -e 'any(.[]; .type == "error")' "$CURRENT_RUN_STDOUT_FILE" >/dev/null 2>&1; then
         internal_clean_stop_continuations_used=$((internal_clean_stop_continuations_used + 1))
         run_index=$((run_index + 1))
