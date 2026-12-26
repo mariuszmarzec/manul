@@ -619,6 +619,11 @@ workspace_gc_run() {
   workspace_init || workspace_gc_log "WARN workspace schema initialization failed"
   workspace_gc_finalize_marked_workspaces
 
+  # Session-quarantine recovery is a dispatch-liveness operation, not periodic
+  # garbage collection. Run it on every GC invocation, even inside the normal
+  # retention interval, so a stopped OpenCode session promptly frees capacity.
+  workspace_reconcile_quarantined_sessions || workspace_gc_log "WARN quarantined OpenCode session reconciliation failed"
+
   now_epoch="$(date +%s)"
   last_run_epoch="$(sqlite3 "$WORKSPACE_GC_DB" "SELECT COALESCE(strftime('%s',stateValue),'0') FROM manul_workspace_gc_state WHERE stateKey='lastRunAt' LIMIT 1;" 2>/dev/null || echo 0)"
   elapsed=$((now_epoch - ${last_run_epoch:-0}))

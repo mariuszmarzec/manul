@@ -127,7 +127,10 @@ worker cannot start a new runner after the claim has been revoked. A database
 guard prevents later status transitions from resurrecting a killed task.
 Pending Todo result and terminal-comment outbox payloads are discarded;
 already-delivered or already-in-flight external updates cannot be retracted. Workspace leases are
-released after process termination. Child tasks are not implicitly killed.
+released after task-scoped process termination and verified OpenCode session inactivity. If the
+session cannot be verified inactive, its workspace remains quarantined and periodic workspace
+reconciliation releases it automatically once the server no longer reports that session. Child
+tasks are not implicitly killed.
 
 The lifecycle ledger records `TASK_KILLED`. The task remains visible in
 `manul-status --history` and `manul-result` until normal terminal retention

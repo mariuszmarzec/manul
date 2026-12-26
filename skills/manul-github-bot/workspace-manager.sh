@@ -9,6 +9,8 @@
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
 source "$SCRIPT_DIR/manul-paths.sh"
+source "$SCRIPT_DIR/task-process-control.sh"
+source "$SCRIPT_DIR/task-opencode-session.sh"
 DB="${DB:-$MANUL_DB}"
 WORKSPACES_DIR="$MANUL_WORKSPACE"
 
@@ -122,6 +124,149 @@ workspace_release() {
   # Refresh the idle timestamp on every release so a legitimately reused
   # workspace is not mistaken for an abandoned idle workspace by stale cleanup.
   sqlite3 "$DB" "UPDATE workspaces SET status='IDLE', currentTaskId=NULL, lastUsedAt=datetime('now') WHERE workspaceId='$safe_ws_id';"
+}
+
+# Return success while any task-scoped local process can still mutate its
+# workspace. A missing/quiescent OpenCode server session is not sufficient if
+# the detached runner or its Manul worker is still alive.
+workspace_task_has_live_processes() {
+  local task_id="$1" pid pid_file marker marker_name
+  pid="$(find_task_executor_pid "$task_id" 2>/dev/null || true)"
+  if [[ "$pid" =~ ^[1-9][0-9]*$ ]] && task_process_is_running "$pid"; then
+    return 0
+  fi
+  pid="$(find_task_preflight_pid "$task_id" 2>/dev/null || true)"
+  if [[ "$pid" =~ ^[1-9][0-9]*$ ]] && task_process_is_running "$pid"; then
+    return 0
+  fi
+
+  pid_file="$(manul_task_file_path "$MANUL_DIR" "$task_id" "heartbeat.pid")"
+  pid="$(cat "$pid_file" 2>/dev/null || true)"
+  if [[ "$pid" =~ ^[1-9][0-9]*$ ]] && task_process_is_running "$pid"; then
+    local heartbeat_ppid
+    heartbeat_ppid="$(ps -o ppid= -p "$pid" 2>/dev/null | tr -d '[:space:]')"
+    if [[ "$heartbeat_ppid" =~ ^[1-9][0-9]*$ ]] && task_heartbeat_is_alive "$task_id" "$heartbeat_ppid"; then
+      return 0
+    fi
+  fi
+
+  for marker in "$MANUL_STATE_DIR"/worker-*.task; do
+    [ -f "$marker" ] || continue
+    [ "$(cat "$marker" 2>/dev/null || true)" = "$task_id" ] || continue
+    marker_name="${marker##*/}"
+    pid="${marker_name#worker-}"
+    pid="${pid%.task}"
+    if [[ "$pid" =~ ^[1-9][0-9]*$ ]] && task_worker_owns_task "$pid" "$task_id" && task_process_is_running "$pid"; then
+      return 0
+    fi
+  done
+  return 1
+}
+
+# Reconcile workspace quarantines left by an unconfirmed OpenCode task kill.
+# The same per-task control lock serializes this with the kill path: while an
+# operator kill is still terminating worker/executor processes, reconciliation
+# simply skips the workspace. A DB compare-and-set then protects against stale
+# observations or another owner appearing during the API request.
+workspace_reconcile_quarantined_sessions() {
+  workspace_ensure_session_quarantine_schema || return 1
+
+  local opencode_cli="${OPENCODE_BIN:-}" rows
+  if [ -z "$opencode_cli" ]; then
+    opencode_cli="$(command -v opencode 2>/dev/null || true)"
+  fi
+  [ -n "$opencode_cli" ] && [ -x "$opencode_cli" ] || return 0
+
+  rows="$(sqlite3 -separator '|' "$DB" "
+    SELECT workspaceId, COALESCE(currentTaskId,''), COALESCE(sessionStopUnconfirmedSessionId,'')
+    FROM workspaces
+    WHERE status='BUSY'
+      AND COALESCE(sessionStopUnconfirmed,0)=1
+      AND COALESCE(sessionStopUnconfirmedSessionId,'')<>''
+    ORDER BY lastUsedAt ASC;
+  " 2>/dev/null)" || return 1
+  [ -n "$rows" ] || return 0
+
+  local ws_id task_id session_id safe_ws_id safe_task_id safe_session_id live_row
+  local current_status current_owner current_quarantine current_session task_status
+  local verify_rc changes
+  while IFS='|' read -r ws_id task_id session_id; do
+    [ -n "$ws_id" ] && [ -n "$task_id" ] && [ -n "$session_id" ] || continue
+    [[ "$session_id" =~ ^ses_[A-Za-z0-9]+$ ]] || continue
+
+    # A kill holds this lock until all task-scoped process cleanup is done.
+    task_control_lock_try_acquire "$task_id" || continue
+
+    safe_ws_id="$(sql_escape "$ws_id")"
+    safe_task_id="$(sql_escape "$task_id")"
+    safe_session_id="$(sql_escape "$session_id")"
+    live_row="$(sqlite3 -separator '|' "$DB" "
+      SELECT COALESCE(w.status,''), COALESCE(w.currentTaskId,''),
+             COALESCE(w.sessionStopUnconfirmed,0),
+             COALESCE(w.sessionStopUnconfirmedSessionId,''),
+             COALESCE(pc.status,'')
+      FROM workspaces w
+      LEFT JOIN processed_comments pc ON pc.commentId=w.currentTaskId
+      WHERE w.workspaceId='$safe_ws_id'
+      LIMIT 1;
+    " 2>/dev/null)" || {
+      task_control_lock_release
+      continue
+    }
+    IFS='|' read -r current_status current_owner current_quarantine current_session task_status <<< "$live_row"
+
+    # A missing task row is allowed only for a purged terminal task. The
+    # per-task lock is still required, and the session must be absent.
+    if [ "$current_status" != "BUSY" ] ||
+       [ "$current_owner" != "$task_id" ] ||
+       [ "$current_quarantine" != "1" ] ||
+       [ "$current_session" != "$session_id" ] ||
+       { [ -n "$task_status" ] && [ "$task_status" != "killed" ] && [ "$task_status" != "cancelled" ]; }; then
+      task_control_lock_release
+      continue
+    fi
+
+    # Process-tree cleanup can fail independently of the OpenCode API. Keep
+    # the workspace pinned until every task-scoped local process is gone too.
+    if workspace_task_has_live_processes "$task_id"; then
+      task_control_lock_release
+      continue
+    fi
+
+    verify_rc=0
+    task_opencode_session_verify_inactive "$session_id" "$opencode_cli" || verify_rc=$?
+    if [ "$verify_rc" -ne 0 ]; then
+      task_control_lock_release
+      continue
+    fi
+
+    changes="$(sqlite3 -bail "$DB" "
+      BEGIN IMMEDIATE;
+      UPDATE workspaces
+      SET status='IDLE',
+          currentTaskId=NULL,
+          sessionStopUnconfirmed=0,
+          sessionStopUnconfirmedSessionId=NULL,
+          lastUsedAt=datetime('now')
+      WHERE workspaceId='$safe_ws_id'
+        AND status='BUSY'
+        AND currentTaskId='$safe_task_id'
+        AND sessionStopUnconfirmed=1
+        AND sessionStopUnconfirmedSessionId='$safe_session_id'
+        AND (
+          NOT EXISTS (SELECT 1 FROM processed_comments WHERE commentId='$safe_task_id')
+          OR EXISTS (SELECT 1 FROM processed_comments WHERE commentId='$safe_task_id' AND status IN ('killed','cancelled'))
+        );
+      SELECT changes();
+      COMMIT;
+    " 2>/dev/null | tail -n 1)" || changes="0"
+
+    if [ "$changes" = "1" ]; then
+      printf '[%s] WORKSPACE_QUARANTINE_RELEASED task=%s workspace=%s session=%s verified=inactive\n' \
+        "$(date -Is)" "$task_id" "$ws_id" "$session_id" >>"$MANUL_LOG_DIR/lifecycle.log" 2>/dev/null || true
+    fi
+    task_control_lock_release
+  done <<< "$rows"
 }
 
 # Restore the latest preserved snapshot for this exact workspace/task pair.

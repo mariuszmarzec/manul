@@ -4,7 +4,7 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 TEST_DIR="$(mktemp -d)"
-trap 'for pid in "${WORKER_PID:-}" "${OTHER_WORKER_PID:-}"; do if [[ -n "$pid" ]]; then kill -KILL "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; fi; done; rm -rf "$TEST_DIR"' EXIT
+trap 'for pid in "${WORKER_PID:-}" "${OTHER_WORKER_PID:-}" "${LOCK_HOLDER_PID:-}"; do if [[ -n "$pid" ]]; then kill -KILL "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; fi; done; rm -rf "$TEST_DIR"' EXIT
 
 export HOME="$TEST_DIR/home"
 export MANUL_DIR="$HOME/.manul"
@@ -104,7 +104,8 @@ case "$*" in
   "api post /api/session/ses_killconfirmed/interrupt") echo '{"interrupted":true}' ;;
   "api post /api/session/ses_killunconfirmed/interrupt") echo '{"interrupted":true}' ;;
   "api get /api/session/active")
-    if [[ "${FAKE_ACTIVE_SESSION:-}" == "ses_killunconfirmed" ]]; then echo '[{"id":"ses_killunconfirmed"}]'; else echo '[]'; fi
+    [[ "${FAKE_API_UNAVAILABLE:-false}" != "true" ]] || exit 7
+    if [[ -n "${FAKE_ACTIVE_SESSION:-}" ]]; then printf '[{"id":"%s"}]\n' "$FAKE_ACTIVE_SESSION"; else echo '[]'; fi
     ;;
   *) echo "unexpected OpenCode API call: $*" >&2; exit 2 ;;
 esac
@@ -133,6 +134,57 @@ assert_eq IDLE "$(sqlite3 "$DB" "SELECT status FROM workspaces WHERE workspaceId
 assert_eq "0" "$(sqlite3 "$DB" "SELECT sessionStopUnconfirmed FROM workspaces WHERE workspaceId='ws-unconfirmed';")" "confirmed retry clears workspace quarantine"
 assert_eq "" "$(sqlite3 "$DB" "SELECT COALESCE(sessionStopUnconfirmedSessionId,'') FROM workspaces WHERE workspaceId='ws-unconfirmed';")" "confirmed retry clears the persisted session ID"
 assert_eq "1" "$(grep -c 'TASK_KILL_VERIFIED task=session-unconfirmed' "$LIFECYCLE_LOG")" "confirmed retry is recorded as verification, not a second kill"
+
+# A quarantined workspace is retried automatically by the GC/dispatch path.
+# API failures and sessions that remain active must not release the lease.
+mkdir -p "$MANUL_WORKSPACE/ws-auto-recovery"
+sqlite3 "$DB" "
+  INSERT INTO processed_comments(commentId,repository,issueNumber,status,attempts)
+  VALUES ('session-auto-recovery','owner/repo',7,'killed',1);
+  INSERT INTO workspaces(
+    workspaceId,workspacePath,status,currentTaskId,lastUsedAt,
+    sessionStopUnconfirmed,sessionStopUnconfirmedSessionId
+  ) VALUES (
+    'ws-auto-recovery','$MANUL_WORKSPACE/ws-auto-recovery','BUSY',
+    'session-auto-recovery',datetime('now'),1,'ses_killauto'
+  );
+"
+FAKE_API_UNAVAILABLE=true OPENCODE_BIN="$FAKE_OPENCODE" workspace_reconcile_quarantined_sessions
+assert_eq BUSY "$(sqlite3 "$DB" "SELECT status FROM workspaces WHERE workspaceId='ws-auto-recovery';")" "API unavailability preserves workspace quarantine"
+FAKE_ACTIVE_SESSION=ses_killauto OPENCODE_BIN="$FAKE_OPENCODE" workspace_reconcile_quarantined_sessions
+assert_eq BUSY "$(sqlite3 "$DB" "SELECT status FROM workspaces WHERE workspaceId='ws-auto-recovery';")" "active OpenCode session preserves workspace quarantine"
+LOCK_HELD_MARKER="$TEST_DIR/task-control-lock-held"
+LOCK_FILE="$(task_control_lock_path session-auto-recovery)"
+flock -Fn "$LOCK_FILE" bash -c 'touch "$1"; sleep 1' lock-holder "$LOCK_HELD_MARKER" &
+LOCK_HOLDER_PID=$!
+for attempt in $(seq 1 50); do
+  [[ -f "$LOCK_HELD_MARKER" ]] && break
+  sleep 0.02
+done
+[[ -f "$LOCK_HELD_MARKER" ]] || { echo "FAIL: task control lock holder did not start" >&2; exit 1; }
+if flock -n "$LOCK_FILE" true >/dev/null 2>&1; then
+  fail "task control lock fixture did not retain the kernel lock"
+fi
+FAKE_ACTIVE_SESSION= OPENCODE_BIN="$FAKE_OPENCODE" workspace_reconcile_quarantined_sessions
+assert_eq BUSY "$(sqlite3 "$DB" "SELECT status FROM workspaces WHERE workspaceId='ws-auto-recovery';")" "reconciliation skips a task while its kill lock is held by another process"
+# Let the lock-holder command finish naturally; do not signal it from this
+# test shell. Cache BASHPID before command substitution so the marker refers
+# to this live shell, not the short-lived subshell used to compute its path.
+wait "$LOCK_HOLDER_PID"
+LOCK_HOLDER_PID=""
+LIVE_WORKER_PID="$BASHPID"
+LIVE_WORKER_MARKER="$(task_worker_marker_path "$LIVE_WORKER_PID")"
+printf '%s\n' session-auto-recovery >"$LIVE_WORKER_MARKER"
+FAKE_ACTIVE_SESSION= OPENCODE_BIN="$FAKE_OPENCODE" workspace_reconcile_quarantined_sessions
+assert_eq BUSY "$(sqlite3 "$DB" "SELECT status FROM workspaces WHERE workspaceId='ws-auto-recovery';")" "live task worker prevents release after OpenCode session becomes inactive"
+rm -f "$LIVE_WORKER_MARKER"
+FAKE_ACTIVE_SESSION= OPENCODE_BIN="$FAKE_OPENCODE" workspace_reconcile_quarantined_sessions
+assert_eq IDLE "$(sqlite3 "$DB" "SELECT status FROM workspaces WHERE workspaceId='ws-auto-recovery';")" "inactive session and stopped local processes automatically release workspace"
+assert_eq "" "$(sqlite3 "$DB" "SELECT COALESCE(currentTaskId,'') FROM workspaces WHERE workspaceId='ws-auto-recovery';")" "automatic recovery clears task ownership"
+assert_eq "0" "$(sqlite3 "$DB" "SELECT sessionStopUnconfirmed FROM workspaces WHERE workspaceId='ws-auto-recovery';")" "automatic recovery clears quarantine flag"
+assert_eq "" "$(sqlite3 "$DB" "SELECT COALESCE(sessionStopUnconfirmedSessionId,'') FROM workspaces WHERE workspaceId='ws-auto-recovery';")" "automatic recovery clears stored session ID"
+assert_eq "1" "$(grep -c 'WORKSPACE_QUARANTINE_RELEASED task=session-auto-recovery' "$LIFECYCLE_LOG")" "automatic recovery is recorded in lifecycle log"
+
 if ! timeout --kill-after=2s 15s bash -x "$SCRIPT_DIR/manul-task-kill.sh" queued-kill --reason "cancel queued work" > /dev/null 2>"$TEST_DIR/killer.stderr"; then
   echo "FAIL: queued task kill command returned non-zero" >&2
   cat "$TEST_DIR/killer.stderr" >&2 || true
