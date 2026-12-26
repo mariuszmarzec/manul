@@ -129,11 +129,16 @@ HOME_INACTIVE="$(make_fixture inactive true)"
 setup_script_copy "$HOME_INACTIVE"
 cat > "$HOME_INACTIVE/bin/opencode" <<'OPENCODE'
 #!/usr/bin/env bash
+if [[ "${FAKE_API_DELAY_SECONDS:-0}" != "0" ]]; then
+  sleep "$FAKE_API_DELAY_SECONDS"
+fi
 printf '{"data":{"ses_other":{"id":"ses_other"}}}\n'
 OPENCODE
 chmod +x "$HOME_INACTIVE/bin/opencode"
+export FAKE_API_DELAY_SECONDS=6
 RC="$(run_prune "$HOME_INACTIVE" OPENCODE_BIN="$HOME_INACTIVE/bin/opencode")"
-assert_eq 'inactive session allows prune' '0' "$RC"
+unset FAKE_API_DELAY_SECONDS
+assert_eq 'inactive session allows prune after delayed OpenCode API response' '0' "$RC"
 assert_missing 'workspace removed after inactive verification' "$HOME_INACTIVE/.manul/workspace"
 assert_exists 'config still preserved' "$HOME_INACTIVE/.manul/config.json"
 assert_exists 'disabled marker created after successful prune' "$HOME_INACTIVE/.manul.disabled"
