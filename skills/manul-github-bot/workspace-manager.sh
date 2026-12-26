@@ -126,6 +126,39 @@ workspace_release() {
   sqlite3 "$DB" "UPDATE workspaces SET status='IDLE', currentTaskId=NULL, lastUsedAt=datetime('now') WHERE workspaceId='$safe_ws_id';"
 }
 
+# Return success while any task-scoped local process can still mutate its
+# workspace. A missing/quiescent OpenCode server session is not sufficient if
+# the detached runner or its Manul worker is still alive.
+workspace_task_has_live_processes() {
+  local task_id="$1" pid pid_file marker marker_name
+  pid="$(find_task_executor_pid "$task_id" 2>/dev/null || true)"
+  if [[ "$pid" =~ ^[1-9][0-9]*$ ]] && task_process_is_running "$pid"; then
+    return 0
+  fi
+  pid="$(find_task_preflight_pid "$task_id" 2>/dev/null || true)"
+  if [[ "$pid" =~ ^[1-9][0-9]*$ ]] && task_process_is_running "$pid"; then
+    return 0
+  fi
+
+  pid_file="$(manul_task_file_path "$MANUL_DIR" "$task_id" "heartbeat.pid")"
+  pid="$(cat "$pid_file" 2>/dev/null || true)"
+  if [[ "$pid" =~ ^[1-9][0-9]*$ ]] && task_heartbeat_is_alive "$task_id" "$pid"; then
+    return 0
+  fi
+
+  for marker in "$MANUL_STATE_DIR"/worker-*.task; do
+    [ -f "$marker" ] || continue
+    [ "$(cat "$marker" 2>/dev/null || true)" = "$task_id" ] || continue
+    marker_name="${marker##*/}"
+    pid="${marker_name#worker-}"
+    pid="${pid%.task}"
+    if [[ "$pid" =~ ^[1-9][0-9]*$ ]] && task_worker_owns_task "$pid" "$task_id" && task_process_is_running "$pid"; then
+      return 0
+    fi
+  done
+  return 1
+}
+
 # Reconcile workspace quarantines left by an unconfirmed OpenCode task kill.
 # The same per-task control lock serializes this with the kill path: while an
 # operator kill is still terminating worker/executor processes, reconciliation
@@ -185,6 +218,13 @@ workspace_reconcile_quarantined_sessions() {
        [ "$current_quarantine" != "1" ] ||
        [ "$current_session" != "$session_id" ] ||
        { [ -n "$task_status" ] && [ "$task_status" != "killed" ] && [ "$task_status" != "cancelled" ]; }; then
+      task_control_lock_release
+      continue
+    fi
+
+    # Process-tree cleanup can fail independently of the OpenCode API. Keep
+    # the workspace pinned until every task-scoped local process is gone too.
+    if workspace_task_has_live_processes "$task_id"; then
       task_control_lock_release
       continue
     fi
