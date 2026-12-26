@@ -1883,6 +1883,8 @@ MANUL_PROGRESS_PROTOCOL
     if [ "$pr_rc" -eq 0 ] &&
        [ "$current_last_event_type" = "step_finish" ] &&
        [ "$current_stop_reason" = "stop" ] &&
+       [ "$_TASK_EXECUTION_KIND_INPUT" != "operator_query" ] &&
+       [ "$_TASK_EXECUTION_KIND_INPUT" != "repository_resolver" ] &&
        [ -n "$session_id" ] &&
        [ "$internal_clean_stop_continuations_used" -lt "$CLEAN_STOP_CONTINUATIONS_MAX" ] &&
        [ "$current_has_control_marker" = "false" ] &&
