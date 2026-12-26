@@ -159,6 +159,9 @@ LOCK_HELD_MARKER="$TEST_DIR/task-control-lock-held"
   : >"$LOCK_HELD_MARKER"
   sleep 1
   task_control_lock_release
+  # The lock assertion above is the test target; make the helper process exit
+  # successfully even if the shell's final builtin status is non-zero.
+  exit 0
 ) &
 LOCK_HOLDER_PID=$!
 for attempt in $(seq 1 50); do
