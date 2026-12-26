@@ -159,11 +159,11 @@ if [[ "$STATUS" != "killed" ]]; then
     SELECT changes();
     COMMIT;
   " 2>>"$LOG" | tail -n 1)"
-  task_control_lock_release
 
   if [[ "$CHANGED" != "1" ]]; then
     CURRENT_STATUS="$(sqlite3 -readonly "$DB" "SELECT status FROM processed_comments WHERE commentId='$SAFE_ID' LIMIT 1;" 2>/dev/null || true)"
     if [[ "$CURRENT_STATUS" != "killed" ]]; then
+      task_control_lock_release
       flock -u 217 || true
       exec 217>&-
       echo "ERROR: task state changed concurrently (current status: ${CURRENT_STATUS:-missing}); no process was signalled" >&2
@@ -172,7 +172,6 @@ if [[ "$STATUS" != "killed" ]]; then
   fi
   lc_log "TASK_KILL_REQUESTED" "task=$TASK_ID previous_status=$STATUS reason=$REASON"
 else
-  task_control_lock_release
   log "task $TASK_ID was already killed; completing any remaining process cleanup"
 fi
 
@@ -218,6 +217,9 @@ if [[ "$WORKER_PID" =~ ^[1-9][0-9]*$ ]]; then
   terminate_task_heartbeat_for_claim "$TASK_ID" "$WORKER_PID" || log "WARN: heartbeat cleanup reported an error for $TASK_ID"
   terminate_task_worker_for_task "$WORKER_PID" "$TASK_ID" || log "ERROR: consumer worker cleanup reported an error for $TASK_ID"
 fi
+
+# Keep reconciliation out until all task-scoped process trees have been stopped.
+task_control_lock_release
 
 # Drop only undelivered external result payloads. Already-delivered receipts
 # are immutable evidence and cannot be retracted from the external system.
