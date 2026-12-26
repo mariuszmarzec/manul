@@ -155,13 +155,12 @@ FAKE_ACTIVE_SESSION=ses_killauto OPENCODE_BIN="$FAKE_OPENCODE" workspace_reconci
 assert_eq BUSY "$(sqlite3 "$DB" "SELECT status FROM workspaces WHERE workspaceId='ws-auto-recovery';")" "active OpenCode session preserves workspace quarantine"
 LOCK_HELD_MARKER="$TEST_DIR/task-control-lock-held"
 (
-  task_control_lock_acquire session-auto-recovery
+  # Hold the exact kernel lock from an independent descriptor. Avoid invoking
+  # the helper here: its shell bookkeeping is intentionally process-local.
+  exec 219>"$(task_control_lock_path session-auto-recovery)"
+  flock -n 219
   : >"$LOCK_HELD_MARKER"
   sleep 1
-  task_control_lock_release
-  # The lock assertion above is the test target; make the helper process exit
-  # successfully even if the shell's final builtin status is non-zero.
-  exit 0
 ) &
 LOCK_HOLDER_PID=$!
 for attempt in $(seq 1 50); do
