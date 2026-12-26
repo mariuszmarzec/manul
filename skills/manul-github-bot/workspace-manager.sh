@@ -142,8 +142,12 @@ workspace_task_has_live_processes() {
 
   pid_file="$(manul_task_file_path "$MANUL_DIR" "$task_id" "heartbeat.pid")"
   pid="$(cat "$pid_file" 2>/dev/null || true)"
-  if [[ "$pid" =~ ^[1-9][0-9]*$ ]] && task_heartbeat_is_alive "$task_id" "$pid"; then
-    return 0
+  if [[ "$pid" =~ ^[1-9][0-9]*$ ]] && task_process_is_running "$pid"; then
+    local heartbeat_ppid
+    heartbeat_ppid="$(ps -o ppid= -p "$pid" 2>/dev/null | tr -d '[:space:]')"
+    if [[ "$heartbeat_ppid" =~ ^[1-9][0-9]*$ ]] && task_heartbeat_is_alive "$task_id" "$heartbeat_ppid"; then
+      return 0
+    fi
   fi
 
   for marker in "$MANUL_STATE_DIR"/worker-*.task; do
