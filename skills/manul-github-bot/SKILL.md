@@ -97,6 +97,16 @@ same-session resumes is configured by
 (default: 3, valid range: 0..20). These internal resumes share the original
 execution timeout and do not consume additional Manul attempts.
 
+A normal OpenCode stop (step_finish reason=stop) without a Manul control
+marker can also resume the same session internally when a session ID is
+available and no timeout, permission rejection, or structured runtime error
+occurred. The maximum number of these clean-stop recovery turns is configured
+by automation.opencodeMaxMissingMarkerContinuations in ~/.manul/config.json
+(default: 1, valid range: 0..5). A recovery turn must still emit a genuine
+assistant control marker; a clean exit is never accepted as task success by
+itself. These resumes share the original execution timeout and do not consume
+additional Manul attempts.
+
 The OpenCode, Codex CLI, and Claude Code adapters apply the no-progress
 watchdog controlled by `automation.agentNoProgressTimeoutSeconds` in
 `~/.manul/config.json` (default: 900 seconds; use
