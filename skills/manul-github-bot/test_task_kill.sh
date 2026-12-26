@@ -105,7 +105,23 @@ case "$*" in
   "api post /api/session/ses_killunconfirmed/interrupt") echo '{"interrupted":true}' ;;
   "api get /api/session/active")
     [[ "${FAKE_API_UNAVAILABLE:-false}" != "true" ]] || exit 7
-    if [[ -n "${FAKE_ACTIVE_SESSION:-}" ]]; then printf '[{"id":"%s"}]\n' "$FAKE_ACTIVE_SESSION"; else echo '[]'; fi
+    case "${FAKE_API_RESPONSE_FORMAT:-data}" in
+      data)
+        if [[ -n "${FAKE_ACTIVE_SESSION:-}" ]]; then
+          printf '{"data":{"%s":{"type":"running"}}}\n' "$FAKE_ACTIVE_SESSION"
+        else
+          echo '{"data":{}}'
+        fi
+        ;;
+      array)
+        if [[ -n "${FAKE_ACTIVE_SESSION:-}" ]]; then
+          printf '[{"id":"%s"}]\n' "$FAKE_ACTIVE_SESSION"
+        else
+          echo '[]'
+        fi
+        ;;
+      *) exit 2 ;;
+    esac
     ;;
   *) echo "unexpected OpenCode API call: $*" >&2; exit 2 ;;
 esac
@@ -152,7 +168,9 @@ sqlite3 "$DB" "
 FAKE_API_UNAVAILABLE=true OPENCODE_BIN="$FAKE_OPENCODE" workspace_reconcile_quarantined_sessions
 assert_eq BUSY "$(sqlite3 "$DB" "SELECT status FROM workspaces WHERE workspaceId='ws-auto-recovery';")" "API unavailability preserves workspace quarantine"
 FAKE_ACTIVE_SESSION=ses_killauto OPENCODE_BIN="$FAKE_OPENCODE" workspace_reconcile_quarantined_sessions
-assert_eq BUSY "$(sqlite3 "$DB" "SELECT status FROM workspaces WHERE workspaceId='ws-auto-recovery';")" "active OpenCode session preserves workspace quarantine"
+assert_eq BUSY "$(sqlite3 "$DB" "SELECT status FROM workspaces WHERE workspaceId='ws-auto-recovery';")" "current OpenCode data-map response preserves quarantine for an active session"
+FAKE_API_RESPONSE_FORMAT=array FAKE_ACTIVE_SESSION=ses_killauto OPENCODE_BIN="$FAKE_OPENCODE" workspace_reconcile_quarantined_sessions
+assert_eq BUSY "$(sqlite3 "$DB" "SELECT status FROM workspaces WHERE workspaceId='ws-auto-recovery';")" "legacy array response remains supported for an active session"
 LOCK_HELD_MARKER="$TEST_DIR/task-control-lock-held"
 LOCK_FILE="$(task_control_lock_path session-auto-recovery)"
 flock -Fn "$LOCK_FILE" bash -c 'touch "$1"; sleep 1' lock-holder "$LOCK_HELD_MARKER" &
