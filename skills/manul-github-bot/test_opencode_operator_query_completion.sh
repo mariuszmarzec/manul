@@ -184,7 +184,7 @@ grep -Fxq 'Operator answer: one task is running.' "$OPERATOR_WORKSPACE/stdout"
 [ "$(cat "$OPERATOR_WORKSPACE/opencode-run-count")" = "1" ]
 echo "PASS: clean operator answer inherits full configured tools/MCP and completes without TASK_DONE or redundant continuation"
 
-REPOSITORY_RESOLVER_WORKSPACE="$MANUL_WORKSPACE/operator-query/resolver-fixture"
+REPOSITORY_RESOLVER_WORKSPACE="$MANUL_WORKSPACE/operator-query/oq-resolver-fixture"
 run_case repository-resolver-fixture repository_resolver "$REPOSITORY_RESOLVER_WORKSPACE"
 
 jq -e '
