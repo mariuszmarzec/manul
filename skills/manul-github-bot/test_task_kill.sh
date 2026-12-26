@@ -105,6 +105,9 @@ case "$*" in
   "api post /api/session/ses_killunconfirmed/interrupt") echo '{"interrupted":true}' ;;
   "api get /api/session/active")
     [[ "${FAKE_API_UNAVAILABLE:-false}" != "true" ]] || exit 7
+    if [[ "${FAKE_API_DELAY_SECONDS:-0}" != "0" ]]; then
+      sleep "$FAKE_API_DELAY_SECONDS"
+    fi
     case "${FAKE_API_RESPONSE_FORMAT:-data}" in
       data)
         if [[ -n "${FAKE_ACTIVE_SESSION:-}" ]]; then
@@ -169,6 +172,8 @@ FAKE_API_UNAVAILABLE=true OPENCODE_BIN="$FAKE_OPENCODE" workspace_reconcile_quar
 assert_eq BUSY "$(sqlite3 "$DB" "SELECT status FROM workspaces WHERE workspaceId='ws-auto-recovery';")" "API unavailability preserves workspace quarantine"
 FAKE_ACTIVE_SESSION=ses_killauto OPENCODE_BIN="$FAKE_OPENCODE" workspace_reconcile_quarantined_sessions
 assert_eq BUSY "$(sqlite3 "$DB" "SELECT status FROM workspaces WHERE workspaceId='ws-auto-recovery';")" "current OpenCode data-map response preserves quarantine for an active session"
+FAKE_API_DELAY_SECONDS=4 OPENCODE_BIN="$FAKE_OPENCODE" task_opencode_session_verify_inactive ses_killauto "$FAKE_OPENCODE"
+assert_eq 0 "$?" "session verification tolerates a busy OpenCode API taking four seconds"
 FAKE_API_RESPONSE_FORMAT=array FAKE_ACTIVE_SESSION=ses_killauto OPENCODE_BIN="$FAKE_OPENCODE" workspace_reconcile_quarantined_sessions
 assert_eq BUSY "$(sqlite3 "$DB" "SELECT status FROM workspaces WHERE workspaceId='ws-auto-recovery';")" "legacy array response remains supported for an active session"
 LOCK_HELD_MARKER="$TEST_DIR/task-control-lock-held"
