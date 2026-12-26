@@ -104,6 +104,10 @@ case "$*" in
   "api post /api/session/ses_killconfirmed/interrupt") echo '{"interrupted":true}' ;;
   "api post /api/session/ses_killunconfirmed/interrupt") echo '{"interrupted":true}' ;;
   api\ post\ /api/session/*/interrupt)
+    if [[ "${EXPECT_CONTROL_FD_CLOSED:-false}" == "true" && -e "/proc/$BASHPID/fd/217" ]]; then
+      echo "Todo outbox lock descriptor 217 leaked into OpenCode interrupt process" >&2
+      exit 93
+    fi
     if [[ "${EXPECT_CONTROL_FD_CLOSED:-false}" == "true" && -e "/proc/$BASHPID/fd/218" ]]; then
       echo "task-control descriptor 218 leaked into OpenCode interrupt process" >&2
       exit 91
@@ -111,6 +115,10 @@ case "$*" in
     echo '{"interrupted":true}'
     ;;
   "api get /api/session/active")
+    if [[ "${EXPECT_CONTROL_FD_CLOSED:-false}" == "true" && -e "/proc/$BASHPID/fd/217" ]]; then
+      echo "Todo outbox lock descriptor 217 leaked into OpenCode API process" >&2
+      exit 94
+    fi
     if [[ "${EXPECT_CONTROL_FD_CLOSED:-false}" == "true" && -e "/proc/$BASHPID/fd/218" ]]; then
       echo "task-control descriptor 218 leaked into OpenCode API process" >&2
       exit 92
@@ -157,16 +165,19 @@ assert_eq "1" "$(sqlite3 "$DB" "SELECT sessionStopUnconfirmed FROM workspaces WH
 assert_eq ses_killunconfirmed "$(sqlite3 "$DB" "SELECT sessionStopUnconfirmedSessionId FROM workspaces WHERE workspaceId='ws-unconfirmed';")" "orphaned session ID survives task session_id clearing"
 source "$SCRIPT_DIR/workspace-manager.sh"
 
-# The task-control flock is held across the OpenCode interrupt/verification
-# calls. Those CLI processes must close FD 218 before exec so a detached
-# OpenCode service cannot inherit and pin the task lock indefinitely.
+# The task-control and Todo outbox flocks are held across OpenCode API calls.
+# Neither lock descriptor may be inherited by a detached OpenCode service.
+exec 217>"$TEST_DIR/outbox-lock-inheritance.lock"
+flock 217
 exec 218>"$TEST_DIR/task-control-inheritance.lock"
 flock 218
 EXPECT_CONTROL_FD_CLOSED=true task_opencode_abort_and_verify "ses_lockfdprobe" "$FAKE_OPENCODE" \
-  || fail "OpenCode API children inherited the task-control lock descriptor"
-pass "OpenCode interrupt and verification children do not inherit task-control FD 218"
+  || fail "OpenCode API children inherited a Manul lock descriptor"
+pass "OpenCode interrupt and verification children do not inherit Manul lock FDs 217/218"
 flock -u 218
 exec 218>&-
+flock -u 217
+exec 217>&-
 
 workspace_cleanup_stale 0
 assert_eq BUSY "$(sqlite3 "$DB" "SELECT status FROM workspaces WHERE workspaceId='ws-unconfirmed';")" "stale cleanup cannot reclaim an unconfirmed OpenCode workspace"
