@@ -105,7 +105,7 @@ case "$*" in
   "api post /api/session/ses_killunconfirmed/interrupt") echo '{"interrupted":true}' ;;
   "api get /api/session/active")
     [[ "${FAKE_API_UNAVAILABLE:-false}" != "true" ]] || exit 7
-    if [[ -n "${FAKE_ACTIVE_SESSION:-}" ]]; then printf '[{"id":"%s"}]\\n' "$FAKE_ACTIVE_SESSION"; else echo '[]'; fi
+    if [[ -n "${FAKE_ACTIVE_SESSION:-}" ]]; then printf '[{"id":"%s"}]\n' "$FAKE_ACTIVE_SESSION"; else echo '[]'; fi
     ;;
   *) echo "unexpected OpenCode API call: $*" >&2; exit 2 ;;
 esac
@@ -153,6 +153,10 @@ FAKE_API_UNAVAILABLE=true OPENCODE_BIN="$FAKE_OPENCODE" workspace_reconcile_quar
 assert_eq BUSY "$(sqlite3 "$DB" "SELECT status FROM workspaces WHERE workspaceId='ws-auto-recovery';")" "API unavailability preserves workspace quarantine"
 FAKE_ACTIVE_SESSION=ses_killauto OPENCODE_BIN="$FAKE_OPENCODE" workspace_reconcile_quarantined_sessions
 assert_eq BUSY "$(sqlite3 "$DB" "SELECT status FROM workspaces WHERE workspaceId='ws-auto-recovery';")" "active OpenCode session preserves workspace quarantine"
+task_control_lock_acquire session-auto-recovery
+FAKE_ACTIVE_SESSION= OPENCODE_BIN="$FAKE_OPENCODE" workspace_reconcile_quarantined_sessions
+assert_eq BUSY "$(sqlite3 "$DB" "SELECT status FROM workspaces WHERE workspaceId='ws-auto-recovery';")" "reconciliation skips a task while its kill lock is held"
+task_control_lock_release
 FAKE_ACTIVE_SESSION= OPENCODE_BIN="$FAKE_OPENCODE" workspace_reconcile_quarantined_sessions
 assert_eq IDLE "$(sqlite3 "$DB" "SELECT status FROM workspaces WHERE workspaceId='ws-auto-recovery';")" "inactive OpenCode session automatically releases workspace"
 assert_eq "" "$(sqlite3 "$DB" "SELECT COALESCE(currentTaskId,'') FROM workspaces WHERE workspaceId='ws-auto-recovery';")" "automatic recovery clears task ownership"
