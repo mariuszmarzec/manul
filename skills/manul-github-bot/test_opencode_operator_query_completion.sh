@@ -184,6 +184,30 @@ grep -Fxq 'Operator answer: one task is running.' "$OPERATOR_WORKSPACE/stdout"
 [ "$(cat "$OPERATOR_WORKSPACE/opencode-run-count")" = "1" ]
 echo "PASS: clean operator answer inherits full configured tools/MCP and completes without TASK_DONE or redundant continuation"
 
+REPOSITORY_RESOLVER_WORKSPACE="$MANUL_WORKSPACE/operator-query/resolver-fixture"
+run_case repository-resolver-fixture repository_resolver "$REPOSITORY_RESOLVER_WORKSPACE"
+
+jq -e '
+  .status == "COMPLETED"
+  and .runtime == "opencode"
+  and .exit_code == 0
+' "$REPOSITORY_RESOLVER_WORKSPACE/result.json" >/dev/null
+grep -Fxq 'Operator answer: one task is running.' "$REPOSITORY_RESOLVER_WORKSPACE/stdout"
+! grep -q '^TASK_DONE
+run_case repository-fixture repository "$REPOSITORY_WORKSPACE"
+
+jq -e '
+  .status == "FAILED"
+  and .failure_code == "COMPLETION_MARKER_MISSING"
+  and (.summary | contains("without a completion marker"))
+' "$REPOSITORY_WORKSPACE/result.json" >/dev/null
+[ "$(cat "$REPOSITORY_WORKSPACE/controller-exit-code")" -ne 0 ]
+echo "PASS: repository execution still fails closed when TASK_DONE is missing"
+ "$REPOSITORY_RESOLVER_WORKSPACE/stdout"
+[ "$(cat "$REPOSITORY_RESOLVER_WORKSPACE/controller-exit-code")" = "0" ]
+[ "$(cat "$REPOSITORY_RESOLVER_WORKSPACE/opencode-run-count")" = "1" ]
+echo "PASS: repository resolver clean stop completes once without TASK_DONE"
+
 REPOSITORY_WORKSPACE="$MANUL_WORKSPACE/ws-fixture"
 run_case repository-fixture repository "$REPOSITORY_WORKSPACE"
 
