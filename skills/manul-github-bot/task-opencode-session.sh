@@ -23,7 +23,9 @@ task_opencode_session_for_attempt() {
 task_opencode_session_verify_inactive() {
   local session_id="$1" opencode_bin="$2" active_output active
   [[ "$session_id" =~ ^ses_[A-Za-z0-9]+$ && -x "$opencode_bin" ]] || return 1
-  active_output="$(timeout --kill-after=1s 3s "$opencode_bin" api get /api/session/active 2>/dev/null)" || return 2
+  # The local OpenCode service can take longer than three seconds to answer
+  # when its daemon is busy; a timeout must not be mistaken for an unknown session.
+  active_output="$(timeout --kill-after=2s 10s "$opencode_bin" api get /api/session/active 2>/dev/null)" || return 2
   printf '%s' "$active_output" | jq -e 'type == "array" or (.sessions | type == "array") or (.data | type == "object")' >/dev/null 2>&1 || return 2
   active="$(printf '%s' "$active_output" | jq -r --arg sid "$session_id" '
     if type == "array" then
