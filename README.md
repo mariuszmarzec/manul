@@ -70,6 +70,34 @@ manul stop
 manul --update
 ```
 
+### Optional browser control panel
+
+The local browser GUI is **not installed or enabled by the normal Manul
+installer**. Install it separately for the selected runtime:
+
+```bash
+manul --install gui
+# for a named instance:
+serval --install gui
+
+# remove the optional GUI without changing task/monitor data:
+manul --uninstall gui
+```
+
+Once installed, the GUI starts and stops with that Manul instance and is
+available at http://127.0.0.1:8765 for the default instance. Named instances
+select a deterministic separate port; set MANUL_GUI_PORT when installing to
+override it. The panel shows the task queue and active/paused prompt monitors,
+can force-kill an eligible task, and can restart Manul through its normal
+lifecycle command.
+
+The Bash server uses OpenBSD Netcat (nc) only as its HTTP transport. This is
+the sole additional host dependency, and it is required only when installing
+the GUI (netcat-openbsd on Debian/Ubuntu). The UI has no CDN, Node, npm,
+Python web framework, database of its own, or general-purpose shell endpoint.
+It binds only to loopback and protects write actions with same-origin checks
+and a private per-instance token.
+
 For an existing installation, `manul --update` fetches `origin/master` using
 fast-forward-only semantics, then deploys the shared source to every registered
 runtime. It refuses a dirty/diverged checkout and never initializes a missing

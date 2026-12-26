@@ -145,6 +145,16 @@ case "${1:-}" in
             exit "$daemon_rc"
         fi
 
+        # The browser control panel is an explicit per-instance opt-in. The
+        # regular installer never enables or starts it.
+        if [ -f "$MANUL_DIR/.gui-enabled" ]; then
+            if [ -x "$MANUL_DIR/manul-gui.sh" ]; then
+                "$MANUL_DIR/manul-gui.sh" start || log "WARNING: Manul automation is running, but its optional GUI did not start"
+            else
+                log "WARNING: GUI is enabled but its optional entrypoint is missing; run manul --install gui"
+            fi
+        fi
+
         log "Manul automation started"
         ;;
     stop)
@@ -160,6 +170,16 @@ case "${1:-}" in
         if "$DAEMON" status 2>/dev/null | grep -q '^running'; then
             log "ERROR: Manul daemon is still running after stop"
             exit 1
+        fi
+        if [ -f "$MANUL_DIR/.gui-enabled" ]; then
+            if [ -x "$MANUL_DIR/manul-gui.sh" ]; then
+                "$MANUL_DIR/manul-gui.sh" stop || {
+                    log "ERROR: optional Manul GUI did not confirm shutdown"
+                    exit 1
+                }
+            else
+                log "WARNING: GUI is enabled but its optional entrypoint is missing"
+            fi
         fi
         remove_watchdog_cron
         log "Manul automation stopped (daemon shutdown verified)"
