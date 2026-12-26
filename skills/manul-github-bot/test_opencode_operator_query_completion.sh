@@ -82,7 +82,7 @@ case "${1:-}" in
   run)
     count="$(cat "${OPENCODE_RUN_COUNT_FILE:-/dev/null}" 2>/dev/null || echo 0)"
     count=$((count + 1))
-    [ -n "${OPENCODE_RUN_COUNT_FILE:-}" ] && printf '%s\\n' "$count" >"$OPENCODE_RUN_COUNT_FILE"
+    [ -n "${OPENCODE_RUN_COUNT_FILE:-}" ] && printf '%s\n' "$count" >"$OPENCODE_RUN_COUNT_FILE"
     # Normal operator queries inherit the operator's complete configured tools
     # and MCP servers. The task overlay must not add a blanket tool deny.
     if [ "${MANUL_TASK_EXECUTION_KIND:-}" = "operator_query" ] || [ "${MANUL_TASK_EXECUTION_KIND:-}" = "repository" ]; then
