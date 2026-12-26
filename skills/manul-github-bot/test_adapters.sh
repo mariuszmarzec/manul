@@ -1335,35 +1335,85 @@ test_opencode_stop_without_marker() {
   local tmp
   tmp="$(mktemp -d)"
   trap 'rm -rf "$tmp"' RETURN
-  mkdir -p "$tmp/bin"
+  mkdir -p "$tmp/bin" "$tmp/runtime"
+  printf '%s\n' '{"automation":{"opencodeMaxMissingMarkerContinuations":1}}' >"$tmp/runtime/config.json"
   cat >"$tmp/bin/opencode" <<'MOCK'
 #!/usr/bin/env bash
-printf '%s\n' '{"type":"text","timestamp":1000,"sessionID":"ses_stop","part":{"type":"text","text":"The file is inconsistent. Let me rewrite it cleanly:"}}'
-printf '%s\n' '{"type":"step_finish","timestamp":1100,"sessionID":"ses_stop","part":{"type":"step-finish","reason":"stop"}}'
+count="$(cat "$MOCK_COUNT_FILE" 2>/dev/null || echo 0)"
+count=$((count + 1))
+printf '%s\n' "$count" >"$MOCK_COUNT_FILE"
+printf '%s\n' "$*" >>"$MOCK_ARGS_FILE"
+if [ "$count" -eq 1 ]; then
+  printf '%s\n' '{"type":"text","timestamp":1000,"sessionID":"ses_stop","part":{"type":"text","text":"The file is inconsistent. Let me rewrite it cleanly:"}}'
+  printf '%s\n' '{"type":"step_finish","timestamp":1100,"sessionID":"ses_stop","part":{"type":"step-finish","reason":"stop"}}'
+  exit 0
+fi
+printf '%s\n' '{"type":"text","timestamp":1200,"sessionID":"ses_stop","part":{"type":"text","text":"TASK_DONE recovered after clean stop"}}'
+printf '%s\n' '{"type":"step_finish","timestamp":1300,"sessionID":"ses_stop","part":{"type":"step-finish","reason":"stop"}}'
 exit 0
 MOCK
   chmod +x "$tmp/bin/opencode"
-  echo "Do the task" >"$tmp/prompt"
+  printf '%s\n' 'Do the task' >"$tmp/prompt"
 
   local out rc
-  out="$(PATH="$tmp/bin:$PATH" OPENCODE_BIN="$tmp/bin/opencode"     AGENT_RUNTIME=opencode MANUL_DIR="$tmp/runtime"     bash "$SCRIPT_DIR/opencode-adapter.sh"       --task-id oc-stop --prompt "$tmp/prompt" --workspace "$tmp"       --attempt 1 --timeout 30 --session-id ""       --stdout-file "$tmp/stdout" --stderr-file "$tmp/stderr" 2>/dev/null)"
+  out="$(PATH="$tmp/bin:$PATH" OPENCODE_BIN="$tmp/bin/opencode" \
+    MOCK_COUNT_FILE="$tmp/count" MOCK_ARGS_FILE="$tmp/args" \
+    AGENT_RUNTIME=opencode MANUL_DIR="$tmp/runtime" \
+    bash "$SCRIPT_DIR/opencode-adapter.sh" \
+      --task-id oc-stop --prompt "$tmp/prompt" --workspace "$tmp" \
+      --attempt 1 --timeout 30 --session-id "" \
+      --stdout-file "$tmp/stdout" --stderr-file "$tmp/stderr" 2>/dev/null)"
   rc=$?
 
-  assert_json_status "$out" "FAILED" "OpenCode normal stop without TASK_DONE is a real failure"
-  [ "$rc" -eq 1 ] && ok "OpenCode marker-missing stop returns rc=1" || fail "OpenCode marker-missing stop rc=$rc"
+  assert_json_status "$out" "COMPLETED" "OpenCode clean stop without TASK_DONE resumes the same session and completes"
+  [ "$rc" -eq 0 ] && ok "Recovered clean stop returns success only after TASK_DONE" || fail "Recovered clean stop rc=$rc"
+  [ "$(cat "$tmp/count")" = "2" ] && ok "One bounded same-session continuation follows a clean stop" || fail "Clean-stop invocation count was $(cat "$tmp/count" 2>/dev/null || echo missing)"
+  grep -Fq -- '--session ses_stop' "$tmp/args" && ok "Clean-stop continuation resumes the original OpenCode session" || fail "Clean-stop continuation did not pass the session ID"
+  printf '%s' "$out" | jq -e '.diagnostics.internal_clean_stop_continuations_used == 1' >/dev/null \
+    && ok "Clean-stop continuation count is exposed in diagnostics" || fail "Clean-stop continuation count missing"
+}
+
+test_opencode_clean_stop_continuation_is_bounded() {
+  local tmp out rc
+  tmp="$(mktemp -d)"
+  trap 'rm -rf "$tmp"' RETURN
+  mkdir -p "$tmp/bin" "$tmp/runtime"
+  printf '%s\n' '{"automation":{"opencodeMaxMissingMarkerContinuations":1}}' >"$tmp/runtime/config.json"
+  cat >"$tmp/bin/opencode" <<'MOCK'
+#!/usr/bin/env bash
+count="$(cat "$MOCK_COUNT_FILE" 2>/dev/null || echo 0)"
+count=$((count + 1))
+printf '%s\n' "$count" >"$MOCK_COUNT_FILE"
+printf '%s\n' '{"type":"text","timestamp":1000,"sessionID":"ses_bounded","part":{"type":"text","text":"Still working"}}'
+printf '%s\n' '{"type":"step_finish","timestamp":1100,"sessionID":"ses_bounded","part":{"type":"step-finish","reason":"stop"}}'
+exit 0
+MOCK
+  chmod +x "$tmp/bin/opencode"
+  printf '%s\n' 'Do the task' >"$tmp/prompt"
+
+  out="$(PATH="$tmp/bin:$PATH" OPENCODE_BIN="$tmp/bin/opencode" \
+    MOCK_COUNT_FILE="$tmp/count" AGENT_RUNTIME=opencode MANUL_DIR="$tmp/runtime" \
+    bash "$SCRIPT_DIR/opencode-adapter.sh" \
+      --task-id oc-stop-bounded --prompt "$tmp/prompt" --workspace "$tmp" \
+      --attempt 1 --timeout 30 --session-id "" \
+      --stdout-file "$tmp/stdout" --stderr-file "$tmp/stderr" 2>/dev/null)"
+  rc=$?
+
+  assert_json_status "$out" "FAILED" "Repeated clean stop without a marker remains a failure after the bounded continuation"
+  [ "$rc" -eq 1 ] && ok "Exhausted clean-stop continuation returns failure" || fail "Bounded clean-stop rc=$rc"
+  [ "$(cat "$tmp/count")" = "2" ] && ok "Clean-stop recovery never exceeds its configured continuation budget" || fail "Bounded clean-stop invocation count was $(cat "$tmp/count" 2>/dev/null || echo missing)"
   printf '%s' "$out" | jq -r '.failure_code // empty' | grep -qx 'COMPLETION_MARKER_MISSING' \
-    && ok "OpenCode clean stop without TASK_DONE gets a dedicated failure code" \
-    || fail "OpenCode marker-missing stop failure_code was not COMPLETION_MARKER_MISSING"
-  printf '%s' "$out" | jq -e '.diagnostics.process_exit_code == 0 and .diagnostics.last_event_type == "step_finish" and .diagnostics.completion_marker_seen == false' >/dev/null \
-    && ok "Marker-missing result records clean exit, final event and absent completion marker" \
-    || fail "Marker-missing result lacks exit/event/marker diagnostics"
+    && ok "Exhausted clean stop retains the explicit missing-marker failure code" || fail "Bounded clean stop lost COMPLETION_MARKER_MISSING"
+  printf '%s' "$out" | jq -e '.diagnostics.internal_clean_stop_continuations_used == 1 and .diagnostics.completion_marker_seen == false' >/dev/null \
+    && ok "Exhausted clean stop preserves marker and continuation diagnostics" || fail "Bounded clean-stop diagnostics are incomplete"
 }
 
 test_opencode_missing_marker_diagnostics() {
   local tmp out rc
   tmp="$(mktemp -d)"
   trap 'rm -rf "$tmp"' RETURN
-  mkdir -p "$tmp/bin"
+  mkdir -p "$tmp/bin" "$tmp/runtime"
+  printf '%s\n' '{"automation":{"opencodeMaxMissingMarkerContinuations":0}}' >"$tmp/runtime/config.json"
   cat >"$tmp/bin/opencode" <<'MOCK'
 #!/usr/bin/env bash
 printf '%s\n' '{"type":"text","timestamp":1000,"sessionID":"ses_diag_stop","part":{"type":"text","text":"Worked on the task but stopped early"}}'
@@ -2688,6 +2738,7 @@ test_opencode_step_limit_resumes_inside_attempt
 test_opencode_step_limit_text_is_not_authoritative
 test_opencode_tool_payload_cannot_emit_completion_marker
 test_opencode_stop_without_marker
+test_opencode_clean_stop_continuation_is_bounded
 test_opencode_missing_marker_diagnostics
 test_opencode_step_limit_diagnostics
 test_opencode_marker_in_tool_output_diagnostics
