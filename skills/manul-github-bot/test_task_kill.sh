@@ -4,7 +4,7 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 TEST_DIR="$(mktemp -d)"
-trap 'for pid in "${WORKER_PID:-}" "${OTHER_WORKER_PID:-}"; do if [[ -n "$pid" ]]; then kill -KILL "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; fi; done; rm -rf "$TEST_DIR"' EXIT
+trap 'for pid in "${WORKER_PID:-}" "${OTHER_WORKER_PID:-}" "${LOCK_HOLDER_PID:-}"; do if [[ -n "$pid" ]]; then kill -KILL "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; fi; done; rm -rf "$TEST_DIR"' EXIT
 
 export HOME="$TEST_DIR/home"
 export MANUL_DIR="$HOME/.manul"
@@ -154,23 +154,22 @@ assert_eq BUSY "$(sqlite3 "$DB" "SELECT status FROM workspaces WHERE workspaceId
 FAKE_ACTIVE_SESSION=ses_killauto OPENCODE_BIN="$FAKE_OPENCODE" workspace_reconcile_quarantined_sessions
 assert_eq BUSY "$(sqlite3 "$DB" "SELECT status FROM workspaces WHERE workspaceId='ws-auto-recovery';")" "active OpenCode session preserves workspace quarantine"
 LOCK_HELD_MARKER="$TEST_DIR/task-control-lock-held"
-(
-  # Hold the exact kernel lock from an independent descriptor. Avoid invoking
-  # the helper here: its shell bookkeeping is intentionally process-local.
-  exec 219>"$(task_control_lock_path session-auto-recovery)"
-  flock -n 219
-  : >"$LOCK_HELD_MARKER"
-  sleep 1
-) &
+LOCK_FILE="$(task_control_lock_path session-auto-recovery)"
+flock -Fn "$LOCK_FILE" bash -c 'touch "$1"; exec sleep 30' lock-holder "$LOCK_HELD_MARKER" &
 LOCK_HOLDER_PID=$!
 for attempt in $(seq 1 50); do
   [[ -f "$LOCK_HELD_MARKER" ]] && break
   sleep 0.02
 done
 [[ -f "$LOCK_HELD_MARKER" ]] || { echo "FAIL: task control lock holder did not start" >&2; exit 1; }
+if flock -n "$LOCK_FILE" true >/dev/null 2>&1; then
+  fail "task control lock fixture did not retain the kernel lock"
+fi
 FAKE_ACTIVE_SESSION= OPENCODE_BIN="$FAKE_OPENCODE" workspace_reconcile_quarantined_sessions
 assert_eq BUSY "$(sqlite3 "$DB" "SELECT status FROM workspaces WHERE workspaceId='ws-auto-recovery';")" "reconciliation skips a task while its kill lock is held by another process"
-wait "$LOCK_HOLDER_PID"
+kill "$LOCK_HOLDER_PID" 2>/dev/null || true
+wait "$LOCK_HOLDER_PID" 2>/dev/null || true
+LOCK_HOLDER_PID=""
 LIVE_WORKER_MARKER="$(task_worker_marker_path "$BASHPID")"
 printf '%s\n' session-auto-recovery >"$LIVE_WORKER_MARKER"
 FAKE_ACTIVE_SESSION= OPENCODE_BIN="$FAKE_OPENCODE" workspace_reconcile_quarantined_sessions
