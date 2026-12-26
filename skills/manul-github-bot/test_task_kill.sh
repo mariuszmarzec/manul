@@ -155,7 +155,7 @@ FAKE_ACTIVE_SESSION=ses_killauto OPENCODE_BIN="$FAKE_OPENCODE" workspace_reconci
 assert_eq BUSY "$(sqlite3 "$DB" "SELECT status FROM workspaces WHERE workspaceId='ws-auto-recovery';")" "active OpenCode session preserves workspace quarantine"
 LOCK_HELD_MARKER="$TEST_DIR/task-control-lock-held"
 LOCK_FILE="$(task_control_lock_path session-auto-recovery)"
-flock -Fn "$LOCK_FILE" bash -c 'touch "$1"; exec sleep 30' lock-holder "$LOCK_HELD_MARKER" &
+flock -Fn "$LOCK_FILE" bash -c 'touch "$1"; sleep 1' lock-holder "$LOCK_HELD_MARKER" &
 LOCK_HOLDER_PID=$!
 for attempt in $(seq 1 50); do
   [[ -f "$LOCK_HELD_MARKER" ]] && break
@@ -167,17 +167,16 @@ if flock -n "$LOCK_FILE" true >/dev/null 2>&1; then
 fi
 FAKE_ACTIVE_SESSION= OPENCODE_BIN="$FAKE_OPENCODE" workspace_reconcile_quarantined_sessions
 assert_eq BUSY "$(sqlite3 "$DB" "SELECT status FROM workspaces WHERE workspaceId='ws-auto-recovery';")" "reconciliation skips a task while its kill lock is held by another process"
-# Keep xtrace enabled through the next two reconciliation assertions so a
-# fail-fast exit identifies the exact command rather than hiding behind set -e.
-set -x
-kill "$LOCK_HOLDER_PID" 2>/dev/null || true
-wait "$LOCK_HOLDER_PID" 2>/dev/null || true
+# Let the lock-holder command finish naturally; do not signal it from this
+# test shell. Cache BASHPID before command substitution so the marker refers
+# to this live shell, not the short-lived subshell used to compute its path.
+wait "$LOCK_HOLDER_PID"
 LOCK_HOLDER_PID=""
-LIVE_WORKER_MARKER="$(task_worker_marker_path "$BASHPID")"
+LIVE_WORKER_PID="$BASHPID"
+LIVE_WORKER_MARKER="$(task_worker_marker_path "$LIVE_WORKER_PID")"
 printf '%s\n' session-auto-recovery >"$LIVE_WORKER_MARKER"
 FAKE_ACTIVE_SESSION= OPENCODE_BIN="$FAKE_OPENCODE" workspace_reconcile_quarantined_sessions
 assert_eq BUSY "$(sqlite3 "$DB" "SELECT status FROM workspaces WHERE workspaceId='ws-auto-recovery';")" "live task worker prevents release after OpenCode session becomes inactive"
-set +x
 rm -f "$LIVE_WORKER_MARKER"
 FAKE_ACTIVE_SESSION= OPENCODE_BIN="$FAKE_OPENCODE" workspace_reconcile_quarantined_sessions
 assert_eq IDLE "$(sqlite3 "$DB" "SELECT status FROM workspaces WHERE workspaceId='ws-auto-recovery';")" "inactive session and stopped local processes automatically release workspace"
