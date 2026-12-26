@@ -169,8 +169,13 @@ done
 FAKE_ACTIVE_SESSION= OPENCODE_BIN="$FAKE_OPENCODE" workspace_reconcile_quarantined_sessions
 assert_eq BUSY "$(sqlite3 "$DB" "SELECT status FROM workspaces WHERE workspaceId='ws-auto-recovery';")" "reconciliation skips a task while its kill lock is held by another process"
 wait "$LOCK_HOLDER_PID"
+LIVE_WORKER_MARKER="$(task_worker_marker_path "$BASHPID")"
+printf '%s\n' session-auto-recovery >"$LIVE_WORKER_MARKER"
 FAKE_ACTIVE_SESSION= OPENCODE_BIN="$FAKE_OPENCODE" workspace_reconcile_quarantined_sessions
-assert_eq IDLE "$(sqlite3 "$DB" "SELECT status FROM workspaces WHERE workspaceId='ws-auto-recovery';")" "inactive OpenCode session automatically releases workspace"
+assert_eq BUSY "$(sqlite3 "$DB" "SELECT status FROM workspaces WHERE workspaceId='ws-auto-recovery';")" "live task worker prevents release after OpenCode session becomes inactive"
+rm -f "$LIVE_WORKER_MARKER"
+FAKE_ACTIVE_SESSION= OPENCODE_BIN="$FAKE_OPENCODE" workspace_reconcile_quarantined_sessions
+assert_eq IDLE "$(sqlite3 "$DB" "SELECT status FROM workspaces WHERE workspaceId='ws-auto-recovery';")" "inactive session and stopped local processes automatically release workspace"
 assert_eq "" "$(sqlite3 "$DB" "SELECT COALESCE(currentTaskId,'') FROM workspaces WHERE workspaceId='ws-auto-recovery';")" "automatic recovery clears task ownership"
 assert_eq "0" "$(sqlite3 "$DB" "SELECT sessionStopUnconfirmed FROM workspaces WHERE workspaceId='ws-auto-recovery';")" "automatic recovery clears quarantine flag"
 assert_eq "" "$(sqlite3 "$DB" "SELECT COALESCE(sessionStopUnconfirmedSessionId,'') FROM workspaces WHERE workspaceId='ws-auto-recovery';")" "automatic recovery clears stored session ID"
