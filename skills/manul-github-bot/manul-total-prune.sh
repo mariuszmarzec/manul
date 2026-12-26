@@ -73,7 +73,7 @@ if [[ -n "$SESSION_IDS" ]]; then
     OPENCODE_CLI="$(command -v "$OPENCODE_CLI" 2>/dev/null || true)"
   fi
   [[ -n "$OPENCODE_CLI" && -x "$OPENCODE_CLI" ]] || fail "Quarantined sessions exist but the OpenCode CLI is unavailable; refusing to delete their workspaces"
-  ACTIVE_JSON="$(timeout --kill-after=2s 10s "$OPENCODE_CLI" api get /api/session/active 2>/dev/null)" \
+  ACTIVE_JSON="$(timeout --kill-after=1s 5s "$OPENCODE_CLI" api get /api/session/active 2>/dev/null)" \
     || fail "Could not query OpenCode active sessions; refusing to delete quarantined workspaces"
   echo "$ACTIVE_JSON" | jq -e '
     def valid_session: type == "object" and ((.id // .sessionID // "") | type == "string" and test("^ses_"));
