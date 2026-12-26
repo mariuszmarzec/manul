@@ -1347,3 +1347,34 @@ Progress updates are opt-in per task-source adapter through
   comments before retrying an ambiguous post. Human mode remains silent.
 - These updates are independent of heartbeat, lease renewal, recovery, task
   completion and the final result-delivery path.
+
+
+## 25. Optional local GUI contract
+
+The browser control panel is an explicit, per-runtime opt-in:
+
+- A standard Manul installation MUST NOT install or enable the GUI. Only
+  manul --install gui (or the matching named-instance command, such as
+  serval --install gui) creates its runtime symlink, enable marker, private
+  token and port setting.
+- The GUI MUST start and stop with the selected Manul automation lifecycle
+  only when that runtime's GUI enable marker exists. GUI installation MUST NOT
+  start or modify another runtime instance.
+- The HTTP listener MUST bind to 127.0.0.1 only. It MUST NOT expose a
+  general shell, arbitrary command, SQL or filesystem endpoint. The bundled
+  page MUST NOT depend on external assets or a third-party web framework.
+- Every state-changing HTTP request MUST validate the exact loopback Origin
+  and a per-instance private token. Token files MUST be regular non-symlink
+  files with mode 0600; no token or runtime credential is written to the
+  browser logs or returned by the API.
+- Task/daemon/monitor reads MUST use the existing Manul status and monitor
+  CLIs. The GUI MUST NOT write either SQLite registry directly. Task kills
+  MUST verify the current task state and delegate to the existing
+  manul-task-kill.sh process-control path. Restart MUST use the normal
+  automation lifecycle and MUST be detached because that lifecycle stops the
+  GUI server itself.
+- OpenBSD Netcat is an optional dependency required only when the GUI is
+  explicitly installed; it MUST NOT become a prerequisite of ordinary Manul
+  installation or runtime operation.
+- GUI uninstall MUST preserve task databases, monitor registry and
+  workspaces, configuration, logs and other Manul runtime data.

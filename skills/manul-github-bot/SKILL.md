@@ -1031,6 +1031,21 @@ tasks and leases before deciding whether a restart is needed.
 
 The current installer deliberately does not start the daemon automatically.
 
+The browser control panel is an optional per-instance component. It is absent
+from a normal install and is added only through:
+
+    manul --install gui
+    serval --install gui
+    manul --uninstall gui
+
+The GUI starts/stops with the selected instance after it has been installed.
+It uses Bash plus OpenBSD Netcat for its loopback HTTP listener; Netcat is not
+a prerequisite for the ordinary Manul runtime. The server binds to
+127.0.0.1, renders the existing manul-status and manul-monitor data,
+delegates task cancellation to manul-task-kill.sh, and restarts through the
+normal automation lifecycle. It does not expose arbitrary command execution.
+See LOCAL_INTERFACE.md for its routes, security boundary and operator behavior.
+
 The runtime isolation refactor has landed: the runtime is `~/.manul` and there is no migration path from obsolete `.openclaw/manul` state.
 
 ## Verification

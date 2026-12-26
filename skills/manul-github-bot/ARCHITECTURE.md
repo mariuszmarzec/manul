@@ -336,6 +336,37 @@ The monitor's prompt owns domain logic and external-action idempotency. The
 scheduler owns timing, non-overlap, run history and execution isolation.
 
 
+## Optional local GUI control plane
+
+The browser UI is an opt-in operator surface, installed independently into one
+runtime instance. The shared source owns manul-gui.sh; an explicit
+manul --install gui (or serval --install gui) adds the instance-local runtime
+symlink, enable marker, port selection and private token. The standard
+installer does not deploy or enable the GUI.
+
+When the instance starts, start-manul-automation.sh starts the GUI only when
+the instance's marker is present. The same lifecycle stops it after the daemon
+has stopped. The listener is a Bash loop using OpenBSD Netcat for HTTP
+transport, bound exclusively to 127.0.0.1; there is no separate runtime,
+database or third-party web framework.
+
+    Browser
+      |
+      | loopback HTTP + same-origin token
+      v
+    manul-gui.sh (Bash + nc)
+      |-- GET task snapshot ------> manul-status.sh --list --json
+      |-- GET monitor details ----> manul-monitor.sh show <id>
+      |-- POST kill task ---------> validate live status -> manul-task-kill.sh
+      `-- POST restart -----------> detached start-manul-automation.sh restart
+
+The server has no arbitrary shell/SQL/file operation. The task database and
+monitor registry remain authoritative; GUI reads use the existing CLIs, while
+mutations go through the existing kill and lifecycle paths. POST operations
+require a loopback Origin and a private mode-600 instance token. The UI is
+self-contained and makes no CDN or internet requests. Netcat is the only
+optional dependency and is checked only by the explicit GUI installer.
+
 
 ## GitHub control plane
 

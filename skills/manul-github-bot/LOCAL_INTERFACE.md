@@ -338,6 +338,49 @@ bash skills/manul-github-bot/test_task_kill.sh
 
 Shared state/concurrency changes should additionally run the relevant concurrency and workflow tests.
 
+## Optional browser control panel
+
+The local GUI is an optional per-instance operator interface. It is not created
+by the normal installer and has no effect until explicitly enabled:
+
+    manul --install gui
+    serval --install gui
+    manul --uninstall gui
+
+When enabled, it starts after the daemon has successfully started and stops
+with the instance. The default instance listens at
+http://127.0.0.1:8765; named instances use a deterministic separate port.
+Set MANUL_GUI_PORT when installing to override the selected port.
+
+The single Bash service uses OpenBSD Netcat (nc) for one HTTP request per
+connection. It binds to 127.0.0.1 only and has no external assets. Netcat is
+the only optional GUI dependency; the regular runtime installer does not check
+for or install it.
+
+The UI exposes a read-only task/monitor snapshot and these fixed operations:
+
+| Route | Behavior |
+|---|---|
+| GET / | Serve the bundled control panel |
+| GET /api/status | Read manul-status.sh --list --json, monitor list and daemon status |
+| GET /api/monitors/{id} | Read one monitor through manul-monitor.sh show |
+| POST /api/tasks/kill | Verify the task is currently killable, then delegate to manul-task-kill.sh |
+| POST /api/restart | Detach a request to the normal start-manul-automation.sh restart lifecycle |
+
+There is deliberately no generic command, shell, SQL or filesystem endpoint.
+All POST requests require the exact loopback Origin and a private, mode-600
+per-instance token delivered to the same-origin page. The task-kill route
+accepts only queued/running/waiting/blocked/delivery-pending task states; the
+existing Manul kill script remains authoritative for ownership, process-tree
+termination and session quarantine. Restart is asynchronous because the
+normal stop lifecycle also stops the GUI process. The panel warns that
+restarting can interrupt active tasks.
+
+The GUI reads monitor definitions and run history through manul-monitor;
+it never opens or changes monitors.db directly. Uninstalling the GUI removes
+only its optional symlink, enable marker and private token/port settings. Task
+databases, monitor registry/workspaces, configuration and logs are preserved.
+
 ## Important boundary
 
 Do not treat the current `~/.manul/state/manul.db` path as an external API contract.
