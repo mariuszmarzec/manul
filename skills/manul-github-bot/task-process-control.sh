@@ -357,6 +357,8 @@ task_control_lock_acquire() {
 task_control_lock_try_acquire() {
   local task_id="$1"
   local lock_path
+  # Do not replace FD 218 when this shell already owns a task-control lock.
+  [ "${TASK_CONTROL_LOCK_HELD:-false}" != "true" ] || return 1
   mkdir -p "$MANUL_LOCKS_DIR" || return 1
   lock_path="$(task_control_lock_path "$task_id")"
   exec 218> "$lock_path" || return 1
