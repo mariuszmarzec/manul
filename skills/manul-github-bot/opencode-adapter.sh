@@ -1654,6 +1654,16 @@ if ! [[ "$STEP_LIMIT_CONTINUATIONS_MAX" =~ ^[0-9]+$ ]] || [ "$STEP_LIMIT_CONTINU
     STEP_LIMIT_CONTINUATIONS_MAX=3
 fi
 
+# A clean OpenCode stop can occur after useful work (for example, a failed
+# auxiliary tool call) but before the agent emits Manul's required terminal
+# marker. Resume that same session once by default so the agent can finish or
+# report TASK_FAILED. Never infer success from a clean process exit.
+CLEAN_STOP_CONTINUATIONS_MAX="$(jq -r '.automation.opencodeMaxMissingMarkerContinuations // 1' "$MANUL_CONFIG" 2>/dev/null || echo 1)"
+if ! [[ "$CLEAN_STOP_CONTINUATIONS_MAX" =~ ^[0-9]+$ ]] || [ "$CLEAN_STOP_CONTINUATIONS_MAX" -gt 5 ]; then
+    log "WARN: invalid automation.opencodeMaxMissingMarkerContinuations=${CLEAN_STOP_CONTINUATIONS_MAX}; using default 1 (valid range 0..5)"
+    CLEAN_STOP_CONTINUATIONS_MAX=1
+fi
+
 : >"$RAW_STDOUT_FILE"
 : >"$RAW_STDERR_FILE"
 chmod 600 "$RAW_STDERR_FILE" 2>/dev/null || true
@@ -1664,13 +1674,14 @@ idle_timeout_detected="false"
 tool_idle_timeout_detected="false"
 step_idle_timeout_detected="false"
 internal_continuations_used=0
+internal_clean_stop_continuations_used=0
 run_index=0
 permission_recovery_used=0
 permission_recovery_pending=false
 current_stderr_error_message=""
 execution_start_epoch="$(date +%s)"
 
-log "starting task=$OPT_TASK_ID attempt=$OPT_ATTEMPT role=${OPT_AGENT:-<automatic>} auto=$OPT_AUTO session=${session_id:-<new>} timeout=${AGENT_TIMEOUT}s no_progress_timeout=${AGENT_IDLE_TIMEOUT}s active_tool_timeout=${AGENT_TOOL_IDLE_TIMEOUT}s active_step_timeout=${AGENT_STEP_IDLE_TIMEOUT}s opencode=$OPENCODE_BIN source=${_OC_SOURCE:-unknown} workspace=$OPT_WORKSPACE internal_step_limit_continuations=$STEP_LIMIT_CONTINUATIONS_MAX"
+log "starting task=$OPT_TASK_ID attempt=$OPT_ATTEMPT role=${OPT_AGENT:-<automatic>} auto=$OPT_AUTO session=${session_id:-<new>} timeout=${AGENT_TIMEOUT}s no_progress_timeout=${AGENT_IDLE_TIMEOUT}s active_tool_timeout=${AGENT_TOOL_IDLE_TIMEOUT}s active_step_timeout=${AGENT_STEP_IDLE_TIMEOUT}s opencode=$OPENCODE_BIN source=${_OC_SOURCE:-unknown} workspace=$OPT_WORKSPACE internal_step_limit_continuations=$STEP_LIMIT_CONTINUATIONS_MAX clean_stop_continuations=$CLEAN_STOP_CONTINUATIONS_MAX"
 
 # One timeout budget spans the first call and all internal continuations.
 # These resumes happen before the adapter returns, so they do not finish or
@@ -1776,6 +1787,18 @@ MANUL_PROGRESS_PROTOCOL
         session_id="$current_session_id"
     fi
 
+    current_last_event_type=""
+    current_stop_reason=""
+    if [ -s "$CURRENT_RUN_STDOUT_FILE" ]; then
+        current_last_event_type="$(jq -Rr 'try fromjson catch empty | (.type // empty)' "$CURRENT_RUN_STDOUT_FILE" 2>/dev/null | awk 'length { value=$0 } END { print value }')"
+        current_stop_reason="$(jq -Rr '
+            try fromjson catch empty
+            | select(.type == "step_finish" or .type == "step-finish")
+            | (.part.reason // .reason // empty)
+            | tostring
+        ' "$CURRENT_RUN_STDOUT_FILE" 2>/dev/null | awk 'length { value=$0 } END { print value }')"
+    fi
+
     current_step_limit_detected="false"
     # OpenCode reports its own exhausted step budget as the exact text event
     # "Maximum steps reached" in some versions, while other versions expose
@@ -1848,6 +1871,36 @@ MANUL_PROGRESS_PROTOCOL
         internal_continuations_used=$((internal_continuations_used + 1))
         run_index=$((run_index + 1))
         log "OpenCode reached its step limit; resuming session internally ($internal_continuations_used/$STEP_LIMIT_CONTINUATIONS_MAX) for task=$OPT_TASK_ID attempt=$OPT_ATTEMPT session=$session_id"
+        continue
+    fi
+
+    # A normal clean stop (step_finish reason=stop) without a control marker is
+    # recoverable only when OpenCode returned a session ID. Give the same
+    # session a small, separately configurable continuation budget. A tool
+    # error may have interrupted the agent after useful work; the continuation
+    # prompt asks it to finish or explicitly report TASK_FAILED. This is never
+    # interpreted as success without a genuine assistant control marker.
+    if [ "$pr_rc" -eq 0 ] &&
+       [ "$current_last_event_type" = "step_finish" ] &&
+       [ "$current_stop_reason" = "stop" ] &&
+       [ "$_TASK_EXECUTION_KIND_INPUT" != "operator_query" ] &&
+       [ "$_TASK_EXECUTION_KIND_INPUT" != "repository_resolver" ] &&
+       [ -n "$session_id" ] &&
+       [ "$internal_clean_stop_continuations_used" -lt "$CLEAN_STOP_CONTINUATIONS_MAX" ] &&
+       [ "$current_has_control_marker" = "false" ] &&
+       [ "$current_permission_blocked" = "false" ] &&
+       [ "$tool_idle_timeout_detected" = "false" ] &&
+       [ "$step_idle_timeout_detected" = "false" ] &&
+       [ "$idle_timeout_detected" = "false" ] &&
+       # Do not let ordinary assistant prose/tool context that mentions a step
+       # limit enter the generic clean-stop recovery path. Only the exact
+       # runtime signal above is allowed to consume the step-limit budget.
+       ! printf '%s\n' "$current_text_events" | grep -Eiq 'max(imum)?[[:space:]_-]+steps|steps?[[:space:]_-]+limit|step[[:space:]_-]+limit' &&
+       ! jq -s -e 'any(.[]; .type == "error")' "$CURRENT_RUN_STDOUT_FILE" >/dev/null 2>&1; then
+        internal_clean_stop_continuations_used=$((internal_clean_stop_continuations_used + 1))
+        run_index=$((run_index + 1))
+        is_continuation="true"
+        log "OpenCode stopped cleanly without a control marker; resuming the same session internally ($internal_clean_stop_continuations_used/$CLEAN_STOP_CONTINUATIONS_MAX) for task=$OPT_TASK_ID attempt=$OPT_ATTEMPT session=$session_id"
         continue
     fi
 
@@ -2262,6 +2315,7 @@ jq -cn \
     --arg is_continuation "$is_continuation" \
     --arg resumed_session "$resumed_session" \
     --arg internal_continuations_used "$internal_continuations_used" \
+    --arg internal_clean_stop_continuations_used "$internal_clean_stop_continuations_used" \
     --arg attempt "$OPT_ATTEMPT" \
     --arg failure_code "$failure_code" \
     --arg raw_log "$RAW_STDOUT_FILE" \
@@ -2270,7 +2324,7 @@ jq -cn \
     --arg permission_operation "$permission_operation" \
     --arg permission_recovery_used "$permission_recovery_used" \
     --arg selected_agent "$OPT_AGENT" \
-    '{status:$status, task_id:$task_id, exit_code:($exit_code|tonumber), summary:$summary, session_id:$session_id, duration_s:($duration_s|tonumber), runtime:$runtime, failure_code:$failure_code, diagnostics:{error_type:$error_type,error_message:$error_message,error_source:$error_source,last_event_type:$last_event_type,error_status:$error_status,provider_failure_class:$provider_failure_class,process_exit_code:($process_exit_code|tonumber),completion_marker_seen:($completion_marker_seen=="true"),last_event_time:$last_event_time,stop_reason:$stop_reason,task_marker_in_assistant_text:($task_marker_in_assistant_text=="true"),task_marker_in_tool_output:($task_marker_in_tool_output=="true"),is_continuation:($is_continuation=="true"),resumed_session:($resumed_session=="true"),internal_continuations_used:($internal_continuations_used|tonumber),attempt:(if ($attempt|test("^[0-9]+$")) then ($attempt|tonumber) else null end),permission_tool:$permission_tool,permission_operation:$permission_operation,permission_recovery_used:($permission_recovery_used|tonumber),selected_agent:$selected_agent,raw_log:$raw_log,raw_stderr:$raw_stderr}}'
+    '{status:$status, task_id:$task_id, exit_code:($exit_code|tonumber), summary:$summary, session_id:$session_id, duration_s:($duration_s|tonumber), runtime:$runtime, failure_code:$failure_code, diagnostics:{error_type:$error_type,error_message:$error_message,error_source:$error_source,last_event_type:$last_event_type,error_status:$error_status,provider_failure_class:$provider_failure_class,process_exit_code:($process_exit_code|tonumber),completion_marker_seen:($completion_marker_seen=="true"),last_event_time:$last_event_time,stop_reason:$stop_reason,task_marker_in_assistant_text:($task_marker_in_assistant_text=="true"),task_marker_in_tool_output:($task_marker_in_tool_output=="true"),is_continuation:($is_continuation=="true"),resumed_session:($resumed_session=="true"),internal_continuations_used:($internal_continuations_used|tonumber),internal_clean_stop_continuations_used:($internal_clean_stop_continuations_used|tonumber),attempt:(if ($attempt|test("^[0-9]+$")) then ($attempt|tonumber) else null end),permission_tool:$permission_tool,permission_operation:$permission_operation,permission_recovery_used:($permission_recovery_used|tonumber),selected_agent:$selected_agent,raw_log:$raw_log,raw_stderr:$raw_stderr}}'
 
 rm -f "$CURRENT_RUN_STDOUT_FILE" "$CURRENT_RUN_STDERR_FILE" "$CURRENT_RUN_PROMPT_FILE" 2>/dev/null || true
 

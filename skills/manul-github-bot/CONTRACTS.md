@@ -633,6 +633,9 @@ The example configuration currently defines:
 - agent timeout;
 - `automation.opencodeMaxStepLimitContinuations` — maximum internal OpenCode
   same-session resumes after step-limit events (default 3, valid range 0..20);
+- `automation.opencodeMaxMissingMarkerContinuations` — maximum internal
+  same-session recovery turns after a clean `step_finish(reason=stop)` without
+  a terminal marker (default 1, valid range 0..5);
 - `automation.agentNoProgressTimeoutSeconds` — maximum silent period for supported
   CLI runtimes before their isolated process group is terminated (default 900s);
 - `automation.agentToolNoProgressTimeoutSeconds` — maximum period an explicitly
@@ -1106,7 +1109,7 @@ Failure codes must be stable and actionable:
 - `AGENT_STEP_NO_PROGRESS_TIMEOUT` — an OpenCode `step_start` remained unfinished past the bounded active-step budget.
 - `AGENT_TOOL_NO_PROGRESS_TIMEOUT` — an explicitly active OpenCode tool call failed to complete within its bounded budget.
 - `TASK_NEEDS_USER` — structured user decision is required.
-- `NEEDS_CONTINUATION` — adapter explicitly identified a bounded, resumable runtime condition and returned a session ID. A `TIMEOUT` plus a non-empty session ID is not sufficient; overall, idle, step-idle and tool-idle watchdog timeouts remain timeouts and clear the continuation pointer.
+- `NEEDS_CONTINUATION` — adapter explicitly identified a bounded, resumable runtime condition and returned a session ID. A `TIMEOUT` plus a non-empty session ID is not sufficient; overall, idle, step-idle and tool-idle watchdog timeouts remain timeouts and clear the continuation pointer. OpenCode may internally resume a clean `step_finish(reason=stop)` without a terminal marker only within the configured clean-stop continuation budget; it must still emit a genuine terminal marker to complete.
 - `DELIVERY_NOT_COMMITTED` — repository changes remain uncommitted when the agent reports completion; the dirty workspace is preserved for diagnosis and must not be treated as delivered.
 - `DELIVERY_NOT_PUSHED` — committed work is not present on the remote/PR head.
 - `DELIVERY_COMMENT_MISSING` — the required task/attempt result marker could not be verified; a completion marker from the agent is not a substitute for delivery evidence.

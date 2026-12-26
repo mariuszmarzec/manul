@@ -80,6 +80,9 @@ case "${1:-}" in
     printf '%s\n' 'operator-server connected'
     ;;
   run)
+    count="$(cat "${OPENCODE_RUN_COUNT_FILE:-/dev/null}" 2>/dev/null || echo 0)"
+    count=$((count + 1))
+    [ -n "${OPENCODE_RUN_COUNT_FILE:-}" ] && printf '%s\n' "$count" >"$OPENCODE_RUN_COUNT_FILE"
     # Normal operator queries inherit the operator's complete configured tools
     # and MCP servers. The task overlay must not add a blanket tool deny.
     if [ "${MANUL_TASK_EXECUTION_KIND:-}" = "operator_query" ] || [ "${MANUL_TASK_EXECUTION_KIND:-}" = "repository" ]; then
@@ -118,6 +121,7 @@ case "${1:-}" in
     fi
     # Deliberately return a useful text event and session ID, but no TASK_DONE.
     printf '%s\n' '{"type":"text","timestamp":1,"sessionID":"ses-no-marker","part":{"type":"text","text":"Operator answer: one task is running."}}'
+    printf '%s\n' '{"type":"step_finish","timestamp":2,"sessionID":"ses-no-marker","part":{"type":"step-finish","reason":"stop"}}'
     ;;
   *)
     echo "unexpected OpenCode invocation" >&2
@@ -154,6 +158,7 @@ run_case() {
     MANUL_TASKS_DIR="$workspace/tasks" \
     MANUL_TASK_LOG_DIR="$workspace/logs" \
     OPENCODE_CONFIG_CONTENT='{"permissions":[{"action":"skill","resource":"project-inline-denied","effect":"deny"}]}' \
+    OPENCODE_RUN_COUNT_FILE="$workspace/opencode-run-count" \
     AGENT_RUNTIME=opencode \
     OPENCODE_BIN="$FAKE_BIN/opencode" \
     PATH="$FAKE_BIN:$PATH" \
@@ -176,7 +181,22 @@ jq -e '
 grep -Fxq 'Operator answer: one task is running.' "$OPERATOR_WORKSPACE/stdout"
 ! grep -q '^TASK_DONE$' "$OPERATOR_WORKSPACE/stdout"
 [ "$(cat "$OPERATOR_WORKSPACE/controller-exit-code")" = "0" ]
-echo "PASS: clean operator answer inherits full configured tools/MCP and completes without TASK_DONE"
+[ "$(cat "$OPERATOR_WORKSPACE/opencode-run-count")" = "1" ]
+echo "PASS: clean operator answer inherits full configured tools/MCP and completes without TASK_DONE or redundant continuation"
+
+REPOSITORY_RESOLVER_WORKSPACE="$MANUL_WORKSPACE/operator-query/oq-resolver-fixture"
+run_case repository-resolver-fixture repository_resolver "$REPOSITORY_RESOLVER_WORKSPACE"
+
+jq -e '
+  .status == "COMPLETED"
+  and .runtime == "opencode"
+  and .exit_code == 0
+' "$REPOSITORY_RESOLVER_WORKSPACE/result.json" >/dev/null
+grep -Fxq 'Operator answer: one task is running.' "$REPOSITORY_RESOLVER_WORKSPACE/stdout"
+! grep -q '^TASK_DONE$' "$REPOSITORY_RESOLVER_WORKSPACE/stdout"
+[ "$(cat "$REPOSITORY_RESOLVER_WORKSPACE/controller-exit-code")" = "0" ]
+[ "$(cat "$REPOSITORY_RESOLVER_WORKSPACE/opencode-run-count")" = "1" ]
+echo "PASS: repository resolver clean stop completes once without TASK_DONE"
 
 REPOSITORY_WORKSPACE="$MANUL_WORKSPACE/ws-fixture"
 run_case repository-fixture repository "$REPOSITORY_WORKSPACE"
