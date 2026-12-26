@@ -153,10 +153,22 @@ FAKE_API_UNAVAILABLE=true OPENCODE_BIN="$FAKE_OPENCODE" workspace_reconcile_quar
 assert_eq BUSY "$(sqlite3 "$DB" "SELECT status FROM workspaces WHERE workspaceId='ws-auto-recovery';")" "API unavailability preserves workspace quarantine"
 FAKE_ACTIVE_SESSION=ses_killauto OPENCODE_BIN="$FAKE_OPENCODE" workspace_reconcile_quarantined_sessions
 assert_eq BUSY "$(sqlite3 "$DB" "SELECT status FROM workspaces WHERE workspaceId='ws-auto-recovery';")" "active OpenCode session preserves workspace quarantine"
-task_control_lock_acquire session-auto-recovery
+LOCK_HELD_MARKER="$TEST_DIR/task-control-lock-held"
+(
+  task_control_lock_acquire session-auto-recovery
+  : >"$LOCK_HELD_MARKER"
+  sleep 1
+  task_control_lock_release
+) &
+LOCK_HOLDER_PID=$!
+for attempt in $(seq 1 50); do
+  [[ -f "$LOCK_HELD_MARKER" ]] && break
+  sleep 0.02
+done
+[[ -f "$LOCK_HELD_MARKER" ]] || { echo "FAIL: task control lock holder did not start" >&2; exit 1; }
 FAKE_ACTIVE_SESSION= OPENCODE_BIN="$FAKE_OPENCODE" workspace_reconcile_quarantined_sessions
-assert_eq BUSY "$(sqlite3 "$DB" "SELECT status FROM workspaces WHERE workspaceId='ws-auto-recovery';")" "reconciliation skips a task while its kill lock is held"
-task_control_lock_release
+assert_eq BUSY "$(sqlite3 "$DB" "SELECT status FROM workspaces WHERE workspaceId='ws-auto-recovery';")" "reconciliation skips a task while its kill lock is held by another process"
+wait "$LOCK_HOLDER_PID"
 FAKE_ACTIVE_SESSION= OPENCODE_BIN="$FAKE_OPENCODE" workspace_reconcile_quarantined_sessions
 assert_eq IDLE "$(sqlite3 "$DB" "SELECT status FROM workspaces WHERE workspaceId='ws-auto-recovery';")" "inactive OpenCode session automatically releases workspace"
 assert_eq "" "$(sqlite3 "$DB" "SELECT COALESCE(currentTaskId,'') FROM workspaces WHERE workspaceId='ws-auto-recovery';")" "automatic recovery clears task ownership"
