@@ -127,6 +127,7 @@
     "agentRuntime": "openclaw",
     "agentTimeoutSeconds": 43500,
     "opencodeMaxStepLimitContinuations": 3,
+    "opencodeMaxMissingMarkerContinuations": 1,
     "heartbeatTimeout": 900,
     "heartbeatMaxConsecutiveFailures": 3,
     "leaseTimeout": 900,
