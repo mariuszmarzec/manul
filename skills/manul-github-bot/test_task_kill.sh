@@ -104,14 +104,14 @@ case "$*" in
   "api post /api/session/ses_killconfirmed/interrupt") echo '{"interrupted":true}' ;;
   "api post /api/session/ses_killunconfirmed/interrupt") echo '{"interrupted":true}' ;;
   api\ post\ /api/session/*/interrupt)
-    if [[ "${EXPECT_CONTROL_FD_CLOSED:-false}" == "true" && -e "/proc/$/fd/218" ]]; then
+    if [[ "${EXPECT_CONTROL_FD_CLOSED:-false}" == "true" && -e "/proc/$BASHPID/fd/218" ]]; then
       echo "task-control descriptor 218 leaked into OpenCode interrupt process" >&2
       exit 91
     fi
     echo '{"interrupted":true}'
     ;;
   "api get /api/session/active")
-    if [[ "${EXPECT_CONTROL_FD_CLOSED:-false}" == "true" && -e "/proc/$/fd/218" ]]; then
+    if [[ "${EXPECT_CONTROL_FD_CLOSED:-false}" == "true" && -e "/proc/$BASHPID/fd/218" ]]; then
       echo "task-control descriptor 218 leaked into OpenCode API process" >&2
       exit 92
     fi
