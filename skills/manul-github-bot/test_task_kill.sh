@@ -103,7 +103,18 @@ cat >"$FAKE_OPENCODE" <<'MOCK'
 case "$*" in
   "api post /api/session/ses_killconfirmed/interrupt") echo '{"interrupted":true}' ;;
   "api post /api/session/ses_killunconfirmed/interrupt") echo '{"interrupted":true}' ;;
+  api\ post\ /api/session/*/interrupt)
+    if [[ "${EXPECT_CONTROL_FD_CLOSED:-false}" == "true" && -e "/proc/$/fd/218" ]]; then
+      echo "task-control descriptor 218 leaked into OpenCode interrupt process" >&2
+      exit 91
+    fi
+    echo '{"interrupted":true}'
+    ;;
   "api get /api/session/active")
+    if [[ "${EXPECT_CONTROL_FD_CLOSED:-false}" == "true" && -e "/proc/$/fd/218" ]]; then
+      echo "task-control descriptor 218 leaked into OpenCode API process" >&2
+      exit 92
+    fi
     [[ "${FAKE_API_UNAVAILABLE:-false}" != "true" ]] || exit 7
     if [[ "${FAKE_API_DELAY_SECONDS:-0}" != "0" ]]; then
       sleep "$FAKE_API_DELAY_SECONDS"
@@ -145,6 +156,18 @@ assert_eq session-unconfirmed "$(sqlite3 "$DB" "SELECT currentTaskId FROM worksp
 assert_eq "1" "$(sqlite3 "$DB" "SELECT sessionStopUnconfirmed FROM workspaces WHERE workspaceId='ws-unconfirmed';")" "workspace quarantine flag is persisted"
 assert_eq ses_killunconfirmed "$(sqlite3 "$DB" "SELECT sessionStopUnconfirmedSessionId FROM workspaces WHERE workspaceId='ws-unconfirmed';")" "orphaned session ID survives task session_id clearing"
 source "$SCRIPT_DIR/workspace-manager.sh"
+
+# The task-control flock is held across the OpenCode interrupt/verification
+# calls. Those CLI processes must close FD 218 before exec so a detached
+# OpenCode service cannot inherit and pin the task lock indefinitely.
+exec 218>"$TEST_DIR/task-control-inheritance.lock"
+flock 218
+EXPECT_CONTROL_FD_CLOSED=true task_opencode_abort_and_verify "ses_lockfdprobe" "$FAKE_OPENCODE" \
+  || fail "OpenCode API children inherited the task-control lock descriptor"
+pass "OpenCode interrupt and verification children do not inherit task-control FD 218"
+flock -u 218
+exec 218>&-
+
 workspace_cleanup_stale 0
 assert_eq BUSY "$(sqlite3 "$DB" "SELECT status FROM workspaces WHERE workspaceId='ws-unconfirmed';")" "stale cleanup cannot reclaim an unconfirmed OpenCode workspace"
 rm -f "$MANUL_LOG_DIR/tasks/task-session-unconfirmed.attempt-1.opencode.jsonl"
