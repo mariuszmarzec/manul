@@ -125,9 +125,11 @@ uninstall_gui() {
 }
 
 process_is_gui_server() {
-    local pid="$1" command_line
+    local pid="$1" command_line process_state
     [[ "$pid" =~ ^[1-9][0-9]*$ ]] || return 1
     kill -0 "$pid" 2>/dev/null || return 1
+    process_state="$(ps -p "$pid" -o stat= 2>/dev/null || true)"
+    [[ -n "$process_state" && "$process_state" != Z* ]] || return 1
     command_line="$(ps -ww -p "$pid" -o args= 2>/dev/null || true)"
     [[ "$command_line" == *"$SCRIPT_DIR/manul-gui.sh"* && "$command_line" == *"serve"* ]]
 }
@@ -147,9 +149,11 @@ gui_is_healthy() {
 }
 
 process_is_gui_listener() {
-    local pid="$1" command_line
+    local pid="$1" command_line process_state
     [[ "$pid" =~ ^[1-9][0-9]*$ ]] || return 1
     kill -0 "$pid" 2>/dev/null || return 1
+    process_state="$(ps -p "$pid" -o stat= 2>/dev/null || true)"
+    [[ -n "$process_state" && "$process_state" != Z* ]] || return 1
     command_line="$(ps -ww -p "$pid" -o args= 2>/dev/null || true)"
     [[ "$command_line" == *"nc -l -p $GUI_PORT"* || "$command_line" == *"nc -l $GUI_PORT"* ]]
 }
