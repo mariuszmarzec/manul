@@ -96,6 +96,12 @@ pass "GUI is absent by default"
 [[ ! -f "$MANUL_DIR/.enabled" ]] || fail "fixture unexpectedly starts Manul"
 pass "explicit GUI install creates only the optional instance-local runtime files"
 
+# Stale PID files must not make status claim that the GUI is alive.
+printf '99999999\n' >"$MANUL_LOCKS_DIR/gui.pid"
+"$RUNTIME_GUI" status | grep -q 'not running' || fail "stale GUI PID was reported as running"
+[[ ! -e "$MANUL_LOCKS_DIR/gui.pid" ]] || fail "stale GUI PID file was not removed"
+pass "stale GUI PID detection"
+
 touch "$MANUL_DIR/.enabled"
 "$RUNTIME_GUI" start >/dev/null
 wait_for_gui || fail "GUI did not listen on its loopback port"
@@ -144,9 +150,19 @@ for _ in {1..30}; do [[ ! -s "$MANUL_DIR/state/locks/gui.pid" ]] && break; sleep
 [[ ! -s "$MANUL_DIR/state/locks/gui.pid" ]] || fail "GUI PID file survived stop"
 pass "GUI lifecycle stops its own listener cleanly"
 
+# Simulate an uncatchable parent-process crash; status must reap the orphaned
+# netcat listener and a subsequent start must restore the GUI.
 "$RUNTIME_GUI" start >/dev/null
-wait_for_gui || fail "GUI failed to restart after stop"
-wait_for_gui_lifecycle || fail "GUI start lifecycle did not finish"
+wait_for_gui || fail "GUI failed to start before crash simulation"
+CRASHED_GUI_PID="$(cat "$MANUL_LOCKS_DIR/gui.pid")"
+kill -KILL "$CRASHED_GUI_PID"
+sleep 0.3
+"$RUNTIME_GUI" status | grep -q 'not running' || fail "crashed GUI was reported as running"
+[[ ! -e "$MANUL_LOCKS_DIR/gui.pid" ]] || fail "crashed GUI PID file was not removed"
+"$RUNTIME_GUI" start >/dev/null
+wait_for_gui || fail "GUI did not recover after parent-process crash"
+pass "GUI parent-process crash recovery"
+
 "$RUNTIME_GUI" uninstall >/dev/null
 [[ ! -e "$RUNTIME_GUI" && ! -e "$MANUL_DIR/.gui-enabled" && ! -e "$MANUL_STATE_DIR/gui-token" ]] || fail "uninstall left GUI enabled"
 [[ -f "$MANUL_DIR/manul-status.sh" && -f "$MANUL_STATE_DIR/monitors.db" ]] || fail "GUI uninstall removed Manul runtime data"

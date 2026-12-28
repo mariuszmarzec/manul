@@ -20,6 +20,7 @@ GUI_ENABLED_FILE="$MANUL_DIR/.gui-enabled"
 GUI_PORT_FILE="$MANUL_DIR/.gui-port"
 GUI_TOKEN_FILE="$MANUL_STATE_DIR/gui-token"
 GUI_PID_FILE="$MANUL_LOCKS_DIR/gui.pid"
+GUI_LISTENER_PID_FILE="$MANUL_LOCKS_DIR/gui-listener.pid"
 GUI_LOCK_FILE="$MANUL_LOCKS_DIR/gui.lock"
 GUI_LOG_FILE="$MANUL_LOG_DIR/gui.log"
 GUI_PORT=""
@@ -119,15 +120,71 @@ uninstall_gui() {
     if [[ -L "$runtime_entry" && "$(readlink "$runtime_entry" 2>/dev/null || true)" == "$SCRIPT_DIR/manul-gui.sh" ]]; then
         rm -f -- "$runtime_entry"
     fi
-    rm -f -- "$GUI_ENABLED_FILE" "$GUI_TOKEN_FILE" "$GUI_PORT_FILE" "$GUI_PID_FILE"
+    rm -f -- "$GUI_ENABLED_FILE" "$GUI_TOKEN_FILE" "$GUI_PORT_FILE" "$GUI_PID_FILE" "$GUI_LISTENER_PID_FILE"
     echo "Manul GUI removed for instance '$MANUL_INSTANCE_NAME'. Runtime tasks, monitors, configuration and logs were preserved."
 }
 
 process_is_gui_server() {
-    local pid="$1" command_line
+    local pid="$1" command_line process_state
     [[ "$pid" =~ ^[1-9][0-9]*$ ]] || return 1
+    kill -0 "$pid" 2>/dev/null || return 1
+    process_state="$(ps -p "$pid" -o stat= 2>/dev/null || true)"
+    [[ -n "$process_state" && "$process_state" != Z* ]] || return 1
     command_line="$(ps -ww -p "$pid" -o args= 2>/dev/null || true)"
     [[ "$command_line" == *"$SCRIPT_DIR/manul-gui.sh"* && "$command_line" == *"serve"* ]]
+}
+
+listener_is_ready() {
+    # Probe loopback using Bash built-in TCP support; no extra package required.
+    (exec 9<>"/dev/tcp/127.0.0.1/$GUI_PORT") >/dev/null 2>&1
+}
+
+gui_is_healthy() {
+    local pid="$1" listener_pid
+    process_is_gui_server "$pid" || return 1
+    listener_pid="$(cat "$GUI_LISTENER_PID_FILE" 2>/dev/null || true)"
+    process_is_gui_listener "$listener_pid" || return 1
+    listener_is_ready
+}
+
+process_is_gui_listener() {
+    local pid="$1" command_line process_state
+    [[ "$pid" =~ ^[1-9][0-9]*$ ]] || return 1
+    kill -0 "$pid" 2>/dev/null || return 1
+    process_state="$(ps -p "$pid" -o stat= 2>/dev/null || true)"
+    [[ -n "$process_state" && "$process_state" != Z* ]] || return 1
+    command_line="$(ps -ww -p "$pid" -o args= 2>/dev/null || true)"
+    [[ "$command_line" == *"nc -l -p $GUI_PORT"* || "$command_line" == *"nc -l $GUI_PORT"* ]]
+}
+
+cleanup_stale_listener() {
+    local listener_pid attempt
+    listener_pid="$(cat "$GUI_LISTENER_PID_FILE" 2>/dev/null || true)"
+    if process_is_gui_listener "$listener_pid"; then
+        log "terminating orphaned GUI listener pid=$listener_pid port=$GUI_PORT"
+        kill -TERM "$listener_pid" 2>/dev/null || true
+        for ((attempt=0; attempt<20; attempt++)); do
+            process_is_gui_listener "$listener_pid" || break
+            sleep 0.1
+        done
+        process_is_gui_listener "$listener_pid" && kill -KILL "$listener_pid" 2>/dev/null || true
+    fi
+    rm -f "$GUI_LISTENER_PID_FILE"
+}
+
+terminate_gui_process() {
+    local pid="$1" attempt
+    process_is_gui_server "$pid" || return 0
+    kill -TERM "$pid" 2>/dev/null || true
+    for ((attempt=0; attempt<30; attempt++)); do
+        process_is_gui_server "$pid" || return 0
+        sleep 0.2
+    done
+    if process_is_gui_server "$pid"; then
+        kill -KILL "$pid" 2>/dev/null || true
+        sleep 0.2
+    fi
+    ! process_is_gui_server "$pid"
 }
 
 start_gui() {
@@ -151,25 +208,47 @@ start_gui() {
         return 1
     }
     old_pid="$(cat "$GUI_PID_FILE" 2>/dev/null || true)"
-    if process_is_gui_server "$old_pid"; then
+    if gui_is_healthy "$old_pid"; then
+        log "start skipped: healthy GUI already running pid=$old_pid port=$GUI_PORT"
         echo "Manul GUI already running at http://127.0.0.1:$GUI_PORT (pid $old_pid)"
         flock -u "$lock_fd"; exec {lock_fd}>&-
         return 0
     fi
+    if process_is_gui_server "$old_pid"; then
+        log "stale GUI process detected pid=$old_pid (listener unavailable); terminating"
+        terminate_gui_process "$old_pid" || {
+            flock -u "$lock_fd"; exec {lock_fd}>&-
+            echo "ERROR: stale Manul GUI process $old_pid could not be stopped" >&2
+            return 1
+        }
+    elif [[ -n "$old_pid" ]]; then
+        log "removing stale GUI PID file pid=$old_pid"
+    fi
+    cleanup_stale_listener
     rm -f "$GUI_PID_FILE"
+    log "GUI startup attempt instance=$MANUL_INSTANCE_NAME port=$GUI_PORT script=$SCRIPT_DIR/manul-gui.sh"
     nohup bash "$SCRIPT_DIR/manul-gui.sh" serve </dev/null >>"$GUI_LOG_FILE" 2>&1 &
     local pid=$!
     printf '%s\n' "$pid" >"$GUI_PID_FILE"
     chmod 600 "$GUI_PID_FILE"
-    sleep 1
-    if ! kill -0 "$pid" 2>/dev/null || ! process_is_gui_server "$pid"; then
+    local attempt ready=false
+    for ((attempt=0; attempt<50; attempt++)); do
+        if gui_is_healthy "$pid"; then ready=true; break; fi
+        if ! process_is_gui_server "$pid"; then break; fi
+        sleep 0.1
+    done
+    if [[ "$ready" != true ]]; then
+        local exit_state="still-running"
+        if ! kill -0 "$pid" 2>/dev/null; then exit_state="process-exited"; fi
+        log "GUI startup failed pid=$pid state=$exit_state port=$GUI_PORT"
+        terminate_gui_process "$pid" || true
         rm -f "$GUI_PID_FILE"
         flock -u "$lock_fd"; exec {lock_fd}>&-
-        echo "ERROR: Manul GUI did not start. Inspect $GUI_LOG_FILE (port $GUI_PORT may be occupied)." >&2
+        echo "ERROR: Manul GUI failed its listener health check. Inspect $GUI_LOG_FILE." >&2
         return 1
     fi
     flock -u "$lock_fd"; exec {lock_fd}>&-
-    log "GUI server started pid=$pid address=http://127.0.0.1:$GUI_PORT"
+    log "GUI server healthy pid=$pid address=http://127.0.0.1:$GUI_PORT"
     echo "Manul GUI: http://127.0.0.1:$GUI_PORT"
 }
 
@@ -184,6 +263,7 @@ stop_gui() {
     }
     pid="$(cat "$GUI_PID_FILE" 2>/dev/null || true)"
     if ! process_is_gui_server "$pid"; then
+        cleanup_stale_listener
         rm -f "$GUI_PID_FILE"
         flock -u "$lock_fd"; exec {lock_fd}>&-
         echo "Manul GUI is not running"
@@ -204,6 +284,7 @@ stop_gui() {
         echo "ERROR: Manul GUI process $pid did not stop" >&2
         return 1
     fi
+    cleanup_stale_listener
     rm -f "$GUI_PID_FILE"
     flock -u "$lock_fd"; exec {lock_fd}>&-
     log "GUI server stopped pid=$pid"
@@ -416,19 +497,40 @@ serve() {
     [[ -f "$GUI_ENABLED_FILE" ]] || { echo "GUI is not enabled" >&2; exit 1; }
     make_token || exit 1
     umask 077
-    trap 'if [[ -n "${GUI_NC_PID:-}" ]]; then kill "$GUI_NC_PID" 2>/dev/null || true; fi; exit 0' TERM INT
-    trap 'rm -f "$GUI_PID_FILE"' EXIT
-    log "GUI listener binding to 127.0.0.1:$GUI_PORT"
+    GUI_SHUTDOWN_REASON="unexpected-exit"
+    handle_gui_signal() {
+        GUI_SHUTDOWN_REASON="signal"
+        log "GUI shutdown requested by signal listener_pid=${GUI_NC_PID:-none}"
+        if [[ -n "${GUI_NC_PID:-}" ]]; then kill "$GUI_NC_PID" 2>/dev/null || true; fi
+        exit 0
+    }
+    trap handle_gui_signal TERM INT
+    trap 'serve_rc=$?; log "GUI process exiting reason=$GUI_SHUTDOWN_REASON rc=$serve_rc"; rm -f "$GUI_PID_FILE" "$GUI_LISTENER_PID_FILE"' EXIT
+    log "GUI serve process started pid=${BASHPID} instance=$MANUL_INSTANCE_NAME port=$GUI_PORT"
     while true; do
         coproc GUI_CONN { exec nc -l -p "$GUI_PORT" -s 127.0.0.1 -N; }
-        GUI_NC_PID="$GUI_CONN_PID"
-        local req_line method path protocol header host origin token content_length header_bytes body fd_in fd_out
+        GUI_NC_PID="${GUI_CONN_PID:-}"
+        local req_line method path protocol header host origin token content_length header_bytes body fd_in fd_out listener_rc
+        if [[ -z "$GUI_NC_PID" || -z "${GUI_CONN[0]:-}" || -z "${GUI_CONN[1]:-}" ]]; then
+            log "ERROR: netcat listener failed to spawn pid/fds unavailable port=$GUI_PORT"
+            GUI_SHUTDOWN_REASON="listener-spawn-failed"
+            sleep 1
+            [[ -f "$GUI_ENABLED_FILE" ]] || break
+            continue
+        fi
         fd_in="${GUI_CONN[0]}"; fd_out="${GUI_CONN[1]}"
+        printf '%s\n' "$GUI_NC_PID" >"$GUI_LISTENER_PID_FILE"
+        log "listener spawned pid=$GUI_NC_PID port=$GUI_PORT"
         req_line=""
         if ! IFS= read -r req_line <&"$fd_in"; then
-            wait "$GUI_NC_PID" 2>/dev/null || true
+            wait "$GUI_NC_PID"; listener_rc=$?
+            log "listener exited without HTTP request pid=$GUI_NC_PID rc=$listener_rc"
+            rm -f "$GUI_LISTENER_PID_FILE"
             GUI_NC_PID=""
+            eval "exec ${fd_in}<&-" 2>/dev/null || true
+            eval "exec ${fd_out}>&-" 2>/dev/null || true
             [[ -f "$GUI_ENABLED_FILE" ]] || break
+            if (( listener_rc != 0 )); then sleep 1; fi
             continue
         fi
         req_line="${req_line%$'\r'}"
@@ -463,12 +565,14 @@ serve() {
         eval "exec ${fd_out}>&-" 2>/dev/null || true
         # Keep the read side open until netcat exits; closing it early causes
         # SIGPIPE while netcat is still flushing a larger HTML response.
-        wait "$GUI_NC_PID" 2>/dev/null || true
+        wait "$GUI_NC_PID"; listener_rc=$?
+        log "listener completed pid=$GUI_NC_PID rc=$listener_rc request_method=$method"
+        rm -f "$GUI_LISTENER_PID_FILE"
         eval "exec ${fd_in}<&-" 2>/dev/null || true
         GUI_NC_PID=""
-        [[ -f "$GUI_ENABLED_FILE" ]] || break
+        [[ -f "$GUI_ENABLED_FILE" ]] || { GUI_SHUTDOWN_REASON="disabled"; break; }
+        if (( listener_rc != 0 )); then sleep 1; fi
     done
-    rm -f "$GUI_PID_FILE"
 }
 
 case "${1:-}" in
@@ -478,9 +582,18 @@ case "${1:-}" in
     stop) stop_gui ;;
     status)
         resolve_port || exit $?
-        if process_is_gui_server "$(cat "$GUI_PID_FILE" 2>/dev/null || true)"; then
-            echo "running (http://127.0.0.1:$GUI_PORT)"
+        status_pid="$(cat "$GUI_PID_FILE" 2>/dev/null || true)"
+        if gui_is_healthy "$status_pid"; then
+            echo "running (http://127.0.0.1:$GUI_PORT, pid $status_pid)"
         else
+            if [[ -n "$status_pid" ]]; then
+                log "status detected unhealthy GUI pid=$status_pid; cleaning stale process state"
+                if process_is_gui_server "$status_pid"; then
+                    terminate_gui_process "$status_pid" || log "ERROR: unhealthy GUI process $status_pid could not be stopped"
+                fi
+                cleanup_stale_listener
+                rm -f "$GUI_PID_FILE"
+            fi
             echo "not running"
         fi
         ;;

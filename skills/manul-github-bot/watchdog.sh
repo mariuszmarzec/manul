@@ -151,6 +151,30 @@ if ! [ -f "$PID_FILE" ] || ! kill -0 "$(cat "$PID_FILE" 2>/dev/null)" 2>/dev/nul
     fi
 fi
 
+# --- 1b) optional GUI liveness ---------------------------------------------
+# The daemon can remain healthy while the separate GUI listener has died.
+# Recover it independently, but only for instances that explicitly installed
+# and enabled the GUI. A missing GUI is a deliberate no-op for other instances.
+if [ -f "$MANUL_DIR/.gui-enabled" ]; then
+    GUI_ENTRY="$MANUL_DIR/manul-gui.sh"
+    if [ -x "$GUI_ENTRY" ]; then
+        GUI_STATUS="$("$GUI_ENTRY" status 2>&1 || true)"
+        case "$GUI_STATUS" in
+            running*) ;;
+            *)
+                log "optional GUI is not healthy ($GUI_STATUS); attempting lifecycle recovery"
+                if "$GUI_ENTRY" start >>"$LOG" 2>&1; then
+                    log "optional GUI recovery completed"
+                else
+                    log "ERROR: optional GUI recovery failed; inspect $MANUL_LOG_DIR/gui.log"
+                fi
+                ;;
+        esac
+    else
+        log "ERROR: GUI is enabled but its runtime entrypoint is missing: $GUI_ENTRY"
+    fi
+fi
+
 # --- 2) stale lock recovery ------------------------------------------------
 if [ -f "$LOCK" ]; then
     age=$(( $(date +%s) - $(stat -c %Y "$LOCK" 2>/dev/null || echo 0) ))
