@@ -96,6 +96,151 @@ pass "GUI is absent by default"
 [[ ! -f "$MANUL_DIR/.enabled" ]] || fail "fixture unexpectedly starts Manul"
 pass "explicit GUI install creates only the optional instance-local runtime files"
 
+# A stale PID file must never be reported as a running GUI.
+printf '99999999\\n' >"$MANUL_LOCKS_DIR/gui.pid"
+"$RUNTIME_GUI" status | grep -q '^not running"$RUNTIME_GUI" start >/dev/null
+wait_for_gui || fail "GUI did not listen on its loopback port"
+PAGE="$(curl --silent --show-error --fail "http://127.0.0.1:$PORT/")"
+[[ "$PAGE" == *"MANUL CONTROL"* && "$PAGE" == *"Manul"* && "$PAGE" != *"__INSTANCE__"* && "$PAGE" != *"__GUI_TOKEN__"* ]] || fail "GUI page or token substitution missing"
+pass "Bash server binds locally and serves the bundled, self-contained UI"
+
+SNAPSHOT="$(curl --silent --show-error --fail "http://127.0.0.1:$PORT/api/status")"
+printf '%s' "$SNAPSHOT" | jq -e '.daemon.running == true and .tasks[0].taskId == "issue:123" and .monitors[0].id == "daily-watch"' >/dev/null || fail "status snapshot did not combine task, daemon and monitor state"
+DETAIL="$(curl --silent --show-error --fail "http://127.0.0.1:$PORT/api/monitors/daily-watch")"
+printf '%s' "$DETAIL" | jq -e '.config.prompt == "Check the configured sources."' >/dev/null || fail "monitor detail endpoint returned wrong data"
+pass "status and monitor endpoints reuse Manul's existing JSON CLIs"
+
+TOKEN="$(cat "$MANUL_STATE_DIR/gui-token")"
+ORIGIN="http://127.0.0.1:$PORT"
+CODE="$(curl --silent --output "$TEST_ROOT/forbidden.json" --write-out '%{http_code}' -X POST "$ORIGIN/api/tasks/kill" -H 'Origin: https://attacker.example' -H "X-Manul-GUI-Token: $TOKEN" -H 'Content-Type: application/json' --data '{"taskId":"issue:123"}')"
+[[ "$CODE" == 403 && ! -e "$MANUL_DIR/kills.log" ]] || fail "cross-origin command was not rejected"
+CODE="$(curl --silent --output "$TEST_ROOT/forbidden-token.json" --write-out '%{http_code}' -X POST "$ORIGIN/api/tasks/kill" -H "Origin: $ORIGIN" -H 'Content-Type: application/json' --data '{"taskId":"issue:123"}')"
+[[ "$CODE" == 403 && ! -e "$MANUL_DIR/kills.log" ]] || fail "missing token command was not rejected"
+pass "mutating endpoints enforce same-origin and the private GUI token"
+
+CODE="$(curl --silent --output "$TEST_ROOT/not-killable.json" --write-out '%{http_code}' -X POST "$ORIGIN/api/tasks/kill" -H "Origin: $ORIGIN" -H "X-Manul-GUI-Token: $TOKEN" -H 'Content-Type: application/json' --data '{"taskId":"issue:done"}')"
+[[ "$CODE" == 409 && ! -e "$MANUL_DIR/kills.log" ]] || fail "completed task was offered to the kill command"
+RESULT="$(curl --silent --show-error --fail -X POST "$ORIGIN/api/tasks/kill" -H "Origin: $ORIGIN" -H "X-Manul-GUI-Token: $TOKEN" -H 'Content-Type: application/json' --data '{"taskId":"issue:123","reason":"GUI test"}')"
+printf '%s' "$RESULT" | jq -e '.ok and .taskId == "issue:123"' >/dev/null || fail "task kill endpoint did not return success"
+grep -Fq 'issue:123 --reason GUI test' "$MANUL_DIR/kills.log" || fail "kill endpoint did not pass the validated task ID to Manul"
+pass "task kill validates the live state and delegates to manul-task-kill.sh"
+
+OLD_GUI_PID="$(cat "$MANUL_LOCKS_DIR/gui.pid")"
+RESULT="$(curl --silent --show-error --fail -X POST "$ORIGIN/api/restart" -H "Origin: $ORIGIN" -H "X-Manul-GUI-Token: $TOKEN" -H 'Content-Type: application/json' --data '{}')"
+printf '%s' "$RESULT" | jq -e '.ok and .status == "restart_requested"' >/dev/null || fail "restart request response was invalid"
+NEW_GUI_PID=""
+for _ in {1..60}; do
+    candidate="$(cat "$MANUL_LOCKS_DIR/gui.pid" 2>/dev/null || true)"
+    if [[ -n "$candidate" && "$candidate" != "$OLD_GUI_PID" ]]; then NEW_GUI_PID="$candidate"; break; fi
+    sleep 0.1
+done
+grep -q '^restart$' "$MANUL_DIR/restarts.log" || fail "restart was not dispatched"
+[[ -n "$NEW_GUI_PID" ]] || fail "restart did not replace the GUI process"
+wait_for_gui || fail "GUI was not started again by the restart lifecycle"
+wait_for_gui_lifecycle || fail "GUI restart lifecycle did not finish"
+pass "restart is detached so its own stop/start lifecycle can safely restart the GUI"
+
+"$RUNTIME_GUI" stop >/dev/null
+for _ in {1..30}; do [[ ! -s "$MANUL_DIR/state/locks/gui.pid" ]] && break; sleep 0.1; done
+[[ ! -s "$MANUL_DIR/state/locks/gui.pid" ]] || fail "GUI PID file survived stop"
+pass "GUI lifecycle stops its own listener cleanly"
+
+# Simulate an uncatchable parent-process crash. The listener child must not be
+# mistaken for a healthy GUI and must be reaped before a replacement starts.
+"$RUNTIME_GUI" start >/dev/null
+wait_for_gui || fail "GUI failed to start before crash simulation"
+CRASHED_GUI_PID="$(cat "$MANUL_LOCKS_DIR/gui.pid")"
+kill -KILL "$CRASHED_GUI_PID"
+for _ in {1..30}; do
+    kill -0 "$CRASHED_GUI_PID" 2>/dev/null || break
+    sleep 0.1
+done
+"$RUNTIME_GUI" status | grep -q '^not running[[ ! -e "$RUNTIME_GUI" && ! -e "$MANUL_DIR/.gui-enabled" && ! -e "$MANUL_STATE_DIR/gui-token" ]] || fail "uninstall left GUI enabled"
+[[ -f "$MANUL_DIR/manul-status.sh" && -f "$MANUL_STATE_DIR/monitors.db" ]] || fail "GUI uninstall removed Manul runtime data"
+pass "GUI uninstall preserves Manul tasks, monitors and other runtime data"
+
+echo "Manul GUI tests passed: $PASS"
+ || fail "stale GUI PID was reported as running"
+[[ ! -e "$MANUL_LOCKS_DIR/gui.pid" ]] || fail "status did not remove the stale GUI PID file"
+pass "status detects and removes a stale GUI PID"
+
+touch "$MANUL_DIR/.enabled"
+"$RUNTIME_GUI" start >/dev/null
+wait_for_gui || fail "GUI did not listen on its loopback port"
+PAGE="$(curl --silent --show-error --fail "http://127.0.0.1:$PORT/")"
+[[ "$PAGE" == *"MANUL CONTROL"* && "$PAGE" == *"Manul"* && "$PAGE" != *"__INSTANCE__"* && "$PAGE" != *"__GUI_TOKEN__"* ]] || fail "GUI page or token substitution missing"
+pass "Bash server binds locally and serves the bundled, self-contained UI"
+
+SNAPSHOT="$(curl --silent --show-error --fail "http://127.0.0.1:$PORT/api/status")"
+printf '%s' "$SNAPSHOT" | jq -e '.daemon.running == true and .tasks[0].taskId == "issue:123" and .monitors[0].id == "daily-watch"' >/dev/null || fail "status snapshot did not combine task, daemon and monitor state"
+DETAIL="$(curl --silent --show-error --fail "http://127.0.0.1:$PORT/api/monitors/daily-watch")"
+printf '%s' "$DETAIL" | jq -e '.config.prompt == "Check the configured sources."' >/dev/null || fail "monitor detail endpoint returned wrong data"
+pass "status and monitor endpoints reuse Manul's existing JSON CLIs"
+
+TOKEN="$(cat "$MANUL_STATE_DIR/gui-token")"
+ORIGIN="http://127.0.0.1:$PORT"
+CODE="$(curl --silent --output "$TEST_ROOT/forbidden.json" --write-out '%{http_code}' -X POST "$ORIGIN/api/tasks/kill" -H 'Origin: https://attacker.example' -H "X-Manul-GUI-Token: $TOKEN" -H 'Content-Type: application/json' --data '{"taskId":"issue:123"}')"
+[[ "$CODE" == 403 && ! -e "$MANUL_DIR/kills.log" ]] || fail "cross-origin command was not rejected"
+CODE="$(curl --silent --output "$TEST_ROOT/forbidden-token.json" --write-out '%{http_code}' -X POST "$ORIGIN/api/tasks/kill" -H "Origin: $ORIGIN" -H 'Content-Type: application/json' --data '{"taskId":"issue:123"}')"
+[[ "$CODE" == 403 && ! -e "$MANUL_DIR/kills.log" ]] || fail "missing token command was not rejected"
+pass "mutating endpoints enforce same-origin and the private GUI token"
+
+CODE="$(curl --silent --output "$TEST_ROOT/not-killable.json" --write-out '%{http_code}' -X POST "$ORIGIN/api/tasks/kill" -H "Origin: $ORIGIN" -H "X-Manul-GUI-Token: $TOKEN" -H 'Content-Type: application/json' --data '{"taskId":"issue:done"}')"
+[[ "$CODE" == 409 && ! -e "$MANUL_DIR/kills.log" ]] || fail "completed task was offered to the kill command"
+RESULT="$(curl --silent --show-error --fail -X POST "$ORIGIN/api/tasks/kill" -H "Origin: $ORIGIN" -H "X-Manul-GUI-Token: $TOKEN" -H 'Content-Type: application/json' --data '{"taskId":"issue:123","reason":"GUI test"}')"
+printf '%s' "$RESULT" | jq -e '.ok and .taskId == "issue:123"' >/dev/null || fail "task kill endpoint did not return success"
+grep -Fq 'issue:123 --reason GUI test' "$MANUL_DIR/kills.log" || fail "kill endpoint did not pass the validated task ID to Manul"
+pass "task kill validates the live state and delegates to manul-task-kill.sh"
+
+OLD_GUI_PID="$(cat "$MANUL_LOCKS_DIR/gui.pid")"
+RESULT="$(curl --silent --show-error --fail -X POST "$ORIGIN/api/restart" -H "Origin: $ORIGIN" -H "X-Manul-GUI-Token: $TOKEN" -H 'Content-Type: application/json' --data '{}')"
+printf '%s' "$RESULT" | jq -e '.ok and .status == "restart_requested"' >/dev/null || fail "restart request response was invalid"
+NEW_GUI_PID=""
+for _ in {1..60}; do
+    candidate="$(cat "$MANUL_LOCKS_DIR/gui.pid" 2>/dev/null || true)"
+    if [[ -n "$candidate" && "$candidate" != "$OLD_GUI_PID" ]]; then NEW_GUI_PID="$candidate"; break; fi
+    sleep 0.1
+done
+grep -q '^restart$' "$MANUL_DIR/restarts.log" || fail "restart was not dispatched"
+[[ -n "$NEW_GUI_PID" ]] || fail "restart did not replace the GUI process"
+wait_for_gui || fail "GUI was not started again by the restart lifecycle"
+wait_for_gui_lifecycle || fail "GUI restart lifecycle did not finish"
+pass "restart is detached so its own stop/start lifecycle can safely restart the GUI"
+
+"$RUNTIME_GUI" stop >/dev/null
+for _ in {1..30}; do [[ ! -s "$MANUL_DIR/state/locks/gui.pid" ]] && break; sleep 0.1; done
+[[ ! -s "$MANUL_DIR/state/locks/gui.pid" ]] || fail "GUI PID file survived stop"
+pass "GUI lifecycle stops its own listener cleanly"
+
+"$RUNTIME_GUI" start >/dev/null
+wait_for_gui || fail "GUI failed to restart after stop"
+wait_for_gui_lifecycle || fail "GUI start lifecycle did not finish"
+"$RUNTIME_GUI" uninstall >/dev/null
+[[ ! -e "$RUNTIME_GUI" && ! -e "$MANUL_DIR/.gui-enabled" && ! -e "$MANUL_STATE_DIR/gui-token" ]] || fail "uninstall left GUI enabled"
+[[ -f "$MANUL_DIR/manul-status.sh" && -f "$MANUL_STATE_DIR/monitors.db" ]] || fail "GUI uninstall removed Manul runtime data"
+pass "GUI uninstall preserves Manul tasks, monitors and other runtime data"
+
+echo "Manul GUI tests passed: $PASS"
+ || fail "crashed GUI was reported as running"
+[[ ! -e "$MANUL_LOCKS_DIR/gui.pid" ]] || fail "status retained the crashed GUI PID"
+for _ in {1..30}; do
+    if ! (exec 9<>"/dev/tcp/127.0.0.1/$PORT") >/dev/null 2>&1; then break; fi
+    sleep 0.1
+done
+"$RUNTIME_GUI" start >/dev/null
+wait_for_gui || fail "GUI did not recover after an uncatchable parent crash"
+pass "status cleans an orphaned netcat listener and start recovers after a GUI process crash"
+
+"$RUNTIME_GUI" uninstall >/dev/null
+[[ ! -e "$RUNTIME_GUI" && ! -e "$MANUL_DIR/.gui-enabled" && ! -e "$MANUL_STATE_DIR/gui-token" ]] || fail "uninstall left GUI enabled"
+[[ -f "$MANUL_DIR/manul-status.sh" && -f "$MANUL_STATE_DIR/monitors.db" ]] || fail "GUI uninstall removed Manul runtime data"
+pass "GUI uninstall preserves Manul tasks, monitors and other runtime data"
+
+echo "Manul GUI tests passed: $PASS"
+ || fail "stale GUI PID was reported as running"
+[[ ! -e "$MANUL_LOCKS_DIR/gui.pid" ]] || fail "status did not remove the stale GUI PID file"
+pass "status detects and removes a stale GUI PID"
+
 touch "$MANUL_DIR/.enabled"
 "$RUNTIME_GUI" start >/dev/null
 wait_for_gui || fail "GUI did not listen on its loopback port"
