@@ -148,14 +148,17 @@ case "${1:-}" in
         # The browser control panel is an explicit per-instance opt-in. The
         # regular installer never enables or starts it.
         if [ -f "$MANUL_DIR/.gui-enabled" ]; then
-            if [ -x "$MANUL_DIR/manul-gui.sh" ]; then
-                "$MANUL_DIR/manul-gui.sh" start || log "WARNING: Manul automation is running, but its optional GUI did not start"
-            else
-                log "WARNING: GUI is enabled but its optional entrypoint is missing; run manul --install gui"
+            if [ ! -x "$MANUL_DIR/manul-gui.sh" ]; then
+                log "ERROR: GUI is enabled but its optional entrypoint is missing; run manul --install gui"
+                exit 1
+            fi
+            if ! "$MANUL_DIR/manul-gui.sh" start; then
+                log "ERROR: Manul daemon is running, but the installed GUI failed its health check; inspect $MANUL_LOG_DIR/gui.log"
+                exit 1
             fi
         fi
 
-        log "Manul automation started"
+        log "Manul automation started (daemon healthy; installed GUI health verified when enabled)"
         ;;
     stop)
         log "Stopping manul automation..."
@@ -187,6 +190,15 @@ case "${1:-}" in
     status)
         echo "=== Manul Automation Status ==="
         "$DAEMON" status
+        if [ -f "$MANUL_DIR/.gui-enabled" ]; then
+            echo ""
+            echo "Optional GUI:"
+            if [ -x "$MANUL_DIR/manul-gui.sh" ]; then
+                "$MANUL_DIR/manul-gui.sh" status
+            else
+                echo "  enabled but entrypoint missing"
+            fi
+        fi
         echo ""
         echo "Watchdog cron:"
         if crontab -l 2>/dev/null | grep -qF "$WATCHDOG"; then
