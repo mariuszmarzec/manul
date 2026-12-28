@@ -146,6 +146,29 @@ gui_is_healthy() {
     listener_is_ready
 }
 
+process_is_gui_listener() {
+    local pid="$1" command_line
+    [[ "$pid" =~ ^[1-9][0-9]*$ ]] || return 1
+    kill -0 "$pid" 2>/dev/null || return 1
+    command_line="$(ps -ww -p "$pid" -o args= 2>/dev/null || true)"
+    [[ "$command_line" == *"nc -l -p $GUI_PORT"* || "$command_line" == *"nc -l $GUI_PORT"* ]]
+}
+
+cleanup_stale_listener() {
+    local listener_pid attempt
+    listener_pid="$(cat "$GUI_LISTENER_PID_FILE" 2>/dev/null || true)"
+    if process_is_gui_listener "$listener_pid"; then
+        log "terminating orphaned GUI listener pid=$listener_pid port=$GUI_PORT"
+        kill -TERM "$listener_pid" 2>/dev/null || true
+        for ((attempt=0; attempt<20; attempt++)); do
+            process_is_gui_listener "$listener_pid" || break
+            sleep 0.1
+        done
+        process_is_gui_listener "$listener_pid" && kill -KILL "$listener_pid" 2>/dev/null || true
+    fi
+    rm -f "$GUI_LISTENER_PID_FILE"
+}
+
 terminate_gui_process() {
     local pid="$1" attempt
     process_is_gui_server "$pid" || return 0
@@ -198,6 +221,7 @@ start_gui() {
     elif [[ -n "$old_pid" ]]; then
         log "removing stale GUI PID file pid=$old_pid"
     fi
+    cleanup_stale_listener
     rm -f "$GUI_PID_FILE"
     log "GUI startup attempt instance=$MANUL_INSTANCE_NAME port=$GUI_PORT script=$SCRIPT_DIR/manul-gui.sh"
     nohup bash "$SCRIPT_DIR/manul-gui.sh" serve </dev/null >>"$GUI_LOG_FILE" 2>&1 &
@@ -236,6 +260,7 @@ stop_gui() {
     }
     pid="$(cat "$GUI_PID_FILE" 2>/dev/null || true)"
     if ! process_is_gui_server "$pid"; then
+        cleanup_stale_listener
         rm -f "$GUI_PID_FILE"
         flock -u "$lock_fd"; exec {lock_fd}>&-
         echo "Manul GUI is not running"
@@ -558,7 +583,8 @@ case "${1:-}" in
             echo "running (http://127.0.0.1:$GUI_PORT, pid $status_pid)"
         else
             if [[ -n "$status_pid" ]]; then
-                log "status detected unhealthy GUI pid=$status_pid; removing stale PID file"
+                log "status detected unhealthy GUI pid=$status_pid; cleaning stale process state"
+                if ! process_is_gui_server "$status_pid"; then cleanup_stale_listener; fi
                 rm -f "$GUI_PID_FILE"
             fi
             echo "not running"
