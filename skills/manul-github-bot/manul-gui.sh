@@ -284,6 +284,7 @@ stop_gui() {
         echo "ERROR: Manul GUI process $pid did not stop" >&2
         return 1
     fi
+    cleanup_stale_listener
     rm -f "$GUI_PID_FILE"
     flock -u "$lock_fd"; exec {lock_fd}>&-
     log "GUI server stopped pid=$pid"
