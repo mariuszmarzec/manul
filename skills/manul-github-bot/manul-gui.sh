@@ -143,8 +143,7 @@ gui_is_healthy() {
     local pid="$1" listener_pid
     process_is_gui_server "$pid" || return 1
     listener_pid="$(cat "$GUI_LISTENER_PID_FILE" 2>/dev/null || true)"
-    [[ "$listener_pid" =~ ^[1-9][0-9]*$ ]] || return 1
-    kill -0 "$listener_pid" 2>/dev/null || return 1
+    process_is_gui_listener "$listener_pid" || return 1
     listener_is_ready
 }
 
@@ -588,7 +587,10 @@ case "${1:-}" in
         else
             if [[ -n "$status_pid" ]]; then
                 log "status detected unhealthy GUI pid=$status_pid; cleaning stale process state"
-                if ! process_is_gui_server "$status_pid"; then cleanup_stale_listener; fi
+                if process_is_gui_server "$status_pid"; then
+                    terminate_gui_process "$status_pid" || log "ERROR: unhealthy GUI process $status_pid could not be stopped"
+                fi
+                cleanup_stale_listener
                 rm -f "$GUI_PID_FILE"
             fi
             echo "not running"
