@@ -506,7 +506,7 @@ serve() {
     }
     trap handle_gui_signal TERM INT
     trap 'log "GUI process exiting reason=$GUI_SHUTDOWN_REASON"; rm -f "$GUI_PID_FILE" "$GUI_LISTENER_PID_FILE"' EXIT
-    log "GUI serve process started pid=$ instance=$MANUL_INSTANCE_NAME port=$GUI_PORT"
+    log "GUI serve process started pid=${BASHPID} instance=$MANUL_INSTANCE_NAME port=$GUI_PORT"
     while true; do
         coproc GUI_CONN { exec nc -l -p "$GUI_PORT" -s 127.0.0.1 -N; }
         GUI_NC_PID="${GUI_CONN_PID:-}"
@@ -519,7 +519,7 @@ serve() {
             continue
         fi
         fd_in="${GUI_CONN[0]}"; fd_out="${GUI_CONN[1]}"
-        printf '%s\\n' "$GUI_NC_PID" >"$GUI_LISTENER_PID_FILE"
+        printf '%s\n' "$GUI_NC_PID" >"$GUI_LISTENER_PID_FILE"
         log "listener spawned pid=$GUI_NC_PID port=$GUI_PORT"
         req_line=""
         if ! IFS= read -r req_line <&"$fd_in"; then
