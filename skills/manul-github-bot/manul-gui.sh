@@ -20,6 +20,7 @@ GUI_ENABLED_FILE="$MANUL_DIR/.gui-enabled"
 GUI_PORT_FILE="$MANUL_DIR/.gui-port"
 GUI_TOKEN_FILE="$MANUL_STATE_DIR/gui-token"
 GUI_PID_FILE="$MANUL_LOCKS_DIR/gui.pid"
+GUI_LISTENER_PID_FILE="$MANUL_LOCKS_DIR/gui-listener.pid"
 GUI_LOCK_FILE="$MANUL_LOCKS_DIR/gui.lock"
 GUI_LOG_FILE="$MANUL_LOG_DIR/gui.log"
 GUI_PORT=""
@@ -119,7 +120,7 @@ uninstall_gui() {
     if [[ -L "$runtime_entry" && "$(readlink "$runtime_entry" 2>/dev/null || true)" == "$SCRIPT_DIR/manul-gui.sh" ]]; then
         rm -f -- "$runtime_entry"
     fi
-    rm -f -- "$GUI_ENABLED_FILE" "$GUI_TOKEN_FILE" "$GUI_PORT_FILE" "$GUI_PID_FILE"
+    rm -f -- "$GUI_ENABLED_FILE" "$GUI_TOKEN_FILE" "$GUI_PORT_FILE" "$GUI_PID_FILE" "$GUI_LISTENER_PID_FILE"
     echo "Manul GUI removed for instance '$MANUL_INSTANCE_NAME'. Runtime tasks, monitors, configuration and logs were preserved."
 }
 
@@ -137,8 +138,12 @@ listener_is_ready() {
 }
 
 gui_is_healthy() {
-    local pid="$1"
-    process_is_gui_server "$pid" && listener_is_ready
+    local pid="$1" listener_pid
+    process_is_gui_server "$pid" || return 1
+    listener_pid="$(cat "$GUI_LISTENER_PID_FILE" 2>/dev/null || true)"
+    [[ "$listener_pid" =~ ^[1-9][0-9]*$ ]] || return 1
+    kill -0 "$listener_pid" 2>/dev/null || return 1
+    listener_is_ready
 }
 
 terminate_gui_process() {
@@ -471,7 +476,7 @@ serve() {
         exit 0
     }
     trap handle_gui_signal TERM INT
-    trap 'log "GUI process exiting reason=$GUI_SHUTDOWN_REASON"; rm -f "$GUI_PID_FILE"' EXIT
+    trap 'log "GUI process exiting reason=$GUI_SHUTDOWN_REASON"; rm -f "$GUI_PID_FILE" "$GUI_LISTENER_PID_FILE"' EXIT
     log "GUI serve process started pid=$ instance=$MANUL_INSTANCE_NAME port=$GUI_PORT"
     while true; do
         coproc GUI_CONN { exec nc -l -p "$GUI_PORT" -s 127.0.0.1 -N; }
@@ -485,11 +490,13 @@ serve() {
             continue
         fi
         fd_in="${GUI_CONN[0]}"; fd_out="${GUI_CONN[1]}"
+        printf '%s\\n' "$GUI_NC_PID" >"$GUI_LISTENER_PID_FILE"
         log "listener spawned pid=$GUI_NC_PID port=$GUI_PORT"
         req_line=""
         if ! IFS= read -r req_line <&"$fd_in"; then
             wait "$GUI_NC_PID"; listener_rc=$?
             log "listener exited without HTTP request pid=$GUI_NC_PID rc=$listener_rc"
+            rm -f "$GUI_LISTENER_PID_FILE"
             GUI_NC_PID=""
             eval "exec ${fd_in}<&-" 2>/dev/null || true
             eval "exec ${fd_out}>&-" 2>/dev/null || true
@@ -531,6 +538,7 @@ serve() {
         # SIGPIPE while netcat is still flushing a larger HTML response.
         wait "$GUI_NC_PID"; listener_rc=$?
         log "listener completed pid=$GUI_NC_PID rc=$listener_rc request_method=$method request_path=$path"
+        rm -f "$GUI_LISTENER_PID_FILE"
         eval "exec ${fd_in}<&-" 2>/dev/null || true
         GUI_NC_PID=""
         [[ -f "$GUI_ENABLED_FILE" ]] || { GUI_SHUTDOWN_REASON="disabled"; break; }
