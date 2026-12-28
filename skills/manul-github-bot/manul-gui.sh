@@ -505,7 +505,7 @@ serve() {
         exit 0
     }
     trap handle_gui_signal TERM INT
-    trap 'log "GUI process exiting reason=$GUI_SHUTDOWN_REASON"; rm -f "$GUI_PID_FILE" "$GUI_LISTENER_PID_FILE"' EXIT
+    trap 'serve_rc=$?; log "GUI process exiting reason=$GUI_SHUTDOWN_REASON rc=$serve_rc"; rm -f "$GUI_PID_FILE" "$GUI_LISTENER_PID_FILE"' EXIT
     log "GUI serve process started pid=${BASHPID} instance=$MANUL_INSTANCE_NAME port=$GUI_PORT"
     while true; do
         coproc GUI_CONN { exec nc -l -p "$GUI_PORT" -s 127.0.0.1 -N; }
@@ -566,7 +566,7 @@ serve() {
         # Keep the read side open until netcat exits; closing it early causes
         # SIGPIPE while netcat is still flushing a larger HTML response.
         wait "$GUI_NC_PID"; listener_rc=$?
-        log "listener completed pid=$GUI_NC_PID rc=$listener_rc request_method=$method request_path=$path"
+        log "listener completed pid=$GUI_NC_PID rc=$listener_rc request_method=$method"
         rm -f "$GUI_LISTENER_PID_FILE"
         eval "exec ${fd_in}<&-" 2>/dev/null || true
         GUI_NC_PID=""
