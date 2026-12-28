@@ -152,7 +152,8 @@ wait_for_gui || fail "GUI failed to start before crash simulation"
 CRASHED_GUI_PID="$(cat "$MANUL_LOCKS_DIR/gui.pid")"
 kill -KILL "$CRASHED_GUI_PID"
 for _ in {1..30}; do
-    kill -0 "$CRASHED_GUI_PID" 2>/dev/null || break
+    process_state="$(ps -p "$CRASHED_GUI_PID" -o stat= 2>/dev/null || true)"
+    [[ -z "$process_state" || "$process_state" == Z* ]] && break
     sleep 0.1
 done
 "$RUNTIME_GUI" status | grep -q '^not running[[ ! -e "$RUNTIME_GUI" && ! -e "$MANUL_DIR/.gui-enabled" && ! -e "$MANUL_STATE_DIR/gui-token" ]] || fail "uninstall left GUI enabled"
@@ -223,10 +224,6 @@ pass "GUI uninstall preserves Manul tasks, monitors and other runtime data"
 echo "Manul GUI tests passed: $PASS"
  || fail "crashed GUI was reported as running"
 [[ ! -e "$MANUL_LOCKS_DIR/gui.pid" ]] || fail "status retained the crashed GUI PID"
-for _ in {1..30}; do
-    if ! (exec 9<>"/dev/tcp/127.0.0.1/$PORT") >/dev/null 2>&1; then break; fi
-    sleep 0.1
-done
 "$RUNTIME_GUI" start >/dev/null
 wait_for_gui || fail "GUI did not recover after an uncatchable parent crash"
 pass "status cleans an orphaned netcat listener and start recovers after a GUI process crash"
