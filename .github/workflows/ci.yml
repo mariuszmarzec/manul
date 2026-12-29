@@ -73,3 +73,18 @@ jobs:
             bash "$test" </dev/null
             echo "::endgroup::"
           done <<<"$tests"
+
+  macos-gui:
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install GUI test prerequisites
+        run: |
+          brew install bash jq util-linux perl
+          command -v jq
+          command -v flock
+          command -v perl
+      - name: Test native macOS GUI transport
+        run: |
+          MANUL_GUI_TEST_DARWIN=1 "$(brew --prefix)/bin/bash" skills/manul-github-bot/test_manul_gui.sh
