@@ -50,20 +50,36 @@ resolve_port() {
 }
 
 require_gui_tools() {
-    local missing=()
-    for tool in nc jq flock ps; do
+    local missing=() platform
+    platform="$(uname -s 2>/dev/null || printf unknown)"
+    for tool in jq flock ps; do
         command -v "$tool" >/dev/null 2>&1 || missing+=("$tool")
     done
-    if ((${#missing[@]})); then
+    if [[ "$platform" == "Darwin" ]]; then
+        command -v perl >/dev/null 2>&1 || missing+=(perl)
+        if command -v perl >/dev/null 2>&1 && ! perl -MIO::Socket::INET -e 'exit 0' >/dev/null 2>&1; then
+            echo "ERROR: Manul GUI requires Perl with the core IO::Socket::INET module on macOS." >&2
+            return 1
+        fi
+    else
+        command -v nc >/dev/null 2>&1 || missing+=(nc)
+    fi
+    if (("${#missing[@]}")); then
         echo "ERROR: Manul GUI requires: ${missing[*]}" >&2
-        echo "Install netcat-openbsd (the only optional GUI package); jq and flock are already Manul requirements." >&2
+        if [[ "$platform" == "Darwin" ]]; then
+            echo "macOS uses its bundled Perl socket transport; no Homebrew netcat package is required." >&2
+        else
+            echo "Install netcat-openbsd (the optional Linux GUI transport); jq and flock are Manul requirements." >&2
+        fi
         return 1
     fi
-    local version
-    version="$(nc -h 2>&1 | head -n 2 || true)"
-    if [[ "$version" != *OpenBSD* ]]; then
-        echo "ERROR: unsupported netcat implementation. Use netcat-openbsd (OpenBSD netcat)." >&2
-        return 1
+    if [[ "$platform" != "Darwin" ]]; then
+        local version
+        version="$(nc -h 2>&1 | head -n 2 || true)"
+        if [[ "$version" != *OpenBSD* ]]; then
+            echo "ERROR: unsupported netcat implementation. Use netcat-openbsd (OpenBSD netcat)." >&2
+            return 1
+        fi
     fi
 }
 
@@ -154,7 +170,11 @@ process_is_gui_listener() {
     process_state="$(ps -p "$pid" -o stat= 2>/dev/null || true)"
     [[ -n "$process_state" && "$process_state" != Z* ]] || return 1
     command_line="$(ps -ww -p "$pid" -o args= 2>/dev/null || true)"
-    [[ "$command_line" == *"nc -l -p $GUI_PORT"* || "$command_line" == *"nc -l $GUI_PORT"* ]]
+    if [[ "$(uname -s 2>/dev/null || true)" == "Darwin" ]]; then
+        [[ "$command_line" == *"manul-gui-listener-$GUI_PORT"* ]]
+    else
+        [[ "$command_line" == *"nc -l -p $GUI_PORT"* || "$command_line" == *"nc -l $GUI_PORT"* ]]
+    fi
 }
 
 cleanup_stale_listener() {
@@ -508,7 +528,48 @@ serve() {
     trap 'serve_rc=$?; log "GUI process exiting reason=$GUI_SHUTDOWN_REASON rc=$serve_rc"; rm -f "$GUI_PID_FILE" "$GUI_LISTENER_PID_FILE"' EXIT
     log "GUI serve process started pid=${BASHPID} instance=$MANUL_INSTANCE_NAME port=$GUI_PORT"
     while true; do
-        coproc GUI_CONN { exec nc -l -p "$GUI_PORT" -s 127.0.0.1 -N; }
+        if [[ "$(uname -s 2>/dev/null || true)" == "Darwin" ]]; then
+            # Apple's bundled nc is OpenBSD-derived but lacks OpenBSD's -N
+            # half-close flag. Relay one HTTP exchange through Perl's core
+            # IO::Socket::INET so the response is closed cleanly on EOF.
+            coproc GUI_CONN {
+                exec perl -MIO::Socket::INET -e '
+                    use strict;
+                    use warnings;
+                    $| = 1;
+                    my ($marker, $port) = @ARGV;
+                    my $server = IO::Socket::INET->new(
+                        LocalAddr => "127.0.0.1",
+                        LocalPort => $port,
+                        Proto => "tcp",
+                        Listen => 1,
+                        ReuseAddr => 1,
+                    ) or die "GUI listener bind failed: $!\\n";
+                    my $client = $server->accept() or die "GUI listener accept failed: $!\\n";
+                    $client->autoflush(1);
+                    my $content_length = 0;
+                    while (my $line = <$client>) {
+                        print STDOUT $line or die "GUI request relay failed\\n";
+                        $content_length = $1 if $line =~ /^Content-Length:\\s*(\\d+)/i;
+                        last if $line =~ /^\\r?\\n$/;
+                    }
+                    while ($content_length > 0) {
+                        my $count = read($client, my $buffer, $content_length > 8192 ? 8192 : $content_length);
+                        last unless defined($count) && $count > 0;
+                        print STDOUT $buffer or die "GUI body relay failed\\n";
+                        $content_length -= $count;
+                    }
+                    while (1) {
+                        my $count = read(STDIN, my $buffer, 8192);
+                        last unless defined($count) && $count > 0;
+                        last unless print {$client} $buffer;
+                    }
+                    close $client;
+                ' "manul-gui-listener-$GUI_PORT" "$GUI_PORT"
+            }
+        else
+            coproc GUI_CONN { exec nc -l -p "$GUI_PORT" -s 127.0.0.1 -N; }
+        fi
         GUI_NC_PID="${GUI_CONN_PID:-}"
         local req_line method path protocol header host origin token content_length header_bytes body fd_in fd_out listener_rc
         if [[ -z "$GUI_NC_PID" || -z "${GUI_CONN[0]:-}" || -z "${GUI_CONN[1]:-}" ]]; then
