@@ -40,8 +40,10 @@ jobs:
         run: python3 skills/manul-github-bot/test_manul_doctor.py
       - name: Test Manul monitor registry and runtime
         run: python3 skills/manul-github-bot/test_manul_monitor.py
-      - name: Test optional Manul browser GUI
+      - name: Test optional Manul browser GUI (OpenBSD Netcat)
         run: bash skills/manul-github-bot/test_manul_gui.sh
+      - name: Test optional Manul browser GUI (macOS native transport)
+        run: MANUL_GUI_TEST_DARWIN=1 bash skills/manul-github-bot/test_manul_gui.sh
       - name: Test read-only operator context snapshot
         run: python3 skills/manul-github-bot/test_manul_operator_context.py
       - name: Test Sphinx Slack intake security contract
