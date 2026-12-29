@@ -541,7 +541,6 @@ serve_macos_listener() {
                     }
                 }
                 if (!$headers_complete) {
-                    # Empty TCP probes are used by the GUI health check.
                     print STDOUT "__MANUL_EMPTY_PROBE__\n";
                     close $client;
                     next;
@@ -580,14 +579,14 @@ serve_macos_listener() {
             }
         ' "manul-gui-listener-$GUI_PORT" "$GUI_PORT"
     }
-    GUI_NC_PID="\${GUI_CONN_PID:-}"
+    GUI_NC_PID="${GUI_CONN_PID:-}"
     local fd_in fd_out req_line method path protocol header host origin token content_length header_bytes body
-    if [[ -z "$GUI_NC_PID" || -z "\${GUI_CONN[0]:-}" || -z "\${GUI_CONN[1]:-}" ]]; then
+    if [[ -z "$GUI_NC_PID" || -z "${GUI_CONN[0]:-}" || -z "${GUI_CONN[1]:-}" ]]; then
         log "ERROR: macOS Perl listener failed to spawn pid/fds unavailable port=$GUI_PORT"
         GUI_SHUTDOWN_REASON="listener-spawn-failed"
         return 1
     fi
-    fd_in="\${GUI_CONN[0]}"; fd_out="\${GUI_CONN[1]}"
+    fd_in="${GUI_CONN[0]}"; fd_out="${GUI_CONN[1]}"
     printf '%s\n' "$GUI_NC_PID" >"$GUI_LISTENER_PID_FILE"
     log "macOS Perl listener spawned pid=$GUI_NC_PID port=$GUI_PORT"
     while [[ -f "$GUI_ENABLED_FILE" ]]; do
@@ -602,7 +601,183 @@ serve_macos_listener() {
         if [[ "$req_line" == "__MANUL_EMPTY_PROBE__" ]]; then
             continue
         fi
-        req_line="\${req_line%    require_gui_tools || exit 1
+        req_line="${req_line%    require_gui_tools || exit 1
+    resolve_port || exit 1
+    [[ -f "$GUI_ENABLED_FILE" ]] || { echo "GUI is not enabled" >&2; exit 1; }
+    make_token || exit 1
+    umask 077
+    GUI_SHUTDOWN_REASON="unexpected-exit"
+    handle_gui_signal() {
+        GUI_SHUTDOWN_REASON="signal"
+        log "GUI shutdown requested by signal listener_pid=${GUI_NC_PID:-none}"
+        if [[ -n "${GUI_NC_PID:-}" ]]; then kill "$GUI_NC_PID" 2>/dev/null || true; fi
+        exit 0
+    }
+    trap handle_gui_signal TERM INT
+    trap 'serve_rc=$?; log "GUI process exiting reason=$GUI_SHUTDOWN_REASON rc=$serve_rc"; rm -f "$GUI_PID_FILE" "$GUI_LISTENER_PID_FILE"' EXIT
+    log "GUI serve process started pid=${BASHPID} instance=$MANUL_INSTANCE_NAME port=$GUI_PORT"
+    if [[ "$(uname -s 2>/dev/null || true)" == "Darwin" ]]; then
+        serve_macos_listener
+        return $?
+    fi
+    while true; do
+        if [[ "$(uname -s 2>/dev/null || true)" == "Darwin" ]]; then
+            # Apple's bundled nc is OpenBSD-derived but lacks OpenBSD's -N
+            # half-close flag. Relay one HTTP exchange through Perl's core
+            # IO::Socket::INET so the response is closed cleanly on EOF.
+            coproc GUI_CONN {
+                exec perl -MIO::Socket::INET -e '
+                    use strict;
+                    use warnings;
+                    $| = 1;
+                    my ($marker, $port) = @ARGV;
+                    my $server = IO::Socket::INET->new(
+                        LocalAddr => "127.0.0.1",
+                        LocalPort => $port,
+                        Proto => "tcp",
+                        Listen => 1,
+                        ReuseAddr => 1,
+                    ) or die "GUI listener bind failed: $!\n";
+                    my $client = $server->accept() or die "GUI listener accept failed: $!\n";
+                    $client->autoflush(1);
+                    my $content_length = 0;
+                    my $headers_complete = 0;
+                    while (my $line = <$client>) {
+                        print STDOUT $line or die "GUI request relay failed\n";
+                        $content_length = $1 if $line =~ /^Content-Length:\s*(\d+)/i;
+                        if ($line =~ /^\r?\n$/) {
+                            $headers_complete = 1;
+                            last;
+                        }
+                    }
+                    # The health probe opens and immediately closes a TCP
+                    # connection without sending HTTP. Release that probe
+                    # instead of waiting for a response that Bash cannot send.
+                    if (!$headers_complete) {
+                        close $client;
+                        exit 0;
+                    }
+                    while ($content_length > 0) {
+                        my $count = read($client, my $buffer, $content_length > 8192 ? 8192 : $content_length);
+                        last unless defined($count) && $count > 0;
+                        print STDOUT $buffer or die "GUI body relay failed\n";
+                        $content_length -= $count;
+                    }
+                    if ($content_length > 0) {
+                        close $client;
+                        exit 0;
+                    }
+                    while (1) {
+                        my $count = read(STDIN, my $buffer, 8192);
+                        last unless defined($count) && $count > 0;
+                        last unless print {$client} $buffer;
+                    }
+                    close $client;
+                ' "manul-gui-listener-$GUI_PORT" "$GUI_PORT"
+            }
+        else
+            coproc GUI_CONN { exec nc -l -p "$GUI_PORT" -s 127.0.0.1 -N; }
+        fi
+        GUI_NC_PID="${GUI_CONN_PID:-}"
+        local req_line method path protocol header host origin token content_length header_bytes body fd_in fd_out listener_rc
+        if [[ -z "$GUI_NC_PID" || -z "${GUI_CONN[0]:-}" || -z "${GUI_CONN[1]:-}" ]]; then
+            log "ERROR: netcat listener failed to spawn pid/fds unavailable port=$GUI_PORT"
+            GUI_SHUTDOWN_REASON="listener-spawn-failed"
+            sleep 1
+            [[ -f "$GUI_ENABLED_FILE" ]] || break
+            continue
+        fi
+        fd_in="${GUI_CONN[0]}"; fd_out="${GUI_CONN[1]}"
+        printf '%s\n' "$GUI_NC_PID" >"$GUI_LISTENER_PID_FILE"
+        log "listener spawned pid=$GUI_NC_PID port=$GUI_PORT"
+        req_line=""
+        if ! IFS= read -r req_line <&"$fd_in"; then
+            wait "$GUI_NC_PID"; listener_rc=$?
+            log "listener exited without HTTP request pid=$GUI_NC_PID rc=$listener_rc"
+            rm -f "$GUI_LISTENER_PID_FILE"
+            GUI_NC_PID=""
+            eval "exec ${fd_in}<&-" 2>/dev/null || true
+            eval "exec ${fd_out}>&-" 2>/dev/null || true
+            [[ -f "$GUI_ENABLED_FILE" ]] || break
+            if (( listener_rc != 0 )); then sleep 1; fi
+            continue
+        fi
+        req_line="${req_line%$'\r'}"
+        method="${req_line%% *}"; path="${req_line#* }"; path="${path%% *}"; protocol="${req_line##* }"
+        host=""; origin=""; token=""; content_length=0; header_bytes=0; body=""
+        while IFS= read -r -t 5 header <&"$fd_in"; do
+            header_bytes=$((header_bytes + ${#header} + 1))
+            header="${header%$'\r'}"
+            [[ -z "$header" ]] && break
+            (( header_bytes <= 16384 )) || break
+            case "${header,,}" in
+                host:*) host="${header#*:}"; host="${host# }" ;;
+                origin:*) origin="${header#*:}"; origin="${origin# }" ;;
+                x-manul-gui-token:*) token="${header#*:}"; token="${token# }" ;;
+                content-length:*) content_length="${header#*:}"; content_length="${content_length//[[:space:]]/}" ;;
+            esac
+        done
+        if ! [[ "$content_length" =~ ^[0-9]{1,5}$ ]] || (( content_length > 8192 )); then
+            json_error "Invalid or oversized request body"
+        elif (( content_length > 0 )); then
+            body="$(head -c "$content_length" <&"$fd_in" 2>/dev/null || true)"
+        fi
+        if (( header_bytes > 16384 )); then
+            json_error "Request headers too large"
+        elif [[ "$protocol" != HTTP/1.1 && "$protocol" != HTTP/1.0 ]]; then
+            json_error "Unsupported HTTP protocol"; HTTP_STATUS="400 Bad Request"
+        else
+            handle_request "$method" "$path" "$body" "$host" "$origin" "$token"
+        fi
+        send_response "$fd_out" "$HTTP_STATUS" "$HTTP_TYPE" "$HTTP_BODY" || true
+        # Closing the writer sends EOF to netcat; -N lets it flush and close.
+        eval "exec ${fd_out}>&-" 2>/dev/null || true
+        # Keep the read side open until netcat exits; closing it early causes
+        # SIGPIPE while netcat is still flushing a larger HTML response.
+        wait "$GUI_NC_PID"; listener_rc=$?
+        log "listener completed pid=$GUI_NC_PID rc=$listener_rc request_method=$method"
+        rm -f "$GUI_LISTENER_PID_FILE"
+        eval "exec ${fd_in}<&-" 2>/dev/null || true
+        GUI_NC_PID=""
+        [[ -f "$GUI_ENABLED_FILE" ]] || { GUI_SHUTDOWN_REASON="disabled"; break; }
+        if (( listener_rc != 0 )); then sleep 1; fi
+    done
+}
+
+case "${1:-}" in
+    install) install_gui ;;
+    uninstall) uninstall_gui ;;
+    start) start_gui ;;
+    stop) stop_gui ;;
+    status)
+        resolve_port || exit $?
+        status_pid="$(cat "$GUI_PID_FILE" 2>/dev/null || true)"
+        if gui_is_healthy "$status_pid"; then
+            echo "running (http://127.0.0.1:$GUI_PORT, pid $status_pid)"
+        else
+            if [[ -n "$status_pid" ]]; then
+                log "status detected unhealthy GUI pid=$status_pid; cleaning stale process state"
+                if process_is_gui_server "$status_pid"; then
+                    terminate_gui_process "$status_pid" || log "ERROR: unhealthy GUI process $status_pid could not be stopped"
+                fi
+                cleanup_stale_listener
+                rm -f "$GUI_PID_FILE"
+            fi
+            echo "not running"
+        fi
+        ;;
+    serve) serve ;;
+    *)
+        echo "Usage: manul-gui.sh {install|uninstall|start|stop|status|serve}" >&2
+        exit 2
+        ;;
+esac
+\r'}"
+        method="${req_line%% *}"; path="${req_line#* }"; path="${path%% *}"; protocol="${req_line##* }"
+        host=""; origin=""; token=""; content_length=0; header_bytes=0; body=""
+        while IFS= read -r -t 5 header <&"$fd_in"; do
+            header_bytes=$((header_bytes + ${#header} + 1))
+            header="${header%    require_gui_tools || exit 1
     resolve_port || exit 1
     [[ -f "$GUI_ENABLED_FILE" ]] || { echo "GUI is not enabled" >&2; exit 1; }
     make_token || exit 1
@@ -770,113 +945,6 @@ case "${1:-}" in
         ;;
 esac
 \r'}"
-        method="\${req_line%% *}"; path="\${req_line#* }"; path="\${path%% *}"; protocol="\${req_line##* }"
-        host=""; origin=""; token=""; content_length=0; header_bytes=0; body=""
-        while IFS= read -r -t 5 header <&"$fd_in"; do
-            header_bytes=$((header_bytes + \${#header} + 1))
-            header="\${header%    require_gui_tools || exit 1
-    resolve_port || exit 1
-    [[ -f "$GUI_ENABLED_FILE" ]] || { echo "GUI is not enabled" >&2; exit 1; }
-    make_token || exit 1
-    umask 077
-    GUI_SHUTDOWN_REASON="unexpected-exit"
-    handle_gui_signal() {
-        GUI_SHUTDOWN_REASON="signal"
-        log "GUI shutdown requested by signal listener_pid=${GUI_NC_PID:-none}"
-        if [[ -n "${GUI_NC_PID:-}" ]]; then kill "$GUI_NC_PID" 2>/dev/null || true; fi
-        exit 0
-    }
-    trap handle_gui_signal TERM INT
-    trap 'serve_rc=$?; log "GUI process exiting reason=$GUI_SHUTDOWN_REASON rc=$serve_rc"; rm -f "$GUI_PID_FILE" "$GUI_LISTENER_PID_FILE"' EXIT
-    log "GUI serve process started pid=${BASHPID} instance=$MANUL_INSTANCE_NAME port=$GUI_PORT"
-    while true; do
-        if [[ "$(uname -s 2>/dev/null || true)" == "Darwin" ]]; then
-            # Apple's bundled nc is OpenBSD-derived but lacks OpenBSD's -N
-            # half-close flag. Relay one HTTP exchange through Perl's core
-            # IO::Socket::INET so the response is closed cleanly on EOF.
-            coproc GUI_CONN {
-                exec perl -MIO::Socket::INET -e '
-                    use strict;
-                    use warnings;
-                    $| = 1;
-                    my ($marker, $port) = @ARGV;
-                    my $server = IO::Socket::INET->new(
-                        LocalAddr => "127.0.0.1",
-                        LocalPort => $port,
-                        Proto => "tcp",
-                        Listen => 1,
-                        ReuseAddr => 1,
-                    ) or die "GUI listener bind failed: $!\n";
-                    my $client = $server->accept() or die "GUI listener accept failed: $!\n";
-                    $client->autoflush(1);
-                    my $content_length = 0;
-                    my $headers_complete = 0;
-                    while (my $line = <$client>) {
-                        print STDOUT $line or die "GUI request relay failed\n";
-                        $content_length = $1 if $line =~ /^Content-Length:\s*(\d+)/i;
-                        if ($line =~ /^\r?\n$/) {
-                            $headers_complete = 1;
-                            last;
-                        }
-                    }
-                    # The health probe opens and immediately closes a TCP
-                    # connection without sending HTTP. Release that probe
-                    # instead of waiting for a response that Bash cannot send.
-                    if (!$headers_complete) {
-                        close $client;
-                        exit 0;
-                    }
-                    while ($content_length > 0) {
-                        my $count = read($client, my $buffer, $content_length > 8192 ? 8192 : $content_length);
-                        last unless defined($count) && $count > 0;
-                        print STDOUT $buffer or die "GUI body relay failed\n";
-                        $content_length -= $count;
-                    }
-                    if ($content_length > 0) {
-                        close $client;
-                        exit 0;
-                    }
-                    while (1) {
-                        my $count = read(STDIN, my $buffer, 8192);
-                        last unless defined($count) && $count > 0;
-                        last unless print {$client} $buffer;
-                    }
-                    close $client;
-                ' "manul-gui-listener-$GUI_PORT" "$GUI_PORT"
-            }
-        else
-            coproc GUI_CONN { exec nc -l -p "$GUI_PORT" -s 127.0.0.1 -N; }
-        fi
-        GUI_NC_PID="${GUI_CONN_PID:-}"
-        local req_line method path protocol header host origin token content_length header_bytes body fd_in fd_out listener_rc
-        if [[ -z "$GUI_NC_PID" || -z "${GUI_CONN[0]:-}" || -z "${GUI_CONN[1]:-}" ]]; then
-            log "ERROR: netcat listener failed to spawn pid/fds unavailable port=$GUI_PORT"
-            GUI_SHUTDOWN_REASON="listener-spawn-failed"
-            sleep 1
-            [[ -f "$GUI_ENABLED_FILE" ]] || break
-            continue
-        fi
-        fd_in="${GUI_CONN[0]}"; fd_out="${GUI_CONN[1]}"
-        printf '%s\n' "$GUI_NC_PID" >"$GUI_LISTENER_PID_FILE"
-        log "listener spawned pid=$GUI_NC_PID port=$GUI_PORT"
-        req_line=""
-        if ! IFS= read -r req_line <&"$fd_in"; then
-            wait "$GUI_NC_PID"; listener_rc=$?
-            log "listener exited without HTTP request pid=$GUI_NC_PID rc=$listener_rc"
-            rm -f "$GUI_LISTENER_PID_FILE"
-            GUI_NC_PID=""
-            eval "exec ${fd_in}<&-" 2>/dev/null || true
-            eval "exec ${fd_out}>&-" 2>/dev/null || true
-            [[ -f "$GUI_ENABLED_FILE" ]] || break
-            if (( listener_rc != 0 )); then sleep 1; fi
-            continue
-        fi
-        req_line="${req_line%$'\r'}"
-        method="${req_line%% *}"; path="${req_line#* }"; path="${path%% *}"; protocol="${req_line##* }"
-        host=""; origin=""; token=""; content_length=0; header_bytes=0; body=""
-        while IFS= read -r -t 5 header <&"$fd_in"; do
-            header_bytes=$((header_bytes + ${#header} + 1))
-            header="${header%$'\r'}"
             [[ -z "$header" ]] && break
             (( header_bytes <= 16384 )) || break
             case "${header,,}" in
@@ -884,71 +952,6 @@ esac
                 origin:*) origin="${header#*:}"; origin="${origin# }" ;;
                 x-manul-gui-token:*) token="${header#*:}"; token="${token# }" ;;
                 content-length:*) content_length="${header#*:}"; content_length="${content_length//[[:space:]]/}" ;;
-            esac
-        done
-        if ! [[ "$content_length" =~ ^[0-9]{1,5}$ ]] || (( content_length > 8192 )); then
-            json_error "Invalid or oversized request body"
-        elif (( content_length > 0 )); then
-            body="$(head -c "$content_length" <&"$fd_in" 2>/dev/null || true)"
-        fi
-        if (( header_bytes > 16384 )); then
-            json_error "Request headers too large"
-        elif [[ "$protocol" != HTTP/1.1 && "$protocol" != HTTP/1.0 ]]; then
-            json_error "Unsupported HTTP protocol"; HTTP_STATUS="400 Bad Request"
-        else
-            handle_request "$method" "$path" "$body" "$host" "$origin" "$token"
-        fi
-        send_response "$fd_out" "$HTTP_STATUS" "$HTTP_TYPE" "$HTTP_BODY" || true
-        # Closing the writer sends EOF to netcat; -N lets it flush and close.
-        eval "exec ${fd_out}>&-" 2>/dev/null || true
-        # Keep the read side open until netcat exits; closing it early causes
-        # SIGPIPE while netcat is still flushing a larger HTML response.
-        wait "$GUI_NC_PID"; listener_rc=$?
-        log "listener completed pid=$GUI_NC_PID rc=$listener_rc request_method=$method"
-        rm -f "$GUI_LISTENER_PID_FILE"
-        eval "exec ${fd_in}<&-" 2>/dev/null || true
-        GUI_NC_PID=""
-        [[ -f "$GUI_ENABLED_FILE" ]] || { GUI_SHUTDOWN_REASON="disabled"; break; }
-        if (( listener_rc != 0 )); then sleep 1; fi
-    done
-}
-
-case "${1:-}" in
-    install) install_gui ;;
-    uninstall) uninstall_gui ;;
-    start) start_gui ;;
-    stop) stop_gui ;;
-    status)
-        resolve_port || exit $?
-        status_pid="$(cat "$GUI_PID_FILE" 2>/dev/null || true)"
-        if gui_is_healthy "$status_pid"; then
-            echo "running (http://127.0.0.1:$GUI_PORT, pid $status_pid)"
-        else
-            if [[ -n "$status_pid" ]]; then
-                log "status detected unhealthy GUI pid=$status_pid; cleaning stale process state"
-                if process_is_gui_server "$status_pid"; then
-                    terminate_gui_process "$status_pid" || log "ERROR: unhealthy GUI process $status_pid could not be stopped"
-                fi
-                cleanup_stale_listener
-                rm -f "$GUI_PID_FILE"
-            fi
-            echo "not running"
-        fi
-        ;;
-    serve) serve ;;
-    *)
-        echo "Usage: manul-gui.sh {install|uninstall|start|stop|status|serve}" >&2
-        exit 2
-        ;;
-esac
-\r'}"
-            [[ -z "$header" ]] && break
-            (( header_bytes <= 16384 )) || break
-            case "\${header,,}" in
-                host:*) host="\${header#*:}"; host="\${host# }" ;;
-                origin:*) origin="\${header#*:}"; origin="\${origin# }" ;;
-                x-manul-gui-token:*) token="\${header#*:}"; token="\${token# }" ;;
-                content-length:*) content_length="\${header#*:}"; content_length="\${content_length//[[:space:]]/}" ;;
             esac
         done
         if ! [[ "$content_length" =~ ^[0-9]{1,5}$ ]] || (( content_length > 8192 )); then
@@ -966,8 +969,8 @@ esac
         send_response "$fd_out" "$HTTP_STATUS" "$HTTP_TYPE" "$HTTP_BODY" || true
         log "macOS listener completed request_method=$method"
     done
-    eval "exec \${fd_in}<&-" 2>/dev/null || true
-    eval "exec \${fd_out}>&-" 2>/dev/null || true
+    eval "exec ${fd_in}<&-" 2>/dev/null || true
+    eval "exec ${fd_out}>&-" 2>/dev/null || true
     if [[ -n "$GUI_NC_PID" ]] && kill -0 "$GUI_NC_PID" 2>/dev/null; then
         kill -TERM "$GUI_NC_PID" 2>/dev/null || true
     fi
@@ -992,10 +995,6 @@ serve() {
     trap handle_gui_signal TERM INT
     trap 'serve_rc=$?; log "GUI process exiting reason=$GUI_SHUTDOWN_REASON rc=$serve_rc"; rm -f "$GUI_PID_FILE" "$GUI_LISTENER_PID_FILE"' EXIT
     log "GUI serve process started pid=${BASHPID} instance=$MANUL_INSTANCE_NAME port=$GUI_PORT"
-    if [[ "$(uname -s 2>/dev/null || true)" == "Darwin" ]]; then
-        serve_macos_listener
-        return $?
-    fi
     while true; do
         coproc GUI_CONN { exec nc -l -p "$GUI_PORT" -s 127.0.0.1 -N; }
         GUI_NC_PID="${GUI_CONN_PID:-}"
