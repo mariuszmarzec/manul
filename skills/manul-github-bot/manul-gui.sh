@@ -621,63 +621,7 @@ serve_macos_listener() {
         return $?
     fi
     while true; do
-        if [[ "$(uname -s 2>/dev/null || true)" == "Darwin" ]]; then
-            # Apple's bundled nc is OpenBSD-derived but lacks OpenBSD's -N
-            # half-close flag. Relay one HTTP exchange through Perl's core
-            # IO::Socket::INET so the response is closed cleanly on EOF.
-            coproc GUI_CONN {
-                exec perl -MIO::Socket::INET -e '
-                    use strict;
-                    use warnings;
-                    $| = 1;
-                    my ($marker, $port) = @ARGV;
-                    my $server = IO::Socket::INET->new(
-                        LocalAddr => "127.0.0.1",
-                        LocalPort => $port,
-                        Proto => "tcp",
-                        Listen => 1,
-                        ReuseAddr => 1,
-                    ) or die "GUI listener bind failed: $!\n";
-                    my $client = $server->accept() or die "GUI listener accept failed: $!\n";
-                    $client->autoflush(1);
-                    my $content_length = 0;
-                    my $headers_complete = 0;
-                    while (my $line = <$client>) {
-                        print STDOUT $line or die "GUI request relay failed\n";
-                        $content_length = $1 if $line =~ /^Content-Length:\s*(\d+)/i;
-                        if ($line =~ /^\r?\n$/) {
-                            $headers_complete = 1;
-                            last;
-                        }
-                    }
-                    # The health probe opens and immediately closes a TCP
-                    # connection without sending HTTP. Release that probe
-                    # instead of waiting for a response that Bash cannot send.
-                    if (!$headers_complete) {
-                        close $client;
-                        exit 0;
-                    }
-                    while ($content_length > 0) {
-                        my $count = read($client, my $buffer, $content_length > 8192 ? 8192 : $content_length);
-                        last unless defined($count) && $count > 0;
-                        print STDOUT $buffer or die "GUI body relay failed\n";
-                        $content_length -= $count;
-                    }
-                    if ($content_length > 0) {
-                        close $client;
-                        exit 0;
-                    }
-                    while (1) {
-                        my $count = read(STDIN, my $buffer, 8192);
-                        last unless defined($count) && $count > 0;
-                        last unless print {$client} $buffer;
-                    }
-                    close $client;
-                ' "manul-gui-listener-$GUI_PORT" "$GUI_PORT"
-            }
-        else
-            coproc GUI_CONN { exec nc -l -p "$GUI_PORT" -s 127.0.0.1 -N; }
-        fi
+        coproc GUI_CONN { exec nc -l -p "$GUI_PORT" -s 127.0.0.1 -N; }
         GUI_NC_PID="${GUI_CONN_PID:-}"
         local req_line method path protocol header host origin token content_length header_bytes body fd_in fd_out listener_rc
         if [[ -z "$GUI_NC_PID" || -z "${GUI_CONN[0]:-}" || -z "${GUI_CONN[1]:-}" ]]; then
@@ -793,63 +737,7 @@ esac
     trap 'serve_rc=$?; log "GUI process exiting reason=$GUI_SHUTDOWN_REASON rc=$serve_rc"; rm -f "$GUI_PID_FILE" "$GUI_LISTENER_PID_FILE"' EXIT
     log "GUI serve process started pid=${BASHPID} instance=$MANUL_INSTANCE_NAME port=$GUI_PORT"
     while true; do
-        if [[ "$(uname -s 2>/dev/null || true)" == "Darwin" ]]; then
-            # Apple's bundled nc is OpenBSD-derived but lacks OpenBSD's -N
-            # half-close flag. Relay one HTTP exchange through Perl's core
-            # IO::Socket::INET so the response is closed cleanly on EOF.
-            coproc GUI_CONN {
-                exec perl -MIO::Socket::INET -e '
-                    use strict;
-                    use warnings;
-                    $| = 1;
-                    my ($marker, $port) = @ARGV;
-                    my $server = IO::Socket::INET->new(
-                        LocalAddr => "127.0.0.1",
-                        LocalPort => $port,
-                        Proto => "tcp",
-                        Listen => 1,
-                        ReuseAddr => 1,
-                    ) or die "GUI listener bind failed: $!\n";
-                    my $client = $server->accept() or die "GUI listener accept failed: $!\n";
-                    $client->autoflush(1);
-                    my $content_length = 0;
-                    my $headers_complete = 0;
-                    while (my $line = <$client>) {
-                        print STDOUT $line or die "GUI request relay failed\n";
-                        $content_length = $1 if $line =~ /^Content-Length:\s*(\d+)/i;
-                        if ($line =~ /^\r?\n$/) {
-                            $headers_complete = 1;
-                            last;
-                        }
-                    }
-                    # The health probe opens and immediately closes a TCP
-                    # connection without sending HTTP. Release that probe
-                    # instead of waiting for a response that Bash cannot send.
-                    if (!$headers_complete) {
-                        close $client;
-                        exit 0;
-                    }
-                    while ($content_length > 0) {
-                        my $count = read($client, my $buffer, $content_length > 8192 ? 8192 : $content_length);
-                        last unless defined($count) && $count > 0;
-                        print STDOUT $buffer or die "GUI body relay failed\n";
-                        $content_length -= $count;
-                    }
-                    if ($content_length > 0) {
-                        close $client;
-                        exit 0;
-                    }
-                    while (1) {
-                        my $count = read(STDIN, my $buffer, 8192);
-                        last unless defined($count) && $count > 0;
-                        last unless print {$client} $buffer;
-                    }
-                    close $client;
-                ' "manul-gui-listener-$GUI_PORT" "$GUI_PORT"
-            }
-        else
-            coproc GUI_CONN { exec nc -l -p "$GUI_PORT" -s 127.0.0.1 -N; }
-        fi
+        coproc GUI_CONN { exec nc -l -p "$GUI_PORT" -s 127.0.0.1 -N; }
         GUI_NC_PID="${GUI_CONN_PID:-}"
         local req_line method path protocol header host origin token content_length header_bytes body fd_in fd_out listener_rc
         if [[ -z "$GUI_NC_PID" || -z "${GUI_CONN[0]:-}" || -z "${GUI_CONN[1]:-}" ]]; then
