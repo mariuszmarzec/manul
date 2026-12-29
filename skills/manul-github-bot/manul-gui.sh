@@ -253,7 +253,24 @@ start_gui() {
     chmod 600 "$GUI_PID_FILE"
     local attempt ready=false
     for ((attempt=0; attempt<50; attempt++)); do
-        if gui_is_healthy "$pid"; then ready=true; break; fi
+        if gui_is_healthy "$pid"; then
+            if [[ "$(uname -s 2>/dev/null || true)" == "Darwin" ]]; then
+                # The one-shot Apple-compatible listener used by the readiness
+                # probe is recycled; wait until its replacement is published.
+                local previous_listener current_listener
+                previous_listener="$(cat "$GUI_LISTENER_PID_FILE" 2>/dev/null || true)"
+                for ((listener_attempt=0; listener_attempt<30; listener_attempt++)); do
+                    current_listener="$(cat "$GUI_LISTENER_PID_FILE" 2>/dev/null || true)"
+                    if [[ -n "$current_listener" && "$current_listener" != "$previous_listener" ]]; then
+                        sleep 0.1
+                        break
+                    fi
+                    sleep 0.05
+                done
+            fi
+            ready=true
+            break
+        fi
         if ! process_is_gui_server "$pid"; then break; fi
         sleep 0.1
     done
@@ -362,7 +379,7 @@ const esc=value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;
 function time(value){if(!value)return '—';const d=new Date(value);return Number.isNaN(d.getTime())?String(value):d.toLocaleString([], {month:'short',day:'2-digit',hour:'2-digit',minute:'2-digit'});}
 function pill(status){return `<span class="pill ${esc(status)}">${esc(String(status||'unknown').replaceAll('_',' '))}</span>`;}
 function toast(message){$('toast').textContent=message;$('toast').classList.add('show');setTimeout(()=>$('toast').classList.remove('show'),3200);}
-async function api(path,method='GET',body){const options={method,headers:{'X-Manul-GUI-Token':TOKEN}};if(body!==undefined){options.headers['Content-Type']='application/json';options.body=JSON.stringify(body);}const response=await fetch(path,options);const value=await response.json().catch(()=>({error:'Invalid server response'}));if(!response.ok)throw new Error(value.error||`Request failed (${response.status})`);return value;}
+async function api(path,method='GET',body){const options={method,headers:{'X-Manul-GUI-Token':TOKEN}};if(body!==undefined){options.headers['Content-Type']='application/json';options.body=JSON.stringify(body);}let response;try{response=await fetch(path,options);}catch(error){if(method!=='GET')throw error;await new Promise(resolve=>setTimeout(resolve,150));response=await fetch(path,options);}const value=await response.json().catch(()=>({error:'Invalid server response'}));if(!response.ok)throw new Error(value.error||`Request failed (${response.status})`);return value;}
 function renderTasks(){const search=$('taskSearch').value.toLowerCase();const state=$('taskFilter').value;const tasks=snapshot.tasks.filter(t=>(state==='all'||t.status===state)&&`${t.taskId} ${t.repo} ${t.source}`.toLowerCase().includes(search));$('taskCount').textContent=`(${snapshot.tasks.length})`;if(!tasks.length){$('taskRows').innerHTML='<tr><td colspan="6" class="empty">No tasks match this view.</td></tr>';return;}
  $('taskRows').innerHTML=tasks.map(t=>{const canKill=['queued','running','waiting_children','blocked_user','delivery_pending'].includes(t.status);return `<tr><td><div class="taskid">${esc(t.taskId)}</div><div class="repo">${esc(t.repo||'Local task')}${t.issue?` #${esc(t.issue)}`:''}</div></td><td>${pill(t.status)}</td><td>${esc(t.source||'CLI')}</td><td>${esc(t.attempts??0)}</td><td class="muted">${esc(time(t.createdAt))}</td><td><div class="actions">${canKill?`<button class="button danger mini kill" data-task="${esc(t.taskId)}">Kill task</button>`:'<span class="muted">—</span>'}</div></td></tr>`;}).join('');
  document.querySelectorAll('.kill').forEach(button=>button.addEventListener('click',()=>killTask(button.dataset.task)));
