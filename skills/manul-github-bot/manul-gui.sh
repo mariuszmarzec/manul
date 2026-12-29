@@ -544,19 +544,19 @@ serve() {
                         Proto => "tcp",
                         Listen => 1,
                         ReuseAddr => 1,
-                    ) or die "GUI listener bind failed: $!\\n";
-                    my $client = $server->accept() or die "GUI listener accept failed: $!\\n";
+                    ) or die "GUI listener bind failed: $!\n";
+                    my $client = $server->accept() or die "GUI listener accept failed: $!\n";
                     $client->autoflush(1);
                     my $content_length = 0;
                     while (my $line = <$client>) {
-                        print STDOUT $line or die "GUI request relay failed\\n";
-                        $content_length = $1 if $line =~ /^Content-Length:\\s*(\\d+)/i;
-                        last if $line =~ /^\\r?\\n$/;
+                        print STDOUT $line or die "GUI request relay failed\n";
+                        $content_length = $1 if $line =~ /^Content-Length:\s*(\d+)/i;
+                        last if $line =~ /^\r?\n$/;
                     }
                     while ($content_length > 0) {
                         my $count = read($client, my $buffer, $content_length > 8192 ? 8192 : $content_length);
                         last unless defined($count) && $count > 0;
-                        print STDOUT $buffer or die "GUI body relay failed\\n";
+                        print STDOUT $buffer or die "GUI body relay failed\n";
                         $content_length -= $count;
                     }
                     while (1) {
