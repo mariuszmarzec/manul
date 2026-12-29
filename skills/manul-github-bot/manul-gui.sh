@@ -548,16 +548,31 @@ serve() {
                     my $client = $server->accept() or die "GUI listener accept failed: $!\n";
                     $client->autoflush(1);
                     my $content_length = 0;
+                    my $headers_complete = 0;
                     while (my $line = <$client>) {
                         print STDOUT $line or die "GUI request relay failed\n";
                         $content_length = $1 if $line =~ /^Content-Length:\s*(\d+)/i;
-                        last if $line =~ /^\r?\n$/;
+                        if ($line =~ /^\r?\n$/) {
+                            $headers_complete = 1;
+                            last;
+                        }
+                    }
+                    # The health probe opens and immediately closes a TCP
+                    # connection without sending HTTP. Release that probe
+                    # instead of waiting for a response that Bash cannot send.
+                    if (!$headers_complete) {
+                        close $client;
+                        exit 0;
                     }
                     while ($content_length > 0) {
                         my $count = read($client, my $buffer, $content_length > 8192 ? 8192 : $content_length);
                         last unless defined($count) && $count > 0;
                         print STDOUT $buffer or die "GUI body relay failed\n";
                         $content_length -= $count;
+                    }
+                    if ($content_length > 0) {
+                        close $client;
+                        exit 0;
                     }
                     while (1) {
                         my $count = read(STDIN, my $buffer, 8192);
