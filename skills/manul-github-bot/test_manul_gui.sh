@@ -46,12 +46,13 @@ wait_for_gui_lifecycle() {
     return 1
 }
 
-for tool in bash jq flock ps curl perl; do
+for tool in bash jq flock ps curl; do
     command -v "$tool" >/dev/null 2>&1 || fail "test prerequisite missing: $tool"
 done
 if [[ "${MANUL_GUI_TEST_DARWIN:-0}" != "1" ]]; then
     command -v nc >/dev/null 2>&1 || fail "test prerequisite missing: nc"
 else
+    command -v perl >/dev/null 2>&1 || fail "test prerequisite missing: perl"
     # Exercise the native macOS transport on Linux CI without requiring a Mac runner.
     mkdir -p "$TEST_ROOT/test-bin"
     cat >"$TEST_ROOT/test-bin/uname" <<'MOCK'
