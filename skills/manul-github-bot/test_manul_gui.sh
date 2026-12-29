@@ -27,10 +27,19 @@ trap cleanup EXIT
 
 fail() { echo "FAIL: $*" >&2; exit 1; }
 pass() { PASS=$((PASS + 1)); echo "PASS: $*"; }
+curl_retry() {
+    local attempt rc
+    for ((attempt=0; attempt<20; attempt++)); do
+        if curl_retry "$@"; then return 0; else rc=$?; fi
+        (( rc == 7 )) || return "$rc"
+        sleep 0.1
+    done
+    return 7
+}
 wait_for_gui() {
     local attempt
     for ((attempt=0; attempt<40; attempt++)); do
-        if curl --silent --fail --max-time 1 "http://127.0.0.1:$PORT/api/status" >/dev/null 2>&1; then
+        if curl_retry --silent --fail --max-time 1 "http://127.0.0.1:$PORT/api/status" >/dev/null 2>&1; then
             # Allow the single-connection listener to recycle before the next assertion.
             sleep 0.2
             return 0
@@ -123,33 +132,33 @@ pass "stale GUI PID detection"
 touch "$MANUL_DIR/.enabled"
 "$RUNTIME_GUI" start >/dev/null
 wait_for_gui || fail "GUI did not listen on its loopback port"
-PAGE="$(curl --silent --show-error --fail "http://127.0.0.1:$PORT/")"
+PAGE="$(curl_retry --silent --show-error --fail "http://127.0.0.1:$PORT/")"
 [[ "$PAGE" == *"MANUL CONTROL"* && "$PAGE" == *"Manul"* && "$PAGE" != *"__INSTANCE__"* && "$PAGE" != *"__GUI_TOKEN__"* ]] || fail "GUI page or token substitution missing"
 pass "Bash server binds locally and serves the bundled, self-contained UI"
 
-SNAPSHOT="$(curl --silent --show-error --fail "http://127.0.0.1:$PORT/api/status")"
+SNAPSHOT="$(curl_retry --silent --show-error --fail "http://127.0.0.1:$PORT/api/status")"
 printf '%s' "$SNAPSHOT" | jq -e '.daemon.running == true and .tasks[0].taskId == "issue:123" and .monitors[0].id == "daily-watch"' >/dev/null || fail "status snapshot did not combine task, daemon and monitor state"
-DETAIL="$(curl --silent --show-error --fail "http://127.0.0.1:$PORT/api/monitors/daily-watch")"
+DETAIL="$(curl_retry --silent --show-error --fail "http://127.0.0.1:$PORT/api/monitors/daily-watch")"
 printf '%s' "$DETAIL" | jq -e '.config.prompt == "Check the configured sources."' >/dev/null || fail "monitor detail endpoint returned wrong data"
 pass "status and monitor endpoints reuse Manul's existing JSON CLIs"
 
 TOKEN="$(cat "$MANUL_STATE_DIR/gui-token")"
 ORIGIN="http://127.0.0.1:$PORT"
-CODE="$(curl --silent --output "$TEST_ROOT/forbidden.json" --write-out '%{http_code}' -X POST "$ORIGIN/api/tasks/kill" -H 'Origin: https://attacker.example' -H "X-Manul-GUI-Token: $TOKEN" -H 'Content-Type: application/json' --data '{"taskId":"issue:123"}')"
+CODE="$(curl_retry --silent --output "$TEST_ROOT/forbidden.json" --write-out '%{http_code}' -X POST "$ORIGIN/api/tasks/kill" -H 'Origin: https://attacker.example' -H "X-Manul-GUI-Token: $TOKEN" -H 'Content-Type: application/json' --data '{"taskId":"issue:123"}')"
 [[ "$CODE" == 403 && ! -e "$MANUL_DIR/kills.log" ]] || fail "cross-origin command was not rejected"
-CODE="$(curl --silent --output "$TEST_ROOT/forbidden-token.json" --write-out '%{http_code}' -X POST "$ORIGIN/api/tasks/kill" -H "Origin: $ORIGIN" -H 'Content-Type: application/json' --data '{"taskId":"issue:123"}')"
+CODE="$(curl_retry --silent --output "$TEST_ROOT/forbidden-token.json" --write-out '%{http_code}' -X POST "$ORIGIN/api/tasks/kill" -H "Origin: $ORIGIN" -H 'Content-Type: application/json' --data '{"taskId":"issue:123"}')"
 [[ "$CODE" == 403 && ! -e "$MANUL_DIR/kills.log" ]] || fail "missing token command was not rejected"
 pass "mutating endpoints enforce same-origin and the private GUI token"
 
-CODE="$(curl --silent --output "$TEST_ROOT/not-killable.json" --write-out '%{http_code}' -X POST "$ORIGIN/api/tasks/kill" -H "Origin: $ORIGIN" -H "X-Manul-GUI-Token: $TOKEN" -H 'Content-Type: application/json' --data '{"taskId":"issue:done"}')"
+CODE="$(curl_retry --silent --output "$TEST_ROOT/not-killable.json" --write-out '%{http_code}' -X POST "$ORIGIN/api/tasks/kill" -H "Origin: $ORIGIN" -H "X-Manul-GUI-Token: $TOKEN" -H 'Content-Type: application/json' --data '{"taskId":"issue:done"}')"
 [[ "$CODE" == 409 && ! -e "$MANUL_DIR/kills.log" ]] || fail "completed task was offered to the kill command"
-RESULT="$(curl --silent --show-error --fail -X POST "$ORIGIN/api/tasks/kill" -H "Origin: $ORIGIN" -H "X-Manul-GUI-Token: $TOKEN" -H 'Content-Type: application/json' --data '{"taskId":"issue:123","reason":"GUI test"}')"
+RESULT="$(curl_retry --silent --show-error --fail -X POST "$ORIGIN/api/tasks/kill" -H "Origin: $ORIGIN" -H "X-Manul-GUI-Token: $TOKEN" -H 'Content-Type: application/json' --data '{"taskId":"issue:123","reason":"GUI test"}')"
 printf '%s' "$RESULT" | jq -e '.ok and .taskId == "issue:123"' >/dev/null || fail "task kill endpoint did not return success"
 grep -Fq 'issue:123 --reason GUI test' "$MANUL_DIR/kills.log" || fail "kill endpoint did not pass the validated task ID to Manul"
 pass "task kill validates the live state and delegates to manul-task-kill.sh"
 
 OLD_GUI_PID="$(cat "$MANUL_LOCKS_DIR/gui.pid")"
-RESULT="$(curl --silent --show-error --fail -X POST "$ORIGIN/api/restart" -H "Origin: $ORIGIN" -H "X-Manul-GUI-Token: $TOKEN" -H 'Content-Type: application/json' --data '{}')"
+RESULT="$(curl_retry --silent --show-error --fail -X POST "$ORIGIN/api/restart" -H "Origin: $ORIGIN" -H "X-Manul-GUI-Token: $TOKEN" -H 'Content-Type: application/json' --data '{}')"
 printf '%s' "$RESULT" | jq -e '.ok and .status == "restart_requested"' >/dev/null || fail "restart request response was invalid"
 NEW_GUI_PID=""
 for _ in {1..60}; do
