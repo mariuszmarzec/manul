@@ -82,6 +82,8 @@ jobs:
       - name: Install GUI test prerequisites
         run: |
           brew install bash jq util-linux perl
+          echo "$(brew --prefix util-linux)/bin" >> "$GITHUB_PATH"
+          export PATH="$(brew --prefix util-linux)/bin:$PATH"
           command -v jq
           command -v flock
           command -v perl
