@@ -28,12 +28,20 @@ trap cleanup EXIT
 fail() { echo "FAIL: $*" >&2; exit 1; }
 pass() { PASS=$((PASS + 1)); echo "PASS: $*"; }
 curl_retry() {
-    local attempt rc
+    local attempt rc output_file
+    output_file="$(mktemp "$TEST_ROOT/curl-retry.XXXXXX")"
     for ((attempt=0; attempt<20; attempt++)); do
-        if curl "$@"; then return 0; else rc=$?; fi
-        (( rc == 7 )) || return "$rc"
+        if curl "$@" >"$output_file"; then
+            cat "$output_file"
+            rm -f "$output_file"
+            return 0
+        else
+            rc=$?
+        fi
+        (( rc == 7 )) || { rm -f "$output_file"; return "$rc"; }
         sleep 0.1
     done
+    rm -f "$output_file"
     return 7
 }
 wait_for_gui() {
