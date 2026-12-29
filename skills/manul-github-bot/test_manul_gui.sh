@@ -145,7 +145,7 @@ pass "status and monitor endpoints reuse Manul's existing JSON CLIs"
 TOKEN="$(cat "$MANUL_STATE_DIR/gui-token")"
 ORIGIN="http://127.0.0.1:$PORT"
 CODE="$(curl_retry --silent --output "$TEST_ROOT/forbidden.json" --write-out '%{http_code}' -X POST "$ORIGIN/api/tasks/kill" -H 'Origin: https://attacker.example' -H "X-Manul-GUI-Token: $TOKEN" -H 'Content-Type: application/json' --data '{"taskId":"issue:123"}')"
-[[ "$CODE" == 403 && ! -e "$MANUL_DIR/kills.log" ]] || fail "cross-origin command was not rejected"
+[[ "$CODE" == 403 && ! -e "$MANUL_DIR/kills.log" ]] || { echo "DEBUG cross-origin status=$CODE response=$(cat "$TEST_ROOT/forbidden.json" 2>/dev/null || true)" >&2; tail -n 30 "$MANUL_LOG_DIR/gui.log" 2>/dev/null || true; fail "cross-origin command was not rejected"; }
 CODE="$(curl_retry --silent --output "$TEST_ROOT/forbidden-token.json" --write-out '%{http_code}' -X POST "$ORIGIN/api/tasks/kill" -H "Origin: $ORIGIN" -H 'Content-Type: application/json' --data '{"taskId":"issue:123"}')"
 [[ "$CODE" == 403 && ! -e "$MANUL_DIR/kills.log" ]] || fail "missing token command was not rejected"
 pass "mutating endpoints enforce same-origin and the private GUI token"
