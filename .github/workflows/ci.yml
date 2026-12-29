@@ -40,8 +40,10 @@ jobs:
         run: python3 skills/manul-github-bot/test_manul_doctor.py
       - name: Test Manul monitor registry and runtime
         run: python3 skills/manul-github-bot/test_manul_monitor.py
-      - name: Test optional Manul browser GUI
+      - name: Test optional Manul browser GUI (OpenBSD Netcat)
         run: bash skills/manul-github-bot/test_manul_gui.sh
+      - name: Test optional Manul browser GUI (macOS native transport)
+        run: MANUL_GUI_TEST_DARWIN=1 bash skills/manul-github-bot/test_manul_gui.sh
       - name: Test read-only operator context snapshot
         run: python3 skills/manul-github-bot/test_manul_operator_context.py
       - name: Test Sphinx Slack intake security contract
@@ -71,3 +73,20 @@ jobs:
             bash "$test" </dev/null
             echo "::endgroup::"
           done <<<"$tests"
+
+  macos-gui:
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install GUI test prerequisites
+        run: |
+          brew install bash jq util-linux perl
+          echo "$(brew --prefix util-linux)/bin" >> "$GITHUB_PATH"
+          export PATH="$(brew --prefix util-linux)/bin:$PATH"
+          command -v jq
+          command -v flock
+          command -v perl
+      - name: Test native macOS GUI transport
+        run: |
+          MANUL_GUI_TEST_DARWIN=1 "$(brew --prefix)/bin/bash" skills/manul-github-bot/test_manul_gui.sh

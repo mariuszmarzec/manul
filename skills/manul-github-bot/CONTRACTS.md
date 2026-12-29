@@ -1373,8 +1373,9 @@ The browser control panel is an explicit, per-runtime opt-in:
   manul-task-kill.sh process-control path. Restart MUST use the normal
   automation lifecycle and MUST be detached because that lifecycle stops the
   GUI server itself.
-- OpenBSD Netcat is an optional dependency required only when the GUI is
-  explicitly installed; it MUST NOT become a prerequisite of ordinary Manul
+- The GUI transport is optional and required only when the GUI is explicitly
+  installed: OpenBSD Netcat on Linux, and Perl's core IO::Socket::INET on
+  macOS. Neither transport MUST become a prerequisite of ordinary Manul
   installation or runtime operation.
 - GUI uninstall MUST preserve task databases, monitor registry and
   workspaces, configuration, logs and other Manul runtime data.

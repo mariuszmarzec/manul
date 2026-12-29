@@ -50,20 +50,36 @@ resolve_port() {
 }
 
 require_gui_tools() {
-    local missing=()
-    for tool in nc jq flock ps; do
+    local missing=() platform
+    platform="$(uname -s 2>/dev/null || printf unknown)"
+    for tool in jq flock ps; do
         command -v "$tool" >/dev/null 2>&1 || missing+=("$tool")
     done
-    if ((${#missing[@]})); then
+    if [[ "$platform" == "Darwin" ]]; then
+        command -v perl >/dev/null 2>&1 || missing+=(perl)
+        if command -v perl >/dev/null 2>&1 && ! perl -MIO::Socket::INET -e 'exit 0' >/dev/null 2>&1; then
+            echo "ERROR: Manul GUI requires Perl with the core IO::Socket::INET module on macOS." >&2
+            return 1
+        fi
+    else
+        command -v nc >/dev/null 2>&1 || missing+=(nc)
+    fi
+    if (("${#missing[@]}")); then
         echo "ERROR: Manul GUI requires: ${missing[*]}" >&2
-        echo "Install netcat-openbsd (the only optional GUI package); jq and flock are already Manul requirements." >&2
+        if [[ "$platform" == "Darwin" ]]; then
+            echo "macOS uses its bundled Perl socket transport; no Homebrew netcat package is required." >&2
+        else
+            echo "Install netcat-openbsd (the optional Linux GUI transport); jq and flock are Manul requirements." >&2
+        fi
         return 1
     fi
-    local version
-    version="$(nc -h 2>&1 | head -n 2 || true)"
-    if [[ "$version" != *OpenBSD* ]]; then
-        echo "ERROR: unsupported netcat implementation. Use netcat-openbsd (OpenBSD netcat)." >&2
-        return 1
+    if [[ "$platform" != "Darwin" ]]; then
+        local version
+        version="$(nc -h 2>&1 | head -n 2 || true)"
+        if [[ "$version" != *OpenBSD* ]]; then
+            echo "ERROR: unsupported netcat implementation. Use netcat-openbsd (OpenBSD netcat)." >&2
+            return 1
+        fi
     fi
 }
 
@@ -154,7 +170,11 @@ process_is_gui_listener() {
     process_state="$(ps -p "$pid" -o stat= 2>/dev/null || true)"
     [[ -n "$process_state" && "$process_state" != Z* ]] || return 1
     command_line="$(ps -ww -p "$pid" -o args= 2>/dev/null || true)"
-    [[ "$command_line" == *"nc -l -p $GUI_PORT"* || "$command_line" == *"nc -l $GUI_PORT"* ]]
+    if [[ "$(uname -s 2>/dev/null || true)" == "Darwin" ]]; then
+        [[ "$command_line" == *"manul-gui-listener-$GUI_PORT"* ]]
+    else
+        [[ "$command_line" == *"nc -l -p $GUI_PORT"* || "$command_line" == *"nc -l $GUI_PORT"* ]]
+    fi
 }
 
 cleanup_stale_listener() {
@@ -233,7 +253,24 @@ start_gui() {
     chmod 600 "$GUI_PID_FILE"
     local attempt ready=false
     for ((attempt=0; attempt<50; attempt++)); do
-        if gui_is_healthy "$pid"; then ready=true; break; fi
+        if gui_is_healthy "$pid"; then
+            if [[ "$(uname -s 2>/dev/null || true)" == "Darwin" ]]; then
+                # The one-shot Apple-compatible listener used by the readiness
+                # probe is recycled; wait until its replacement is published.
+                local previous_listener current_listener
+                previous_listener="$(cat "$GUI_LISTENER_PID_FILE" 2>/dev/null || true)"
+                for ((listener_attempt=0; listener_attempt<30; listener_attempt++)); do
+                    current_listener="$(cat "$GUI_LISTENER_PID_FILE" 2>/dev/null || true)"
+                    if [[ -n "$current_listener" && "$current_listener" != "$previous_listener" ]]; then
+                        sleep 0.1
+                        break
+                    fi
+                    sleep 0.05
+                done
+            fi
+            ready=true
+            break
+        fi
         if ! process_is_gui_server "$pid"; then break; fi
         sleep 0.1
     done
@@ -342,7 +379,7 @@ const esc=value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;
 function time(value){if(!value)return '—';const d=new Date(value);return Number.isNaN(d.getTime())?String(value):d.toLocaleString([], {month:'short',day:'2-digit',hour:'2-digit',minute:'2-digit'});}
 function pill(status){return `<span class="pill ${esc(status)}">${esc(String(status||'unknown').replaceAll('_',' '))}</span>`;}
 function toast(message){$('toast').textContent=message;$('toast').classList.add('show');setTimeout(()=>$('toast').classList.remove('show'),3200);}
-async function api(path,method='GET',body){const options={method,headers:{'X-Manul-GUI-Token':TOKEN}};if(body!==undefined){options.headers['Content-Type']='application/json';options.body=JSON.stringify(body);}const response=await fetch(path,options);const value=await response.json().catch(()=>({error:'Invalid server response'}));if(!response.ok)throw new Error(value.error||`Request failed (${response.status})`);return value;}
+async function api(path,method='GET',body){const options={method,headers:{'X-Manul-GUI-Token':TOKEN}};if(body!==undefined){options.headers['Content-Type']='application/json';options.body=JSON.stringify(body);}let response;try{response=await fetch(path,options);}catch(error){if(method!=='GET')throw error;await new Promise(resolve=>setTimeout(resolve,150));response=await fetch(path,options);}const value=await response.json().catch(()=>({error:'Invalid server response'}));if(!response.ok)throw new Error(value.error||`Request failed (${response.status})`);return value;}
 function renderTasks(){const search=$('taskSearch').value.toLowerCase();const state=$('taskFilter').value;const tasks=snapshot.tasks.filter(t=>(state==='all'||t.status===state)&&`${t.taskId} ${t.repo} ${t.source}`.toLowerCase().includes(search));$('taskCount').textContent=`(${snapshot.tasks.length})`;if(!tasks.length){$('taskRows').innerHTML='<tr><td colspan="6" class="empty">No tasks match this view.</td></tr>';return;}
  $('taskRows').innerHTML=tasks.map(t=>{const canKill=['queued','running','waiting_children','blocked_user','delivery_pending'].includes(t.status);return `<tr><td><div class="taskid">${esc(t.taskId)}</div><div class="repo">${esc(t.repo||'Local task')}${t.issue?` #${esc(t.issue)}`:''}</div></td><td>${pill(t.status)}</td><td>${esc(t.source||'CLI')}</td><td>${esc(t.attempts??0)}</td><td class="muted">${esc(time(t.createdAt))}</td><td><div class="actions">${canKill?`<button class="button danger mini kill" data-task="${esc(t.taskId)}">Kill task</button>`:'<span class="muted">—</span>'}</div></td></tr>`;}).join('');
  document.querySelectorAll('.kill').forEach(button=>button.addEventListener('click',()=>killTask(button.dataset.task)));
@@ -508,7 +545,63 @@ serve() {
     trap 'serve_rc=$?; log "GUI process exiting reason=$GUI_SHUTDOWN_REASON rc=$serve_rc"; rm -f "$GUI_PID_FILE" "$GUI_LISTENER_PID_FILE"' EXIT
     log "GUI serve process started pid=${BASHPID} instance=$MANUL_INSTANCE_NAME port=$GUI_PORT"
     while true; do
-        coproc GUI_CONN { exec nc -l -p "$GUI_PORT" -s 127.0.0.1 -N; }
+        if [[ "$(uname -s 2>/dev/null || true)" == "Darwin" ]]; then
+            # Apple's bundled nc is OpenBSD-derived but lacks OpenBSD's -N
+            # half-close flag. Relay one HTTP exchange through Perl's core
+            # IO::Socket::INET so the response is closed cleanly on EOF.
+            coproc GUI_CONN {
+                exec perl -MIO::Socket::INET -e '
+                    use strict;
+                    use warnings;
+                    $| = 1;
+                    my ($marker, $port) = @ARGV;
+                    my $server = IO::Socket::INET->new(
+                        LocalAddr => "127.0.0.1",
+                        LocalPort => $port,
+                        Proto => "tcp",
+                        Listen => 1,
+                        ReuseAddr => 1,
+                    ) or die "GUI listener bind failed: $!\n";
+                    my $client = $server->accept() or die "GUI listener accept failed: $!\n";
+                    $client->autoflush(1);
+                    my $content_length = 0;
+                    my $headers_complete = 0;
+                    while (my $line = <$client>) {
+                        print STDOUT $line or die "GUI request relay failed\n";
+                        $content_length = $1 if $line =~ /^Content-Length:\s*(\d+)/i;
+                        if ($line =~ /^\r?\n$/) {
+                            $headers_complete = 1;
+                            last;
+                        }
+                    }
+                    # The health probe opens and immediately closes a TCP
+                    # connection without sending HTTP. Release that probe
+                    # instead of waiting for a response that Bash cannot send.
+                    if (!$headers_complete) {
+                        close $client;
+                        exit 0;
+                    }
+                    while ($content_length > 0) {
+                        my $count = read($client, my $buffer, $content_length > 8192 ? 8192 : $content_length);
+                        last unless defined($count) && $count > 0;
+                        print STDOUT $buffer or die "GUI body relay failed\n";
+                        $content_length -= $count;
+                    }
+                    if ($content_length > 0) {
+                        close $client;
+                        exit 0;
+                    }
+                    while (1) {
+                        my $count = read(STDIN, my $buffer, 8192);
+                        last unless defined($count) && $count > 0;
+                        last unless print {$client} $buffer;
+                    }
+                    close $client;
+                ' "manul-gui-listener-$GUI_PORT" "$GUI_PORT"
+            }
+        else
+            coproc GUI_CONN { exec nc -l -p "$GUI_PORT" -s 127.0.0.1 -N; }
+        fi
         GUI_NC_PID="${GUI_CONN_PID:-}"
         local req_line method path protocol header host origin token content_length header_bytes body fd_in fd_out listener_rc
         if [[ -z "$GUI_NC_PID" || -z "${GUI_CONN[0]:-}" || -z "${GUI_CONN[1]:-}" ]]; then
@@ -553,6 +646,7 @@ serve() {
         elif (( content_length > 0 )); then
             body="$(head -c "$content_length" <&"$fd_in" 2>/dev/null || true)"
         fi
+        log "macOS request parsed method=$method path=$path host=$host origin=$origin body_bytes=${#body}"
         if (( header_bytes > 16384 )); then
             json_error "Request headers too large"
         elif [[ "$protocol" != HTTP/1.1 && "$protocol" != HTTP/1.0 ]]; then

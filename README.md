@@ -91,10 +91,11 @@ override it. The panel shows the task queue and active/paused prompt monitors,
 can force-kill an eligible task, and can restart Manul through its normal
 lifecycle command.
 
-The Bash server uses OpenBSD Netcat (nc) only as its HTTP transport. This is
-the sole additional host dependency, and it is required only when installing
-the GUI (netcat-openbsd on Debian/Ubuntu). The UI has no CDN, Node, npm,
-Python web framework, database of its own, or general-purpose shell endpoint.
+The Bash server uses OpenBSD Netcat (nc) as its HTTP transport on Linux.
+macOS uses its bundled Perl IO::Socket::INET transport because Apple's nc
+does not provide OpenBSD's -N half-close option. These are required only when
+installing the GUI. The UI has no CDN, Node, npm, Python web framework,
+database of its own, or general-purpose shell endpoint.
 It binds only to loopback and protects write actions with same-origin checks
 and a private per-instance token.
 
