@@ -1039,8 +1039,10 @@ from a normal install and is added only through:
     manul --uninstall gui
 
 The GUI starts/stops with the selected instance after it has been installed.
-It uses Bash plus OpenBSD Netcat for its loopback HTTP listener; Netcat is not
-a prerequisite for the ordinary Manul runtime. The server binds to
+It uses Bash plus OpenBSD Netcat on Linux. On macOS it uses the bundled Perl
+runtime's core IO::Socket::INET module because Apple's bundled nc omits the
+OpenBSD -N half-close option. Neither transport is a prerequisite for the
+ordinary Manul runtime. The server binds to
 127.0.0.1, renders the existing manul-status and manul-monitor data,
 delegates task cancellation to manul-task-kill.sh, and restarts through the
 normal automation lifecycle. It does not expose arbitrary command execution.
