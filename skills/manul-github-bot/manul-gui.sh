@@ -646,6 +646,7 @@ serve() {
         elif (( content_length > 0 )); then
             body="$(head -c "$content_length" <&"$fd_in" 2>/dev/null || true)"
         fi
+        log "macOS request parsed method=$method path=$path host=$host origin=$origin body_bytes=${#body}"
         if (( header_bytes > 16384 )); then
             json_error "Request headers too large"
         elif [[ "$protocol" != HTTP/1.1 && "$protocol" != HTTP/1.0 ]]; then
