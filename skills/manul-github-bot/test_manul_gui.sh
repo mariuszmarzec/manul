@@ -30,7 +30,11 @@ pass() { PASS=$((PASS + 1)); echo "PASS: $*"; }
 wait_for_gui() {
     local attempt
     for ((attempt=0; attempt<40; attempt++)); do
-        if curl --silent --fail --max-time 1 "http://127.0.0.1:$PORT/api/status" >/dev/null 2>&1; then return 0; fi
+        if curl --silent --fail --max-time 1 "http://127.0.0.1:$PORT/api/status" >/dev/null 2>&1; then
+            # Allow the single-connection listener to recycle before the next assertion.
+            sleep 0.2
+            return 0
+        fi
         sleep 0.1
     done
     return 1
