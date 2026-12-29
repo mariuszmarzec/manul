@@ -30,7 +30,7 @@ pass() { PASS=$((PASS + 1)); echo "PASS: $*"; }
 curl_retry() {
     local attempt rc
     for ((attempt=0; attempt<20; attempt++)); do
-        if curl_retry "$@"; then return 0; else rc=$?; fi
+        if curl "$@"; then return 0; else rc=$?; fi
         (( rc == 7 )) || return "$rc"
         sleep 0.1
     done
